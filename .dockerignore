@@ -1,0 +1,26 @@
+# 依赖与构建产物
+node_modules
+**/node_modules
+**/dist
+
+# 本地运行时产物
+**/logs
+**/run
+**/storage
+.tmp
+*.log
+
+# 环境与密钥（通过容器环境变量注入）
+**/.env
+**/.env.local
+
+# 版本控制与编辑器
+.git
+.gitignore
+.idea
+.vscode
+
+# 部署配置本身与文档
+docker-compose.yml
+**/Dockerfile
+**/.dockerignore

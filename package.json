@@ -19,7 +19,13 @@
     "db:start": "powershell -ExecutionPolicy Bypass -File scripts/start-mysql.ps1",
     "db:stop": "powershell -ExecutionPolicy Bypass -File scripts/stop-mysql.ps1",
     "test": "echo \"no tests yet\"",
-    "setup:env": "node scripts/setup-local-env.js"
+    "setup:env": "node scripts/setup-local-env.js",
+    "docker:build": "docker compose build",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down",
+    "docker:ps": "docker compose ps",
+    "docker:logs": "docker compose logs -f backend",
+    "docker:seed": "docker compose exec backend node scripts/seed.js"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

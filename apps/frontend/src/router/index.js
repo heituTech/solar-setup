@@ -12,6 +12,7 @@ const routes = [
       { path: 'sales', component: () => import('@/views/sales/SalesOrdersView.vue'), meta: { title: '门店销售', roles: ['admin', 'store_manager', 'store_clerk'] } },
       { path: 'projects', component: () => import('@/views/project/ProjectsView.vue'), meta: { title: '项目工单' } },
       { path: 'projects/:id', component: () => import('@/views/project/ProjectDetailView.vue'), meta: { title: '项目详情' } },
+      { path: 'aftersales', component: () => import('@/views/aftersales/AftersalesView.vue'), meta: { title: '售后服务' } },
       { path: 'inventory', component: () => import('@/views/inventory/InventoryView.vue'), meta: { title: '库存领料' } },
       { path: 'finance', component: () => import('@/views/finance/FinanceView.vue'), meta: { title: '财务应收', roles: ['admin', 'store_manager'] } },
       { path: 'master', component: () => import('@/views/master/MasterDataView.vue'), meta: { title: '主数据', roles: ['admin'] } },

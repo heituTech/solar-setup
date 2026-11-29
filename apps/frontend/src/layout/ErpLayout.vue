@@ -20,6 +20,7 @@ const MENUS = [
   { path: '/dashboard', label: '概览' },
   { path: '/sales', label: '门店销售', roles: ['admin', 'store_manager', 'store_clerk'] },
   { path: '/projects', label: '项目工单' },
+  { path: '/aftersales', label: '售后服务' },
   { path: '/inventory', label: '库存领料' },
   { path: '/finance', label: '财务应收', roles: ['admin', 'store_manager'] },
   { path: '/master', label: '主数据', roles: ['admin'] },

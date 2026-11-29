@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { money } from '@/utils/format';
+import { t } from '@/i18n';
 
 const auth = useAuthStore();
 const tab = ref('requests');
@@ -70,31 +71,31 @@ function openReq() {
   reqDialog.value = true;
 }
 async function submitReq() {
-  if (!reqForm.customer_name) return ElMessage.warning('请填写客户姓名');
+  if (!reqForm.customer_name) return ElMessage.warning(t('请填写客户姓名'));
   try {
     const data = await post('/aftersales/requests', reqForm);
     reqDialog.value = false;
-    ElMessage.success(`服务请求 ${data.request_no} 已创建`);
+    ElMessage.success(t('服务请求 {requestNo} 已创建', { requestNo: data.request_no }));
     loadAll();
-  } catch (error) { ElMessage.error(error.message || '创建失败'); }
+  } catch (error) { ElMessage.error(error.message || t('创建失败')); }
 }
 function openAssign(row) {
   Object.assign(assignForm, { id: row.id, engineer_id: null, scheduled_at: '', description: row.description || '' });
   assignDialog.value = true;
 }
 async function submitAssign() {
-  if (!assignForm.engineer_id) return ElMessage.warning('请选择工程师');
+  if (!assignForm.engineer_id) return ElMessage.warning(t('请选择工程师'));
   try {
     const data = await post(`/aftersales/requests/${assignForm.id}/assign`, assignForm);
     assignDialog.value = false;
-    ElMessage.success(`已派工：${data.order_no}`);
+    ElMessage.success(t('已派工：{orderNo}', { orderNo: data.order_no }));
     loadAll();
-  } catch (error) { ElMessage.error(error.message || '派工失败'); }
+  } catch (error) { ElMessage.error(error.message || t('派工失败')); }
 }
 
 /* 服务工单 */
 async function startOrder(row) {
-  try { await post(`/aftersales/orders/${row.id}/start`); ElMessage.success('已开始上门'); loadAll(); }
+  try { await post(`/aftersales/orders/${row.id}/start`); ElMessage.success(t('已开始上门')); loadAll(); }
   catch (error) { ElMessage.error(error.message); }
 }
 function openComplete(row) {
@@ -102,13 +103,13 @@ function openComplete(row) {
   completeDialog.value = true;
 }
 async function submitComplete() {
-  if (!completeForm.solution) return ElMessage.warning('请填写处理方案');
+  if (!completeForm.solution) return ElMessage.warning(t('请填写处理方案'));
   try {
     await post(`/aftersales/orders/${completeForm.id}/complete`, completeForm);
     completeDialog.value = false;
-    ElMessage.success('工单已完成');
+    ElMessage.success(t('工单已完成'));
     loadAll();
-  } catch (error) { ElMessage.error(error.message || '提交失败'); }
+  } catch (error) { ElMessage.error(error.message || t('提交失败')); }
 }
 
 /* 质保索赔 */
@@ -117,13 +118,13 @@ function openClaim() {
   claimDialog.value = true;
 }
 async function submitClaim() {
-  if (!claimForm.project_id) return ElMessage.warning('请填写项目ID');
+  if (!claimForm.project_id) return ElMessage.warning(t('请填写项目ID'));
   try {
     const data = await post('/aftersales/claims', claimForm);
     claimDialog.value = false;
-    ElMessage.success(`索赔单 ${data.claim_no} 已提交`);
+    ElMessage.success(t('索赔单 {claimNo} 已提交', { claimNo: data.claim_no }));
     loadAll();
-  } catch (error) { ElMessage.error(error.message || '提交失败'); }
+  } catch (error) { ElMessage.error(error.message || t('提交失败')); }
 }
 function openReview(row) {
   Object.assign(reviewForm, { id: row.id, claim_no: row.claim_no, status: 'approved', approved_amount: Number(row.claim_amount) || 0, review_note: '' });
@@ -133,19 +134,19 @@ async function submitReview() {
   try {
     await post(`/aftersales/claims/${reviewForm.id}/review`, reviewForm);
     reviewDialog.value = false;
-    ElMessage.success('审核完成');
+    ElMessage.success(t('审核完成'));
     loadAll();
-  } catch (error) { ElMessage.error(error.message || '审核失败'); }
+  } catch (error) { ElMessage.error(error.message || t('审核失败')); }
 }
 
 /* 回访 */
 async function quickFeedback(row) {
   try {
-    const { value } = await ElMessageBox.prompt('输入满意度评分（1-5）', `回访：${row.order_no}`, {
-      inputValue: '5', inputPattern: /^[1-5]$/, inputErrorMessage: '请输入 1-5',
+    const { value } = await ElMessageBox.prompt(t('输入满意度评分（1-5）'), t('回访：{orderNo}', { orderNo: row.order_no }), {
+      inputValue: '5', inputPattern: /^[1-5]$/, inputErrorMessage: t('请输入 1-5'),
     });
     await post('/aftersales/feedback', { order_id: row.id, score: Number(value), channel: 'phone' });
-    ElMessage.success('回访已记录');
+    ElMessage.success(t('回访已记录'));
     loadSummary();
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
@@ -156,95 +157,95 @@ onMounted(async () => { await loadEngineers(); await loadAll(); });
 <template>
   <div class="page">
     <div class="page-header">
-      <div class="page-title">售后服务</div>
+      <div class="page-title">{{ $t('售后服务') }}</div>
       <div style="display:flex;gap:8px">
-        <span class="stat">待处理请求：{{ summary.requests.pending || 0 }}</span>
-        <span class="stat">上门中：{{ summary.orders.on_site || 0 }}</span>
-        <span class="stat">待审索赔：{{ summary.claims_pending || 0 }}</span>
+        <span class="stat">{{ $t('待处理请求：') }}{{ summary.requests.pending || 0 }}</span>
+        <span class="stat">{{ $t('上门中：') }}{{ summary.orders.on_site || 0 }}</span>
+        <span class="stat">{{ $t('待审索赔：') }}{{ summary.claims_pending || 0 }}</span>
       </div>
     </div>
 
     <el-tabs v-model="tab" @tab-change="loadAll">
       <!-- 服务请求 -->
-      <el-tab-pane label="服务请求" name="requests">
+      <el-tab-pane :label="$t('服务请求')" name="requests">
         <div class="filters">
-          <el-input v-model="requests.keyword" placeholder="单号 / 客户 / 电话" clearable style="width:220px" @keyup.enter="requests.page = 1; loadRequests()" />
-          <el-select v-model="requests.status" placeholder="状态" clearable style="width:140px" @change="requests.page = 1; loadRequests()">
-            <el-option v-for="(label, value) in REQUEST_STATUS" :key="value" :label="label" :value="value" />
+          <el-input v-model="requests.keyword" :placeholder="$t('单号 / 客户 / 电话')" clearable style="width:220px" @keyup.enter="requests.page = 1; loadRequests()" />
+          <el-select v-model="requests.status" :placeholder="$t('状态')" clearable style="width:140px" @change="requests.page = 1; loadRequests()">
+            <el-option v-for="(label, value) in REQUEST_STATUS" :key="value" :label="$t(label)" :value="value" />
           </el-select>
-          <el-button @click="requests.page = 1; loadRequests()">查询</el-button>
+          <el-button @click="requests.page = 1; loadRequests()">{{ $t('查询') }}</el-button>
           <div style="flex:1"></div>
-          <el-button type="primary" @click="openReq">+ 新建请求</el-button>
+          <el-button type="primary" @click="openReq">{{ $t('+ 新建请求') }}</el-button>
         </div>
         <el-table :data="requests.items" v-loading="loading" border stripe>
-          <el-table-column prop="request_no" label="请求单号" width="170" />
-          <el-table-column prop="customer_name" label="客户" width="110" />
-          <el-table-column prop="customer_phone" label="电话" width="130" />
-          <el-table-column label="类型" width="90"><template #default="{ row }">{{ CATEGORY[row.category] || row.category }}</template></el-table-column>
-          <el-table-column label="优先级" width="90"><template #default="{ row }">{{ PRIORITY[row.priority] || row.priority }}</template></el-table-column>
-          <el-table-column prop="project_no" label="关联项目" width="140" />
-          <el-table-column prop="assigned_to_name" label="处理人" width="100" />
-          <el-table-column label="状态" width="100"><template #default="{ row }">{{ REQUEST_STATUS[row.status] || row.status }}</template></el-table-column>
-          <el-table-column prop="created_at" label="创建时间" width="170" />
-          <el-table-column label="操作" width="110" fixed="right">
+          <el-table-column prop="request_no" :label="$t('请求单号')" width="170" />
+          <el-table-column prop="customer_name" :label="$t('客户')" width="110" />
+          <el-table-column prop="customer_phone" :label="$t('电话')" width="130" />
+          <el-table-column :label="$t('类型')" width="90"><template #default="{ row }">{{ $t(CATEGORY[row.category] || row.category) }}</template></el-table-column>
+          <el-table-column :label="$t('优先级')" width="90"><template #default="{ row }">{{ $t(PRIORITY[row.priority] || row.priority) }}</template></el-table-column>
+          <el-table-column prop="project_no" :label="$t('关联项目')" width="140" />
+          <el-table-column prop="assigned_to_name" :label="$t('处理人')" width="100" />
+          <el-table-column :label="$t('状态')" width="100"><template #default="{ row }">{{ $t(REQUEST_STATUS[row.status] || row.status) }}</template></el-table-column>
+          <el-table-column prop="created_at" :label="$t('创建时间')" width="170" />
+          <el-table-column :label="$t('操作')" width="110" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="isManager && ['pending','assigned'].includes(row.status)" link type="primary" @click="openAssign(row)">派工</el-button>
+              <el-button v-if="isManager && ['pending','assigned'].includes(row.status)" link type="primary" @click="openAssign(row)">{{ $t('派工') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
       </el-tab-pane>
 
       <!-- 服务工单 -->
-      <el-tab-pane label="服务工单" name="orders">
+      <el-tab-pane :label="$t('服务工单')" name="orders">
         <div class="filters">
-          <el-input v-model="orders.keyword" placeholder="工单号 / 工程师 / 客户" clearable style="width:220px" @keyup.enter="orders.page = 1; loadOrders()" />
-          <el-select v-model="orders.status" placeholder="状态" clearable style="width:140px" @change="orders.page = 1; loadOrders()">
-            <el-option v-for="(label, value) in ORDER_STATUS" :key="value" :label="label" :value="value" />
+          <el-input v-model="orders.keyword" :placeholder="$t('工单号 / 工程师 / 客户')" clearable style="width:220px" @keyup.enter="orders.page = 1; loadOrders()" />
+          <el-select v-model="orders.status" :placeholder="$t('状态')" clearable style="width:140px" @change="orders.page = 1; loadOrders()">
+            <el-option v-for="(label, value) in ORDER_STATUS" :key="value" :label="$t(label)" :value="value" />
           </el-select>
-          <el-button @click="orders.page = 1; loadOrders()">查询</el-button>
+          <el-button @click="orders.page = 1; loadOrders()">{{ $t('查询') }}</el-button>
         </div>
         <el-table :data="orders.items" v-loading="loading" border stripe>
-          <el-table-column prop="order_no" label="工单号" width="170" />
-          <el-table-column prop="request_no" label="请求单号" width="170" />
-          <el-table-column prop="customer_name" label="客户" width="110" />
-          <el-table-column prop="project_no" label="项目" width="140" />
-          <el-table-column prop="engineer_name" label="工程师" width="100" />
-          <el-table-column label="状态" width="100"><template #default="{ row }">{{ ORDER_STATUS[row.status] || row.status }}</template></el-table-column>
-          <el-table-column label="成本" width="100"><template #default="{ row }">{{ money(row.total_cost) }}</template></el-table-column>
-          <el-table-column prop="created_at" label="创建时间" width="170" />
-          <el-table-column label="操作" width="180" fixed="right">
+          <el-table-column prop="order_no" :label="$t('工单号')" width="170" />
+          <el-table-column prop="request_no" :label="$t('请求单号')" width="170" />
+          <el-table-column prop="customer_name" :label="$t('客户')" width="110" />
+          <el-table-column prop="project_no" :label="$t('项目')" width="140" />
+          <el-table-column prop="engineer_name" :label="$t('工程师')" width="100" />
+          <el-table-column :label="$t('状态')" width="100"><template #default="{ row }">{{ $t(ORDER_STATUS[row.status] || row.status) }}</template></el-table-column>
+          <el-table-column :label="$t('成本')" width="100"><template #default="{ row }">{{ money(row.total_cost) }}</template></el-table-column>
+          <el-table-column prop="created_at" :label="$t('创建时间')" width="170" />
+          <el-table-column :label="$t('操作')" width="180" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="isField && ['created','dispatched'].includes(row.status)" link type="primary" @click="startOrder(row)">开始上门</el-button>
-              <el-button v-if="isField && ['on_site','dispatched'].includes(row.status)" link type="success" @click="openComplete(row)">完成</el-button>
-              <el-button v-if="isManager && row.status === 'completed'" link @click="quickFeedback(row)">回访</el-button>
+              <el-button v-if="isField && ['created','dispatched'].includes(row.status)" link type="primary" @click="startOrder(row)">{{ $t('开始上门') }}</el-button>
+              <el-button v-if="isField && ['on_site','dispatched'].includes(row.status)" link type="success" @click="openComplete(row)">{{ $t('完成') }}</el-button>
+              <el-button v-if="isManager && row.status === 'completed'" link @click="quickFeedback(row)">{{ $t('回访') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
       </el-tab-pane>
 
       <!-- 质保索赔 -->
-      <el-tab-pane label="质保索赔" name="claims">
+      <el-tab-pane :label="$t('质保索赔')" name="claims">
         <div class="filters">
-          <el-input v-model="claims.keyword" placeholder="索赔单号 / 项目号" clearable style="width:220px" @keyup.enter="claims.page = 1; loadClaims()" />
-          <el-select v-model="claims.status" placeholder="状态" clearable style="width:140px" @change="claims.page = 1; loadClaims()">
-            <el-option v-for="(label, value) in CLAIM_STATUS" :key="value" :label="label" :value="value" />
+          <el-input v-model="claims.keyword" :placeholder="$t('索赔单号 / 项目号')" clearable style="width:220px" @keyup.enter="claims.page = 1; loadClaims()" />
+          <el-select v-model="claims.status" :placeholder="$t('状态')" clearable style="width:140px" @change="claims.page = 1; loadClaims()">
+            <el-option v-for="(label, value) in CLAIM_STATUS" :key="value" :label="$t(label)" :value="value" />
           </el-select>
-          <el-button @click="claims.page = 1; loadClaims()">查询</el-button>
+          <el-button @click="claims.page = 1; loadClaims()">{{ $t('查询') }}</el-button>
           <div style="flex:1"></div>
-          <el-button type="primary" @click="openClaim">+ 提交索赔</el-button>
+          <el-button type="primary" @click="openClaim">{{ $t('+ 提交索赔') }}</el-button>
         </div>
         <el-table :data="claims.items" v-loading="loading" border stripe>
-          <el-table-column prop="claim_no" label="索赔单号" width="170" />
-          <el-table-column prop="project_no" label="项目号" width="140" />
-          <el-table-column prop="customer_name" label="客户" width="110" />
-          <el-table-column prop="issue_type" label="问题类型" width="120" />
-          <el-table-column label="申报金额" width="110"><template #default="{ row }">{{ money(row.claim_amount) }}</template></el-table-column>
-          <el-table-column label="核准金额" width="110"><template #default="{ row }">{{ money(row.approved_amount) }}</template></el-table-column>
-          <el-table-column label="状态" width="100"><template #default="{ row }">{{ CLAIM_STATUS[row.status] || row.status }}</template></el-table-column>
-          <el-table-column prop="created_at" label="提交时间" width="170" />
-          <el-table-column label="操作" width="100" fixed="right">
+          <el-table-column prop="claim_no" :label="$t('索赔单号')" width="170" />
+          <el-table-column prop="project_no" :label="$t('项目号')" width="140" />
+          <el-table-column prop="customer_name" :label="$t('客户')" width="110" />
+          <el-table-column prop="issue_type" :label="$t('问题类型')" width="120" />
+          <el-table-column :label="$t('申报金额')" width="110"><template #default="{ row }">{{ money(row.claim_amount) }}</template></el-table-column>
+          <el-table-column :label="$t('核准金额')" width="110"><template #default="{ row }">{{ money(row.approved_amount) }}</template></el-table-column>
+          <el-table-column :label="$t('状态')" width="100"><template #default="{ row }">{{ $t(CLAIM_STATUS[row.status] || row.status) }}</template></el-table-column>
+          <el-table-column prop="created_at" :label="$t('提交时间')" width="170" />
+          <el-table-column :label="$t('操作')" width="100" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="isManager && ['submitted','reviewing'].includes(row.status)" link type="primary" @click="openReview(row)">审核</el-button>
+              <el-button v-if="isManager && ['submitted','reviewing'].includes(row.status)" link type="primary" @click="openReview(row)">{{ $t('审核') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -252,75 +253,75 @@ onMounted(async () => { await loadEngineers(); await loadAll(); });
     </el-tabs>
 
     <!-- 新建请求 -->
-    <el-dialog v-model="reqDialog" title="新建服务请求" width="520px">
+    <el-dialog v-model="reqDialog" :title="$t('新建服务请求')" width="520px">
       <el-form label-width="90px">
-        <el-form-item label="客户姓名" required><el-input v-model="reqForm.customer_name" /></el-form-item>
-        <el-form-item label="联系电话"><el-input v-model="reqForm.customer_phone" /></el-form-item>
-        <el-form-item label="关联项目ID"><el-input v-model.number="reqForm.project_id" placeholder="可留空" /></el-form-item>
-        <el-form-item label="类型">
+        <el-form-item :label="$t('客户姓名')" required><el-input v-model="reqForm.customer_name" /></el-form-item>
+        <el-form-item :label="$t('联系电话')"><el-input v-model="reqForm.customer_phone" /></el-form-item>
+        <el-form-item :label="$t('关联项目ID')"><el-input v-model.number="reqForm.project_id" :placeholder="$t('可留空')" /></el-form-item>
+        <el-form-item :label="$t('类型')">
           <el-select v-model="reqForm.category" style="width:100%">
-            <el-option v-for="(label, value) in CATEGORY" :key="value" :label="label" :value="value" />
+            <el-option v-for="(label, value) in CATEGORY" :key="value" :label="$t(label)" :value="value" />
           </el-select>
         </el-form-item>
-        <el-form-item label="优先级">
+        <el-form-item :label="$t('优先级')">
           <el-select v-model="reqForm.priority" style="width:100%">
-            <el-option v-for="(label, value) in PRIORITY" :key="value" :label="label" :value="value" />
+            <el-option v-for="(label, value) in PRIORITY" :key="value" :label="$t(label)" :value="value" />
           </el-select>
         </el-form-item>
-        <el-form-item label="标题"><el-input v-model="reqForm.title" /></el-form-item>
-        <el-form-item label="问题描述"><el-input v-model="reqForm.description" type="textarea" :rows="3" /></el-form-item>
+        <el-form-item :label="$t('标题')"><el-input v-model="reqForm.title" /></el-form-item>
+        <el-form-item :label="$t('问题描述')"><el-input v-model="reqForm.description" type="textarea" :rows="3" /></el-form-item>
       </el-form>
-      <template #footer><el-button @click="reqDialog = false">取消</el-button><el-button type="primary" @click="submitReq">提交</el-button></template>
+      <template #footer><el-button @click="reqDialog = false">{{ $t('取消') }}</el-button><el-button type="primary" @click="submitReq">{{ $t('提交') }}</el-button></template>
     </el-dialog>
 
     <!-- 派工 -->
-    <el-dialog v-model="assignDialog" title="派工" width="480px">
+    <el-dialog v-model="assignDialog" :title="$t('派工')" width="480px">
       <el-form label-width="90px">
-        <el-form-item label="工程师" required>
+        <el-form-item :label="$t('工程师')" required>
           <el-select v-model="assignForm.engineer_id" style="width:100%">
-            <el-option v-for="eng in engineers" :key="eng.id" :label="`${eng.name}（${ROLE_LABEL[eng.role] || eng.role}）`" :value="eng.id" />
+            <el-option v-for="eng in engineers" :key="eng.id" :label="$t('{name}（{role}）', { name: eng.name, role: $t(ROLE_LABEL[eng.role] || eng.role) })" :value="eng.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="计划时间"><el-date-picker v-model="assignForm.scheduled_at" type="datetime" style="width:100%" /></el-form-item>
-        <el-form-item label="说明"><el-input v-model="assignForm.description" type="textarea" :rows="2" /></el-form-item>
+        <el-form-item :label="$t('计划时间')"><el-date-picker v-model="assignForm.scheduled_at" type="datetime" style="width:100%" /></el-form-item>
+        <el-form-item :label="$t('说明')"><el-input v-model="assignForm.description" type="textarea" :rows="2" /></el-form-item>
       </el-form>
-      <template #footer><el-button @click="assignDialog = false">取消</el-button><el-button type="primary" @click="submitAssign">确认派工</el-button></template>
+      <template #footer><el-button @click="assignDialog = false">{{ $t('取消') }}</el-button><el-button type="primary" @click="submitAssign">{{ $t('确认派工') }}</el-button></template>
     </el-dialog>
 
     <!-- 完成工单 -->
-    <el-dialog v-model="completeDialog" :title="`完成工单 ${completeForm.order_no}`" width="480px">
+    <el-dialog v-model="completeDialog" :title="$t('完成工单 {orderNo}', { orderNo: completeForm.order_no })" width="480px">
       <el-form label-width="90px">
-        <el-form-item label="处理方案" required><el-input v-model="completeForm.solution" type="textarea" :rows="3" /></el-form-item>
-        <el-form-item label="人工费"><el-input-number v-model="completeForm.labor_cost" :min="0" :precision="2" style="width:100%" /></el-form-item>
-        <el-form-item label="材料费"><el-input-number v-model="completeForm.material_cost" :min="0" :precision="2" style="width:100%" /></el-form-item>
+        <el-form-item :label="$t('处理方案')" required><el-input v-model="completeForm.solution" type="textarea" :rows="3" /></el-form-item>
+        <el-form-item :label="$t('人工费')"><el-input-number v-model="completeForm.labor_cost" :min="0" :precision="2" style="width:100%" /></el-form-item>
+        <el-form-item :label="$t('材料费')"><el-input-number v-model="completeForm.material_cost" :min="0" :precision="2" style="width:100%" /></el-form-item>
       </el-form>
-      <template #footer><el-button @click="completeDialog = false">取消</el-button><el-button type="primary" @click="submitComplete">提交</el-button></template>
+      <template #footer><el-button @click="completeDialog = false">{{ $t('取消') }}</el-button><el-button type="primary" @click="submitComplete">{{ $t('提交') }}</el-button></template>
     </el-dialog>
 
     <!-- 提交索赔 -->
-    <el-dialog v-model="claimDialog" title="提交质保索赔" width="480px">
+    <el-dialog v-model="claimDialog" :title="$t('提交质保索赔')" width="480px">
       <el-form label-width="90px">
-        <el-form-item label="项目ID" required><el-input v-model.number="claimForm.project_id" /></el-form-item>
-        <el-form-item label="问题类型"><el-input v-model="claimForm.issue_type" placeholder="如 组件损坏 / 逆变器故障" /></el-form-item>
-        <el-form-item label="申报金额"><el-input-number v-model="claimForm.claim_amount" :min="0" :precision="2" style="width:100%" /></el-form-item>
-        <el-form-item label="说明"><el-input v-model="claimForm.description" type="textarea" :rows="3" /></el-form-item>
+        <el-form-item :label="$t('项目ID')" required><el-input v-model.number="claimForm.project_id" /></el-form-item>
+        <el-form-item :label="$t('问题类型')"><el-input v-model="claimForm.issue_type" :placeholder="$t('如 组件损坏 / 逆变器故障')" /></el-form-item>
+        <el-form-item :label="$t('申报金额')"><el-input-number v-model="claimForm.claim_amount" :min="0" :precision="2" style="width:100%" /></el-form-item>
+        <el-form-item :label="$t('说明')"><el-input v-model="claimForm.description" type="textarea" :rows="3" /></el-form-item>
       </el-form>
-      <template #footer><el-button @click="claimDialog = false">取消</el-button><el-button type="primary" @click="submitClaim">提交</el-button></template>
+      <template #footer><el-button @click="claimDialog = false">{{ $t('取消') }}</el-button><el-button type="primary" @click="submitClaim">{{ $t('提交') }}</el-button></template>
     </el-dialog>
 
     <!-- 审核索赔 -->
-    <el-dialog v-model="reviewDialog" :title="`审核 ${reviewForm.claim_no}`" width="460px">
+    <el-dialog v-model="reviewDialog" :title="$t('审核 {claimNo}', { claimNo: reviewForm.claim_no })" width="460px">
       <el-form label-width="90px">
-        <el-form-item label="结论">
+        <el-form-item :label="$t('结论')">
           <el-radio-group v-model="reviewForm.status">
-            <el-radio label="approved">通过</el-radio>
-            <el-radio label="rejected">驳回</el-radio>
+            <el-radio label="approved">{{ $t('通过') }}</el-radio>
+            <el-radio label="rejected">{{ $t('驳回') }}</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="核准金额"><el-input-number v-model="reviewForm.approved_amount" :min="0" :precision="2" style="width:100%" /></el-form-item>
-        <el-form-item label="审核意见"><el-input v-model="reviewForm.review_note" type="textarea" :rows="2" /></el-form-item>
+        <el-form-item :label="$t('核准金额')"><el-input-number v-model="reviewForm.approved_amount" :min="0" :precision="2" style="width:100%" /></el-form-item>
+        <el-form-item :label="$t('审核意见')"><el-input v-model="reviewForm.review_note" type="textarea" :rows="2" /></el-form-item>
       </el-form>
-      <template #footer><el-button @click="reviewDialog = false">取消</el-button><el-button type="primary" @click="submitReview">提交</el-button></template>
+      <template #footer><el-button @click="reviewDialog = false">{{ $t('取消') }}</el-button><el-button type="primary" @click="submitReview">{{ $t('提交') }}</el-button></template>
     </el-dialog>
   </div>
 </template>

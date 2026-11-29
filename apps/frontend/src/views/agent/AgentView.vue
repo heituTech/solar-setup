@@ -2,9 +2,10 @@
 import { nextTick, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { post } from '@/api/client';
+import { t } from '@/i18n';
 
 const messages = ref([
-  { role: 'bot', text: '你好，我是光伏工程助手。可以问我：待并网项目、待收款、库存预警、今日销售、某个项目的方案摘要。' },
+  { role: 'bot', key: '你好，我是光伏工程助手。可以问我：待并网项目、待收款、库存预警、今日销售、某个项目的方案摘要。' },
 ]);
 const input = ref('');
 const sending = ref(false);
@@ -32,9 +33,9 @@ async function send(text) {
   await scrollBottom();
   try {
     const data = await post('/agent/chat', { message });
-    messages.value.push({ role: 'bot', text: data.reply || '（无返回内容）' });
+    messages.value.push({ role: 'bot', text: data.reply || t('（无返回内容）') });
   } catch (error) {
-    messages.value.push({ role: 'bot', text: `调用失败：${error.message}` });
+    messages.value.push({ role: 'bot', text: t('调用失败：{msg}', { msg: error.message }) });
     ElMessage.error(error.message);
   } finally {
     sending.value = false;
@@ -46,19 +47,19 @@ async function send(text) {
 <template>
   <div class="page">
     <div class="page-header">
-      <div class="page-title">AI 助手</div>
-      <div class="muted">只调用内部业务接口，不直接读写数据库</div>
+      <div class="page-title">{{ $t('AI 助手') }}</div>
+      <div class="muted">{{ $t('只调用内部业务接口，不直接读写数据库') }}</div>
     </div>
     <div class="chat-box">
       <div ref="listRef" class="chat-list">
-        <div v-for="(message, index) in messages" :key="index" :class="['bubble', message.role]">{{ message.text }}</div>
+        <div v-for="(message, index) in messages" :key="index" :class="['bubble', message.role]">{{ message.key ? $t(message.key) : message.text }}</div>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
-        <el-tag v-for="item in QUICK" :key="item" style="cursor:pointer" @click="send(item)">{{ item }}</el-tag>
+        <el-tag v-for="item in QUICK" :key="item" style="cursor:pointer" @click="send(item)">{{ $t(item) }}</el-tag>
       </div>
       <div style="display:flex;gap:8px">
-        <el-input v-model="input" placeholder="用自然语言描述你要查的内容" @keyup.enter="send()" />
-        <el-button type="primary" :loading="sending" @click="send()">发送</el-button>
+        <el-input v-model="input" :placeholder="$t('用自然语言描述你要查的内容')" @keyup.enter="send()" />
+        <el-button type="primary" :loading="sending" @click="send()">{{ $t('发送') }}</el-button>
       </div>
     </div>
   </div>

@@ -1,3 +1,5 @@
+import { t } from '@/i18n';
+
 export const STAGE_LABEL = {
   created: '待勘测', surveying: '勘测中', surveyed: '已勘测', quoted: '已报价',
   contracted: '已签约', material_issued: '已领料', constructing: '施工中',
@@ -23,8 +25,19 @@ export const QUOTE_STATUS = { pending: '待审批', approved: '已通过', rejec
 export const ISSUE_STATUS = { draft: '待审批', approved: '已审批', issued: '已出库' };
 export const PAY_STATUS = { pending: '待收款', partial: '部分收款', paid: '已结清', void: '已作废' };
 
-export const money = (value) => `¥${Number(value || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+// 金额统一按美元展示（柬埔寨市场直接使用 USD 计价）
+const usd = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 
-export const paymentMethodLabel = (value) => ({
-  cash: '现金', bank: '银行转账', wechat: '微信', alipay: '支付宝', payment_gateway: '支付渠道',
-}[value] || value);
+export const money = (value) => usd.format(Number(value || 0));
+
+export const paymentMethodLabel = (value) => {
+  const key = {
+    cash: '现金', bank: '银行转账', wechat: '微信', alipay: '支付宝', payment_gateway: '支付渠道',
+  }[value];
+  return key ? t(key) : value;
+};

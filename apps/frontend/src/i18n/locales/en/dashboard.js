@@ -1,0 +1,22 @@
+export default {
+  '你好，{name}': 'Hello, {name}',
+  今天的工作概览: "Today's Work Overview",
+  门店开单: 'Store Order',
+  '问 AI 助手': 'Ask AI Assistant',
+  今日销售: "Today's Sales",
+  '{n} 单': '{n} orders',
+  今日收款: "Today's Receipts",
+  '{n} 笔': '{n} receipts',
+  待收款合计: 'Total Outstanding',
+  含逾期款项: 'Including overdue amounts',
+  库存预警: 'Stock Alert',
+  低于安全库存: 'Below Safety Stock',
+  项目阶段分布: 'Project Stage Distribution',
+  '暂无项目，先去门店开单生成工单。': 'No projects yet. Create a store order to generate a work order.',
+  待收款项: 'Outstanding Receivables',
+  暂无待收款项: 'No outstanding receivables',
+  去处理收款: 'Process Receipts',
+  库存预警明细: 'Stock Alert Details',
+  '{product}（{store}）库存 {qty}{unit} / 安全库存 {safety}':
+    '{product} ({store}) stock {qty}{unit} / safety stock {safety}',
+};

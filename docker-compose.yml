@@ -57,7 +57,8 @@ services:
       dockerfile: apps/frontend/Dockerfile
     restart: unless-stopped
     ports:
-      - "${WEB_PORT:-8080}:80"
+      # 仅监听回环，外部统一经宿主机 nginx 反代，避免绕过 HTTPS/限流
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
     depends_on:
       - backend
 

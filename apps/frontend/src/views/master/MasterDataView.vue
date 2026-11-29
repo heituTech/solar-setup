@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del } from '@/api/client';
 import { money } from '@/utils/format';
+import { t } from '@/i18n';
 
 const active = ref('stores');
 const options = ref({ stores: [], products: [], suppliers: [], engineers: [], crews: [], captains: [], product_categories: [] });
@@ -89,8 +90,8 @@ const config = computed(() => CONFIGS[active.value]);
 const categoryLabel = (value) => (options.value.product_categories.find((item) => item.value === value) || {}).label || value;
 const cellText = (row, prop) => {
   if (prop === 'category') return categoryLabel(row.category);
-  if (prop === 'status') return row.status === 'inactive' ? '停用' : '启用';
-  if (prop === 'type') return row.type === 'electrical' ? '电气' : '结构';
+  if (prop === 'status') return row.status === 'inactive' ? t('停用') : t('启用');
+  if (prop === 'type') return row.type === 'electrical' ? t('电气') : t('结构');
   if (['sale_price', 'cost_price'].includes(prop)) return money(row[prop]);
   if (prop === 'store_id') return (options.value.stores.find((store) => store.id === row.store_id) || {}).name || row.store_id || '-';
   return row[prop] ?? '-';
@@ -126,16 +127,18 @@ async function save() {
   try {
     if (editingId.value) await patch(`/master/${config.value.api}/${editingId.value}`, form.value);
     else await post(`/master/${config.value.api}`, form.value);
-    ElMessage.success('已保存');
+    ElMessage.success(t('已保存'));
     dialog.value = false;
     await load();
-  } catch (error) { ElMessage.error(error.message || '保存失败'); }
+  } catch (error) { ElMessage.error(error.message || t('保存失败')); }
 }
 async function remove(row) {
   try {
-    await ElMessageBox.confirm(`确认停用「${row.name}」？`, '提示', { type: 'warning' });
+    await ElMessageBox.confirm(t('确认停用「{name}」？', { name: row.name }), t('提示'), {
+      confirmButtonText: t('确认停用'), cancelButtonText: t('取消'), type: 'warning',
+    });
     await del(`/master/${config.value.api}/${row.id}`);
-    ElMessage.success('已停用');
+    ElMessage.success(t('已停用'));
     await load();
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
@@ -153,44 +156,44 @@ onMounted(async () => { await loadOptions(); await load(); });
 <template>
   <div class="page">
     <div class="page-header">
-      <div class="page-title">主数据（简易 MDM）</div>
-      <el-button type="primary" @click="openCreate">+ 新增{{ config.label }}</el-button>
+      <div class="page-title">{{ $t('主数据（简易 MDM）') }}</div>
+      <el-button type="primary" @click="openCreate">+ {{ $t(`新增${config.label}`) }}</el-button>
     </div>
     <el-tabs v-model="active" type="border-card" @tab-change="switchTab">
-      <el-tab-pane v-for="(item, key) in CONFIGS" :key="key" :label="item.label" :name="key" />
+      <el-tab-pane v-for="(item, key) in CONFIGS" :key="key" :label="$t(item.label)" :name="key" />
     </el-tabs>
     <div class="filters mt12">
-      <el-input v-model="state.keyword" placeholder="编码 / 名称 / 关键字" clearable style="width:240px" @keyup.enter="state.page = 1; load()" />
-      <el-button @click="state.page = 1; load()">查询</el-button>
+      <el-input v-model="state.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px" @keyup.enter="state.page = 1; load()" />
+      <el-button @click="state.page = 1; load()">{{ $t('查询') }}</el-button>
     </div>
     <el-table :data="state.items" v-loading="state.loading" border size="small">
-      <el-table-column v-for="column in config.columns" :key="column.prop" :label="column.label"
+      <el-table-column v-for="column in config.columns" :key="column.prop" :label="$t(column.label)"
         :width="column.width" :min-width="column.minWidth">
         <template #default="{ row }">{{ cellText(row, column.prop) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="130" fixed="right">
+      <el-table-column :label="$t('操作')" width="130" fixed="right">
         <template #default="{ row }">
-          <el-button size="small" text type="primary" @click="openEdit(row)">编辑</el-button>
-          <el-button size="small" text type="danger" @click="remove(row)">停用</el-button>
+          <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
+          <el-button size="small" text type="danger" @click="remove(row)">{{ $t('停用') }}</el-button>
         </template>
       </el-table-column>
     </el-table>
     <el-pagination class="mt12" layout="total, prev, pager, next" :total="state.total" :page-size="state.page_size"
       v-model:current-page="state.page" @current-change="load" />
 
-    <el-dialog v-model="dialog" :title="`${editingId ? '编辑' : '新增'}${config.label}`" width="520px">
+    <el-dialog v-model="dialog" :title="$t(`${editingId ? '编辑' : '新增'}${config.label}`)" width="520px">
       <el-form label-width="110px">
-        <el-form-item v-for="field in config.fields" :key="field.key" :label="field.label" :required="field.required">
+        <el-form-item v-for="field in config.fields" :key="field.key" :label="$t(field.label)" :required="field.required">
           <el-select v-if="field.type === 'select'" v-model="form[field.key]" clearable filterable style="width:100%">
-            <el-option v-for="item in fieldOptions(field)" :key="item.value" :value="item.value" :label="item.label" />
+            <el-option v-for="item in fieldOptions(field)" :key="item.value" :value="item.value" :label="$t(item.label)" />
           </el-select>
           <el-input-number v-else-if="field.type === 'number'" v-model="form[field.key]" :min="0" :precision="2" style="width:100%" />
           <el-input v-else v-model="form[field.key]" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialog = false">取消</el-button>
-        <el-button type="primary" @click="save">保存</el-button>
+        <el-button @click="dialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" @click="save">{{ $t('保存') }}</el-button>
       </template>
     </el-dialog>
   </div>

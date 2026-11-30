@@ -143,7 +143,7 @@ async function getProduct(db, id) {
 
 async function createProduct(db, body, actor) {
   const payload = buildPayload(body, { partial: false });
-  return withTransaction(db, async (conn) => {
+  const id = await withTransaction(db, async (conn) => {
     payload.code = await nextCode(conn, 'product', 'PRD', { width: 4 });
     const columns = Object.keys(payload);
     const [inserted] = await conn.query(
@@ -156,8 +156,9 @@ async function createProduct(db, body, actor) {
       module: 'pdm', entity: 'product', entityId: inserted.insertId,
       action: 'create', actor, after: rows[0],
     });
-    return getProduct(db, inserted.insertId);
+    return inserted.insertId;
   });
+  return getProduct(db, id);
 }
 
 async function updateProduct(db, id, body, actor) {
@@ -216,7 +217,7 @@ async function saveBom(db, parentId, items, actor) {
     if (component.product_type === 'package') badRequest('component_cannot_be_package');
   }
 
-  return withTransaction(db, async (conn) => {
+  await withTransaction(db, async (conn) => {
     await conn.query("DELETE FROM product_bom_items WHERE parent_product_id = ? AND bom_type = 'sales'", [parentId]);
     for (const item of normalized) {
       await conn.query(
@@ -239,8 +240,8 @@ async function saveBom(db, parentId, items, actor) {
       actor, before: { parent_product_id: Number(parentId) },
       after: { components: normalized.map((item) => ({ product_id: item.componentId, qty: item.qty })), bom_cost: bomCost },
     });
-    return getProduct(db, parentId);
   });
+  return getProduct(db, parentId);
 }
 
 async function setStatus(db, id, status, actor) {

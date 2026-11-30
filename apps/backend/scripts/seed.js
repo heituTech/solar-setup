@@ -150,6 +150,19 @@ async function main() {
       );
     }
 
+    // 固定编码写入后同步序号表，避免界面新增时编码冲突
+    for (const [name, table] of [
+      ['store', 'stores'], ['product', 'products'], ['supplier', 'suppliers'],
+      ['engineer', 'engineers'], ['crew', 'crews'], ['customer', 'customers'],
+    ]) {
+      await db.query(
+        `INSERT INTO sys_sequences (name, period, seq_value)
+         SELECT ?, 'ALL', COALESCE(MAX(CAST(REGEXP_REPLACE(code, '[^0-9]', '') AS UNSIGNED)), 0) FROM ${table}
+         ON DUPLICATE KEY UPDATE seq_value = GREATEST(seq_value, VALUES(seq_value))`,
+        [name]
+      );
+    }
+
     console.log('seed done');
     console.log('账号：admin/admin123、manager/manager123、clerk/clerk123、engineer/engineer123、engineer2/engineer123、captain/captain123');
   } finally {

@@ -62,11 +62,6 @@ onMounted(async () => {
         </el-form-item>
         <el-button type="primary" style="width:100%" :loading="auth.loading" @click="submit">{{ $t('登录') }}</el-button>
       </el-form>
-      <div class="muted" style="margin-top:16px;line-height:1.8">
-        {{ $t('演示账号：admin/admin123（管理员）') }}<br />
-        {{ $t('manager/manager123（店长）、clerk/clerk123（店员）') }}<br />
-        {{ $t('engineer/engineer123（工程师）、captain/captain123（队长）') }}
-      </div>
     </div>
   </div>
 </template>

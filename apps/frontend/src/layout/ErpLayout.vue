@@ -1,16 +1,19 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { useAuthStore } from '@/stores/auth';
-import { get } from '@/api/client';
-import { LANGS, state, setLocale } from '@/i18n';
+import { get, post } from '@/api/client';
+import { LANGS, state, setLocale, t } from '@/i18n';
 
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const unread = ref(0);
 const collapsed = ref(false);
+const pwdDialog = ref(false);
+const pwdSaving = ref(false);
+const pwdForm = reactive({ old_password: '', new_password: '', confirm_password: '' });
 const lang = computed({ get: () => state.locale, set: (value) => setLocale(value) });
 
 const ROLE_LABEL = {
@@ -43,6 +46,26 @@ async function loadUnread() {
 }
 function logout() {
   auth.logout();
+}
+
+function openPasswordDialog() {
+  Object.assign(pwdForm, { old_password: '', new_password: '', confirm_password: '' });
+  pwdDialog.value = true;
+}
+async function savePassword() {
+  if (!pwdForm.old_password || !pwdForm.new_password) return ElMessage.warning(t('请输入原密码和新密码'));
+  if (pwdForm.new_password.length < 6) return ElMessage.warning(t('新密码至少 6 位'));
+  if (pwdForm.new_password !== pwdForm.confirm_password) return ElMessage.warning(t('两次输入的密码不一致'));
+  pwdSaving.value = true;
+  try {
+    await post('/auth/password', { old_password: pwdForm.old_password, new_password: pwdForm.new_password });
+    ElMessage.success(t('密码修改成功'));
+    pwdDialog.value = false;
+  } catch (error) {
+    ElMessage.error(error.code === 'old_password_invalid' ? t('原密码错误') : (error.message || t('修改失败')));
+  } finally {
+    pwdSaving.value = false;
+  }
 }
 onMounted(() => {
   loadUnread();
@@ -79,6 +102,7 @@ onMounted(() => {
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item disabled>{{ auth.user?.username }}</el-dropdown-item>
+              <el-dropdown-item divided @click="openPasswordDialog">{{ $t('修改密码') }}</el-dropdown-item>
               <el-dropdown-item divided @click="logout">{{ $t('退出登录') }}</el-dropdown-item>
             </el-dropdown-menu>
           </template>
@@ -88,5 +112,23 @@ onMounted(() => {
         <router-view />
       </el-main>
     </el-container>
+
+    <el-dialog v-model="pwdDialog" :title="$t('修改密码')" width="420px">
+      <el-form label-width="100px" @submit.prevent="savePassword">
+        <el-form-item :label="$t('原密码')">
+          <el-input v-model="pwdForm.old_password" type="password" show-password />
+        </el-form-item>
+        <el-form-item :label="$t('新密码')">
+          <el-input v-model="pwdForm.new_password" type="password" show-password :placeholder="$t('至少 6 位')" />
+        </el-form-item>
+        <el-form-item :label="$t('确认新密码')">
+          <el-input v-model="pwdForm.confirm_password" type="password" show-password @keyup.enter="savePassword" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="pwdDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" :loading="pwdSaving" @click="savePassword">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
   </el-container>
 </template>

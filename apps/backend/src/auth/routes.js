@@ -71,6 +71,10 @@ async function requestDeleteCode(ctx) {
   ctx.body = await service.requestDeleteCode(ctx.app.db, ctx.params.id, actorOf(ctx));
 }
 
+async function changePassword(ctx) {
+  ctx.body = await service.changePassword(ctx.app.db, ctx.state.user.id, ctx.request.body || {}, actorOf(ctx));
+}
+
 async function hardDeleteUser(ctx) {
   const { code } = ctx.request.body || {};
   ctx.body = await service.hardDelete(ctx.app.db, ctx.params.id, code, actorOf(ctx));
@@ -81,6 +85,7 @@ function mount(router, app) {
   router.post('/pv/api/erp/auth/login', login);
   router.get('/pv/api/erp/auth/me', app.auth, me);
   router.post('/pv/api/erp/auth/logout', app.auth, logout);
+  router.post('/pv/api/erp/auth/password', app.auth, changePassword);
 
   router.get('/pv/api/erp/auth/users', app.auth, roles('admin'), listUsers);
   router.post('/pv/api/erp/auth/users', app.auth, roles('admin'), createUser);

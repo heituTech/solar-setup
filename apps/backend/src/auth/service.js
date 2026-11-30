@@ -139,6 +139,27 @@ async function disable(db, id, actor) {
   return { id: Number(id), status: 'disabled' };
 }
 
+async function changePassword(db, userId, payload, actor) {
+  const oldPassword = String(payload.old_password || '');
+  const newPassword = String(payload.new_password || '');
+  if (!oldPassword || !newPassword) badRequest('password_required');
+
+  const [rows] = await db.query('SELECT * FROM users WHERE id = ? LIMIT 1', [userId]);
+  const user = rows[0];
+  if (!user) notFound('user_not_found');
+  if (!bcrypt.compareSync(oldPassword, user.password_hash)) badRequest('old_password_invalid');
+  if (newPassword.length < 6) badRequest('password_too_short');
+  if (newPassword === oldPassword) badRequest('password_unchanged');
+
+  await db.query('UPDATE users SET password_hash = ? WHERE id = ?', [bcrypt.hashSync(newPassword, 10), userId]);
+  const { record } = require('../common/audit');
+  await record(db, {
+    module: 'auth', entity: 'user', entityId: userId, action: 'change_password', actor,
+    after: { changed: true },
+  });
+  return { ok: true };
+}
+
 // ---------------------------------------------------------------------------
 // 账号硬删除：邮箱验证码确认
 // ---------------------------------------------------------------------------
@@ -224,4 +245,4 @@ async function hardDelete(db, id, code, actor) {
   return { id: Number(id), deleted: true };
 }
 
-module.exports = { ROLES, STORE_ROLES, publicUser, findByUsername, list, create, update, disable, requestDeleteCode, hardDelete };
+module.exports = { ROLES, STORE_ROLES, publicUser, findByUsername, list, create, update, disable, changePassword, requestDeleteCode, hardDelete };

@@ -4,10 +4,12 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del } from '@/api/client';
 import { money } from '@/utils/format';
 import { t } from '@/i18n';
+import ScrollTable from '@/components/ScrollTable.vue';
 
 const active = ref('stores');
+const tableRef = ref(null);
 const options = ref({ stores: [], suppliers: [], engineers: [], crews: [], captains: [] });
-const state = reactive({ items: [], total: 0, page: 1, page_size: 10, keyword: '', loading: false });
+const state = reactive({ keyword: '' });
 const dialog = ref(false);
 const editingId = ref(null);
 const form = ref({});
@@ -77,17 +79,13 @@ const cellText = (row, prop) => {
   return row[prop] ?? '-';
 };
 
-async function load() {
-  state.loading = true;
-  try {
-    const data = await get(`/master/${config.value.api}?page=${state.page}&page_size=${state.page_size}&keyword=${encodeURIComponent(state.keyword)}`);
-    state.items = data.items;
-    state.total = data.total;
-  } finally { state.loading = false; }
+function fetchPage({ page, page_size }) {
+  return get(`/master/${config.value.api}?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(state.keyword)}`);
 }
+function load() { tableRef.value?.reload(); }
 async function loadOptions() { options.value = await get('/master/options'); }
 
-function switchTab() { state.page = 1; state.keyword = ''; load(); }
+function switchTab() { state.keyword = ''; load(); }
 
 function openCreate() {
   const payload = {};
@@ -130,7 +128,7 @@ function fieldOptions(field) {
   }));
 }
 
-onMounted(async () => { await loadOptions(); await load(); });
+onMounted(async () => { await loadOptions(); });
 </script>
 
 <template>
@@ -143,10 +141,10 @@ onMounted(async () => { await loadOptions(); await load(); });
       <el-tab-pane v-for="(item, key) in CONFIGS" :key="key" :label="$t(item.label)" :name="key" />
     </el-tabs>
     <div class="filters mt12">
-      <el-input v-model="state.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px" @keyup.enter="state.page = 1; load()" />
-      <el-button @click="state.page = 1; load()">{{ $t('查询') }}</el-button>
+      <el-input v-model="state.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px" @keyup.enter="load" />
+      <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>
-    <el-table :data="state.items" v-loading="state.loading" border size="small">
+    <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 360px)">
       <el-table-column v-for="column in config.columns" :key="column.prop" :label="$t(column.label)"
         :width="column.width" :min-width="column.minWidth">
         <template #default="{ row }">{{ cellText(row, column.prop) }}</template>
@@ -157,9 +155,7 @@ onMounted(async () => { await loadOptions(); await load(); });
           <el-button size="small" text type="danger" @click="remove(row)">{{ $t('停用') }}</el-button>
         </template>
       </el-table-column>
-    </el-table>
-    <el-pagination class="mt12" layout="total, prev, pager, next" :total="state.total" :page-size="state.page_size"
-      v-model:current-page="state.page" @current-change="load" />
+    </ScrollTable>
 
     <el-dialog v-model="dialog" :title="$t(`${editingId ? '编辑' : '新增'}${config.label}`)" width="520px">
       <el-form label-width="110px">

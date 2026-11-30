@@ -5,13 +5,12 @@ import { get, post } from '@/api/client';
 import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
 import { money, ORDER_STATUS } from '@/utils/format';
+import ScrollTable from '@/components/ScrollTable.vue';
 
 const auth = useAuthStore();
-const list = ref([]);
-const total = ref(0);
-const loading = ref(false);
+const tableRef = ref(null);
 const options = ref({ products: [], packages: [], payment_methods: [] });
-const filters = reactive({ keyword: '', status: '', page: 1, page_size: 10 });
+const filters = reactive({ keyword: '', status: '' });
 const dialog = ref(false);
 const detailDialog = ref(false);
 const detail = ref(null);
@@ -33,14 +32,11 @@ function parseComponents(value) {
   try { return JSON.parse(value); } catch { return []; }
 }
 
-async function load() {
-  loading.value = true;
-  try {
-    const data = await get(`/sales/orders?page=${filters.page}&page_size=${filters.page_size}&keyword=${encodeURIComponent(filters.keyword)}&status=${filters.status}`);
-    list.value = data.items;
-    total.value = data.total;
-  } finally { loading.value = false; }
+function fetchPage({ page, page_size }) {
+  return get(`/sales/orders?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(filters.keyword)}&status=${filters.status}`);
 }
+
+function load() { tableRef.value?.reload(); }
 
 async function loadOptions() {
   options.value = await get('/master/options');
@@ -125,7 +121,7 @@ async function cancelOrder(row) {
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
 
-onMounted(async () => { await loadOptions(); await load(); });
+onMounted(async () => { await loadOptions(); });
 </script>
 
 <template>
@@ -135,14 +131,14 @@ onMounted(async () => { await loadOptions(); await load(); });
       <el-button type="primary" @click="openCreate">+ {{ $t('开单') }}</el-button>
     </div>
     <div class="filters">
-      <el-input v-model="filters.keyword" :placeholder="$t('单号 / 客户 / 电话')" clearable style="width:220px" @keyup.enter="filters.page = 1; load()" />
-      <el-select v-model="filters.status" :placeholder="$t('状态')" clearable style="width:140px" @change="filters.page = 1; load()">
+      <el-input v-model="filters.keyword" :placeholder="$t('单号 / 客户 / 电话')" clearable style="width:220px" @keyup.enter="load" />
+      <el-select v-model="filters.status" :placeholder="$t('状态')" clearable style="width:140px" @change="load">
         <el-option v-for="(label, value) in ORDER_STATUS" :key="value" :label="$t(label)" :value="value" />
       </el-select>
-      <el-button @click="filters.page = 1; load()">{{ $t('查询') }}</el-button>
+      <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>
 
-    <el-table :data="list" v-loading="loading" border stripe>
+    <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)">
       <el-table-column prop="order_no" :label="$t('销售单号')" width="170" />
       <el-table-column prop="customer_name" :label="$t('客户')" min-width="130" />
       <el-table-column prop="customer_phone" :label="$t('电话')" width="130" />
@@ -171,9 +167,7 @@ onMounted(async () => { await loadOptions(); await load(); });
           </div>
         </template>
       </el-table-column>
-    </el-table>
-    <el-pagination class="mt12" layout="total, prev, pager, next" :total="total" :page-size="filters.page_size"
-      v-model:current-page="filters.page" @current-change="load" />
+    </ScrollTable>
 
     <el-dialog v-model="dialog" :title="$t('门店开单（POS）')" width="860px">
       <el-form label-width="90px">

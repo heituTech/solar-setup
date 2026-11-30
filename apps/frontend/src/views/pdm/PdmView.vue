@@ -4,12 +4,15 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, put } from '@/api/client';
 import { money } from '@/utils/format';
 import { t } from '@/i18n';
+import ScrollTable from '@/components/ScrollTable.vue';
 
 const active = ref('products');
 const options = ref({ suppliers: [], product_categories: [], products: [] });
 
-const productState = reactive({ items: [], total: 0, page: 1, page_size: 10, keyword: '', loading: false });
-const packageState = reactive({ items: [], total: 0, page: 1, page_size: 10, keyword: '', loading: false });
+const productTableRef = ref(null);
+const packageTableRef = ref(null);
+const productState = reactive({ keyword: '' });
+const packageState = reactive({ keyword: '' });
 
 // 按产品分类展示不同的结构化规格字段，落到 products.spec_json
 const SPEC_SCHEMA = {
@@ -53,23 +56,16 @@ const supplierName = (id) => (options.value.suppliers.find((item) => item.id ===
 
 async function loadOptions() { options.value = await get('/master/options'); }
 
-async function loadProducts() {
-  productState.loading = true;
-  try {
-    const data = await get(`/pdm/products?exclude_package=1&page=${productState.page}&page_size=${productState.page_size}&keyword=${encodeURIComponent(productState.keyword)}`);
-    productState.items = data.items;
-    productState.total = data.total;
-  } finally { productState.loading = false; }
+function fetchProducts({ page, page_size }) {
+  return get(`/pdm/products?exclude_package=1&page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(productState.keyword)}`);
 }
 
-async function loadPackages() {
-  packageState.loading = true;
-  try {
-    const data = await get(`/pdm/packages?page=${packageState.page}&page_size=${packageState.page_size}&keyword=${encodeURIComponent(packageState.keyword)}`);
-    packageState.items = data.items;
-    packageState.total = data.total;
-  } finally { packageState.loading = false; }
+function fetchPackages({ page, page_size }) {
+  return get(`/pdm/packages?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(packageState.keyword)}`);
 }
+
+function loadProducts() { productTableRef.value?.reload(); }
+function loadPackages() { packageTableRef.value?.reload(); }
 
 // ---------------- 产品物料 ----------------
 const productDialog = ref(false);
@@ -209,15 +205,7 @@ async function togglePackage(row) {
   await loadPackages();
 }
 
-function switchTab() {
-  if (active.value === 'products') loadProducts();
-  else loadPackages();
-}
-
-onMounted(async () => {
-  await loadOptions();
-  await Promise.all([loadProducts(), loadPackages()]);
-});
+onMounted(loadOptions);
 </script>
 
 <template>
@@ -228,7 +216,7 @@ onMounted(async () => {
       <el-button v-else type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>
     </div>
 
-    <el-tabs v-model="active" type="border-card" @tab-change="switchTab">
+    <el-tabs v-model="active" type="border-card">
       <el-tab-pane :label="$t('产品物料')" name="products" />
       <el-tab-pane :label="$t('套餐')" name="packages" />
     </el-tabs>
@@ -237,10 +225,10 @@ onMounted(async () => {
     <template v-if="active === 'products'">
       <div class="filters mt12">
         <el-input v-model="productState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px"
-          @keyup.enter="productState.page = 1; loadProducts()" />
-        <el-button @click="productState.page = 1; loadProducts()">{{ $t('查询') }}</el-button>
+          @keyup.enter="loadProducts" />
+        <el-button @click="loadProducts">{{ $t('查询') }}</el-button>
       </div>
-      <el-table :data="productState.items" v-loading="productState.loading" border size="small">
+      <ScrollTable ref="productTableRef" :loader="fetchProducts" height="calc(100vh - 360px)">
         <el-table-column prop="code" :label="$t('编码')" width="100" />
         <el-table-column prop="name" :label="$t('产品名称')" min-width="180" />
         <el-table-column :label="$t('分类')" width="110">
@@ -273,19 +261,17 @@ onMounted(async () => {
             </el-button>
           </template>
         </el-table-column>
-      </el-table>
-      <el-pagination class="mt12" layout="total, prev, pager, next" :total="productState.total"
-        :page-size="productState.page_size" v-model:current-page="productState.page" @current-change="loadProducts" />
+      </ScrollTable>
     </template>
 
     <!-- 套餐 -->
     <template v-else>
       <div class="filters mt12">
         <el-input v-model="packageState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px"
-          @keyup.enter="packageState.page = 1; loadPackages()" />
-        <el-button @click="packageState.page = 1; loadPackages()">{{ $t('查询') }}</el-button>
+          @keyup.enter="loadPackages" />
+        <el-button @click="loadPackages">{{ $t('查询') }}</el-button>
       </div>
-      <el-table :data="packageState.items" v-loading="packageState.loading" border size="small">
+      <ScrollTable ref="packageTableRef" :loader="fetchPackages" height="calc(100vh - 360px)">
         <el-table-column prop="code" :label="$t('编码')" width="100" />
         <el-table-column prop="name" :label="$t('套餐名称')" min-width="200" />
         <el-table-column prop="spec" :label="$t('包含组件')" min-width="260" show-overflow-tooltip />
@@ -314,9 +300,7 @@ onMounted(async () => {
             </el-button>
           </template>
         </el-table-column>
-      </el-table>
-      <el-pagination class="mt12" layout="total, prev, pager, next" :total="packageState.total"
-        :page-size="packageState.page_size" v-model:current-page="packageState.page" @current-change="loadPackages" />
+      </ScrollTable>
     </template>
 
     <!-- 产品物料编辑 -->

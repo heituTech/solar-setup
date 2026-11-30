@@ -5,16 +5,19 @@ import { get, post } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { money } from '@/utils/format';
 import { t } from '@/i18n';
+import ScrollTable from '@/components/ScrollTable.vue';
 
 const auth = useAuthStore();
 const tab = ref('requests');
-const loading = ref(false);
 const summary = ref({ requests: {}, orders: {}, claims_pending: 0 });
 const engineers = ref([]);
+const requestsTableRef = ref(null);
+const ordersTableRef = ref(null);
+const claimsTableRef = ref(null);
 
-const requests = reactive({ items: [], total: 0, keyword: '', status: '', page: 1, page_size: 10 });
-const orders = reactive({ items: [], total: 0, keyword: '', status: '', page: 1, page_size: 10 });
-const claims = reactive({ items: [], total: 0, keyword: '', status: '', page: 1, page_size: 10 });
+const requests = reactive({ keyword: '', status: '' });
+const orders = reactive({ keyword: '', status: '' });
+const claims = reactive({ keyword: '', status: '' });
 
 const isManager = computed(() => auth.role === 'admin' || auth.role === 'store_manager');
 const isField = computed(() => ['admin', 'electrical_engineer', 'structural_engineer', 'construction_captain'].includes(auth.role));
@@ -40,25 +43,29 @@ const reviewForm = reactive({ id: null, claim_no: '', status: 'approved', approv
 async function loadSummary() {
   try { summary.value = await get('/aftersales/summary'); } catch { /* ignore */ }
 }
-async function loadRequests() {
-  const q = `keyword=${encodeURIComponent(requests.keyword)}&status=${requests.status}&page=${requests.page}&page_size=${requests.page_size}`;
-  const data = await get(`/aftersales/requests?${q}`);
-  requests.items = data.items; requests.total = data.total;
+function fetchRequests({ page, page_size }) {
+  const q = `keyword=${encodeURIComponent(requests.keyword)}&status=${requests.status}&page=${page}&page_size=${page_size}`;
+  return get(`/aftersales/requests?${q}`);
 }
-async function loadOrders() {
-  const q = `keyword=${encodeURIComponent(orders.keyword)}&status=${orders.status}&page=${orders.page}&page_size=${orders.page_size}`;
-  const data = await get(`/aftersales/orders?${q}`);
-  orders.items = data.items; orders.total = data.total;
+function fetchOrders({ page, page_size }) {
+  const q = `keyword=${encodeURIComponent(orders.keyword)}&status=${orders.status}&page=${page}&page_size=${page_size}`;
+  return get(`/aftersales/orders?${q}`);
 }
-async function loadClaims() {
-  const q = `keyword=${encodeURIComponent(claims.keyword)}&status=${claims.status}&page=${claims.page}&page_size=${claims.page_size}`;
-  const data = await get(`/aftersales/claims?${q}`);
-  claims.items = data.items; claims.total = data.total;
+function fetchClaims({ page, page_size }) {
+  const q = `keyword=${encodeURIComponent(claims.keyword)}&status=${claims.status}&page=${page}&page_size=${page_size}`;
+  return get(`/aftersales/claims?${q}`);
 }
-async function loadAll() {
-  loading.value = true;
-  try { await Promise.all([loadSummary(), loadRequests(), loadOrders(), loadClaims()]); }
-  finally { loading.value = false; }
+function loadRequests() { requestsTableRef.value?.reload(); }
+function loadOrders() { ordersTableRef.value?.reload(); }
+function loadClaims() { claimsTableRef.value?.reload(); }
+function switchTab() {
+  if (tab.value === 'requests') loadRequests();
+  else if (tab.value === 'orders') loadOrders();
+  else loadClaims();
+}
+function loadAll() {
+  loadSummary();
+  switchTab();
 }
 
 async function loadEngineers() {
@@ -151,7 +158,7 @@ async function quickFeedback(row) {
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
 
-onMounted(async () => { await loadEngineers(); await loadAll(); });
+onMounted(async () => { await loadEngineers(); await loadSummary(); });
 </script>
 
 <template>
@@ -165,19 +172,19 @@ onMounted(async () => { await loadEngineers(); await loadAll(); });
       </div>
     </div>
 
-    <el-tabs v-model="tab" @tab-change="loadAll">
+    <el-tabs v-model="tab" @tab-change="switchTab">
       <!-- 服务请求 -->
-      <el-tab-pane :label="$t('服务请求')" name="requests">
+      <el-tab-pane :label="$t('服务请求')" name="requests" lazy>
         <div class="filters">
-          <el-input v-model="requests.keyword" :placeholder="$t('单号 / 客户 / 电话')" clearable style="width:220px" @keyup.enter="requests.page = 1; loadRequests()" />
-          <el-select v-model="requests.status" :placeholder="$t('状态')" clearable style="width:140px" @change="requests.page = 1; loadRequests()">
+          <el-input v-model="requests.keyword" :placeholder="$t('单号 / 客户 / 电话')" clearable style="width:220px" @keyup.enter="loadRequests" />
+          <el-select v-model="requests.status" :placeholder="$t('状态')" clearable style="width:140px" @change="loadRequests">
             <el-option v-for="(label, value) in REQUEST_STATUS" :key="value" :label="$t(label)" :value="value" />
           </el-select>
-          <el-button @click="requests.page = 1; loadRequests()">{{ $t('查询') }}</el-button>
+          <el-button @click="loadRequests">{{ $t('查询') }}</el-button>
           <div style="flex:1"></div>
           <el-button type="primary" @click="openReq">{{ $t('+ 新建请求') }}</el-button>
         </div>
-        <el-table :data="requests.items" v-loading="loading" border stripe>
+        <ScrollTable ref="requestsTableRef" :loader="fetchRequests" height="calc(100vh - 360px)">
           <el-table-column prop="request_no" :label="$t('请求单号')" width="170" />
           <el-table-column prop="customer_name" :label="$t('客户')" width="110" />
           <el-table-column prop="customer_phone" :label="$t('电话')" width="130" />
@@ -192,19 +199,19 @@ onMounted(async () => { await loadEngineers(); await loadAll(); });
               <el-button v-if="isManager && ['pending','assigned'].includes(row.status)" link type="primary" @click="openAssign(row)">{{ $t('派工') }}</el-button>
             </template>
           </el-table-column>
-        </el-table>
+        </ScrollTable>
       </el-tab-pane>
 
       <!-- 服务工单 -->
-      <el-tab-pane :label="$t('服务工单')" name="orders">
+      <el-tab-pane :label="$t('服务工单')" name="orders" lazy>
         <div class="filters">
-          <el-input v-model="orders.keyword" :placeholder="$t('工单号 / 工程师 / 客户')" clearable style="width:220px" @keyup.enter="orders.page = 1; loadOrders()" />
-          <el-select v-model="orders.status" :placeholder="$t('状态')" clearable style="width:140px" @change="orders.page = 1; loadOrders()">
+          <el-input v-model="orders.keyword" :placeholder="$t('工单号 / 工程师 / 客户')" clearable style="width:220px" @keyup.enter="loadOrders" />
+          <el-select v-model="orders.status" :placeholder="$t('状态')" clearable style="width:140px" @change="loadOrders">
             <el-option v-for="(label, value) in ORDER_STATUS" :key="value" :label="$t(label)" :value="value" />
           </el-select>
-          <el-button @click="orders.page = 1; loadOrders()">{{ $t('查询') }}</el-button>
+          <el-button @click="loadOrders">{{ $t('查询') }}</el-button>
         </div>
-        <el-table :data="orders.items" v-loading="loading" border stripe>
+        <ScrollTable ref="ordersTableRef" :loader="fetchOrders" height="calc(100vh - 360px)">
           <el-table-column prop="order_no" :label="$t('工单号')" width="170" />
           <el-table-column prop="request_no" :label="$t('请求单号')" width="170" />
           <el-table-column prop="customer_name" :label="$t('客户')" width="110" />
@@ -220,21 +227,21 @@ onMounted(async () => { await loadEngineers(); await loadAll(); });
               <el-button v-if="isManager && row.status === 'completed'" link @click="quickFeedback(row)">{{ $t('回访') }}</el-button>
             </template>
           </el-table-column>
-        </el-table>
+        </ScrollTable>
       </el-tab-pane>
 
       <!-- 质保索赔 -->
-      <el-tab-pane :label="$t('质保索赔')" name="claims">
+      <el-tab-pane :label="$t('质保索赔')" name="claims" lazy>
         <div class="filters">
-          <el-input v-model="claims.keyword" :placeholder="$t('索赔单号 / 项目号')" clearable style="width:220px" @keyup.enter="claims.page = 1; loadClaims()" />
-          <el-select v-model="claims.status" :placeholder="$t('状态')" clearable style="width:140px" @change="claims.page = 1; loadClaims()">
+          <el-input v-model="claims.keyword" :placeholder="$t('索赔单号 / 项目号')" clearable style="width:220px" @keyup.enter="loadClaims" />
+          <el-select v-model="claims.status" :placeholder="$t('状态')" clearable style="width:140px" @change="loadClaims">
             <el-option v-for="(label, value) in CLAIM_STATUS" :key="value" :label="$t(label)" :value="value" />
           </el-select>
-          <el-button @click="claims.page = 1; loadClaims()">{{ $t('查询') }}</el-button>
+          <el-button @click="loadClaims">{{ $t('查询') }}</el-button>
           <div style="flex:1"></div>
           <el-button type="primary" @click="openClaim">{{ $t('+ 提交索赔') }}</el-button>
         </div>
-        <el-table :data="claims.items" v-loading="loading" border stripe>
+        <ScrollTable ref="claimsTableRef" :loader="fetchClaims" height="calc(100vh - 360px)">
           <el-table-column prop="claim_no" :label="$t('索赔单号')" width="170" />
           <el-table-column prop="project_no" :label="$t('项目号')" width="140" />
           <el-table-column prop="customer_name" :label="$t('客户')" width="110" />
@@ -248,7 +255,7 @@ onMounted(async () => { await loadEngineers(); await loadAll(); });
               <el-button v-if="isManager && ['submitted','reviewing'].includes(row.status)" link type="primary" @click="openReview(row)">{{ $t('审核') }}</el-button>
             </template>
           </el-table-column>
-        </el-table>
+        </ScrollTable>
       </el-tab-pane>
     </el-tabs>
 

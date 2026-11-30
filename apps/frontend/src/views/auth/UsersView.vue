@@ -4,12 +4,11 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del } from '@/api/client';
 import { ROLE_LABEL } from '@/utils/format';
 import { t } from '@/i18n';
+import ScrollTable from '@/components/ScrollTable.vue';
 
-const list = ref([]);
-const total = ref(0);
+const tableRef = ref(null);
 const options = ref({ stores: [] });
-const filters = reactive({ keyword: '', role: '', page: 1, page_size: 10 });
-const loading = ref(false);
+const filters = reactive({ keyword: '', role: '' });
 const dialog = ref(false);
 const editingId = ref(null);
 const form = reactive({ username: '', password: '', name: '', role: 'store_clerk', store_id: null, phone: '', email: '' });
@@ -17,14 +16,11 @@ const form = reactive({ username: '', password: '', name: '', role: 'store_clerk
 const ROLES = computed(() => Object.entries(ROLE_LABEL).map(([value, label]) => ({ value, label: t(label) })));
 const needStore = (role) => ['store_manager', 'store_clerk'].includes(role);
 
-async function load() {
-  loading.value = true;
-  try {
-    const data = await get(`/auth/users?page=${filters.page}&page_size=${filters.page_size}&keyword=${encodeURIComponent(filters.keyword)}&role=${filters.role}`);
-    list.value = data.items;
-    total.value = data.total;
-  } finally { loading.value = false; }
+function fetchPage({ page, page_size }) {
+  return get(`/auth/users?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(filters.keyword)}&role=${filters.role}`);
 }
+
+function load() { tableRef.value?.reload(); }
 function openCreate() {
   Object.assign(form, { username: '', password: '', name: '', role: 'store_clerk', store_id: options.value.stores[0]?.id || null, phone: '', email: '' });
   editingId.value = null;
@@ -61,7 +57,7 @@ async function disable(row) {
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
 
-onMounted(async () => { options.value = await get('/master/options'); await load(); });
+onMounted(async () => { options.value = await get('/master/options'); });
 </script>
 
 <template>
@@ -71,13 +67,13 @@ onMounted(async () => { options.value = await get('/master/options'); await load
       <el-button type="primary" @click="openCreate">+ {{ $t('新增账号') }}</el-button>
     </div>
     <div class="filters">
-      <el-input v-model="filters.keyword" :placeholder="$t('账号 / 姓名 / 电话')" clearable style="width:220px" @keyup.enter="filters.page = 1; load()" />
-      <el-select v-model="filters.role" :placeholder="$t('角色')" clearable style="width:160px" @change="filters.page = 1; load()">
+      <el-input v-model="filters.keyword" :placeholder="$t('账号 / 姓名 / 电话')" clearable style="width:220px" @keyup.enter="load" />
+      <el-select v-model="filters.role" :placeholder="$t('角色')" clearable style="width:160px" @change="load">
         <el-option v-for="role in ROLES" :key="role.value" :value="role.value" :label="role.label" />
       </el-select>
-      <el-button @click="filters.page = 1; load()">{{ $t('查询') }}</el-button>
+      <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>
-    <el-table :data="list" v-loading="loading" border size="small">
+    <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)">
       <el-table-column prop="username" :label="$t('账号')" width="130" />
       <el-table-column prop="name" :label="$t('姓名')" width="120" />
       <el-table-column :label="$t('角色')" width="120"><template #default="{ row }">{{ $t(ROLE_LABEL[row.role] || row.role) }}</template></el-table-column>
@@ -95,9 +91,7 @@ onMounted(async () => { options.value = await get('/master/options'); await load
           <el-button size="small" text type="danger" @click="disable(row)">{{ $t('停用') }}</el-button>
         </template>
       </el-table-column>
-    </el-table>
-    <el-pagination class="mt12" layout="total, prev, pager, next" :total="total" :page-size="filters.page_size"
-      v-model:current-page="filters.page" @current-change="load" />
+    </ScrollTable>
 
     <el-dialog v-model="dialog" :title="editingId ? $t('编辑账号') : $t('新增账号')" width="520px">
       <el-form label-width="90px">

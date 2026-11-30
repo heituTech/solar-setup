@@ -4,31 +4,25 @@ import { ElMessage } from 'element-plus';
 import { get, post } from '@/api/client';
 import { t } from '@/i18n';
 import { money, PAY_STATUS, paymentMethodLabel } from '@/utils/format';
+import ScrollTable from '@/components/ScrollTable.vue';
 
 const tab = ref('receivables');
 const summary = ref({ outstanding_total: 0, overdue_count: 0, receipts_today: { amount: 0, count: 0 } });
 const options = ref({ payment_methods: [] });
-const receivables = reactive({ items: [], total: 0, page: 1, page_size: 10, status: '', overdue: '', keyword: '' });
-const receipts = reactive({ items: [], total: 0, page: 1, page_size: 10, keyword: '' });
-const loading = ref(false);
+const receivables = reactive({ status: '', overdue: '', keyword: '' });
+const receipts = reactive({ keyword: '' });
+const receivablesTableRef = ref(null);
+const receiptsTableRef = ref(null);
 
 async function loadSummary() { summary.value = await get('/finance/summary'); }
-async function loadReceivables() {
-  loading.value = true;
-  try {
-    const data = await get(`/finance/receivables?page=${receivables.page}&page_size=${receivables.page_size}&status=${receivables.status}&overdue=${receivables.overdue}&keyword=${encodeURIComponent(receivables.keyword)}`);
-    receivables.items = data.items;
-    receivables.total = data.total;
-  } finally { loading.value = false; }
+function fetchReceivables({ page, page_size }) {
+  return get(`/finance/receivables?page=${page}&page_size=${page_size}&status=${receivables.status}&overdue=${receivables.overdue}&keyword=${encodeURIComponent(receivables.keyword)}`);
 }
-async function loadReceipts() {
-  loading.value = true;
-  try {
-    const data = await get(`/finance/receipts?page=${receipts.page}&page_size=${receipts.page_size}&keyword=${encodeURIComponent(receipts.keyword)}`);
-    receipts.items = data.items;
-    receipts.total = data.total;
-  } finally { loading.value = false; }
+function fetchReceipts({ page, page_size }) {
+  return get(`/finance/receipts?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(receipts.keyword)}`);
 }
+function loadReceivables() { receivablesTableRef.value?.reload(); }
+function loadReceipts() { receiptsTableRef.value?.reload(); }
 
 const dialog = ref(false);
 const form = reactive({ receivable_id: null, amount: 0, method: 'bank', received_at: '', remark: '' });
@@ -51,7 +45,7 @@ async function submit() {
 
 onMounted(async () => {
   options.value = await get('/master/options');
-  await Promise.all([loadSummary(), loadReceivables(), loadReceipts()]);
+  await loadSummary();
 });
 </script>
 
@@ -66,16 +60,16 @@ onMounted(async () => {
     </div>
 
     <el-tabs v-model="tab" type="border-card">
-      <el-tab-pane :label="$t('应收台账')" name="receivables">
+      <el-tab-pane :label="$t('应收台账')" name="receivables" lazy>
         <div class="filters">
-          <el-input v-model="receivables.keyword" :placeholder="$t('项目编号 / 客户 / 款项')" clearable style="width:240px" @keyup.enter="receivables.page = 1; loadReceivables()" />
-          <el-select v-model="receivables.status" :placeholder="$t('状态')" clearable style="width:130px" @change="receivables.page = 1; loadReceivables()">
+          <el-input v-model="receivables.keyword" :placeholder="$t('项目编号 / 客户 / 款项')" clearable style="width:240px" @keyup.enter="loadReceivables" />
+          <el-select v-model="receivables.status" :placeholder="$t('状态')" clearable style="width:130px" @change="loadReceivables">
             <el-option v-for="(label, value) in PAY_STATUS" :key="value" :label="$t(label)" :value="value" />
           </el-select>
-          <el-checkbox v-model="receivables.overdue" true-value="1" false-value="" @change="receivables.page = 1; loadReceivables()">{{ $t('只看逾期') }}</el-checkbox>
-          <el-button @click="receivables.page = 1; loadReceivables()">{{ $t('查询') }}</el-button>
+          <el-checkbox v-model="receivables.overdue" true-value="1" false-value="" @change="loadReceivables">{{ $t('只看逾期') }}</el-checkbox>
+          <el-button @click="loadReceivables">{{ $t('查询') }}</el-button>
         </div>
-        <el-table :data="receivables.items" v-loading="loading" border size="small">
+        <ScrollTable ref="receivablesTableRef" :loader="fetchReceivables" height="calc(100vh - 360px)">
           <el-table-column prop="project_no" :label="$t('项目编号')" width="150" />
           <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" />
           <el-table-column prop="name" :label="$t('应收项')" width="110" />
@@ -90,17 +84,15 @@ onMounted(async () => {
               <el-button v-if="row.status !== 'paid'" size="small" text type="primary" @click="openReceive(row)">{{ $t('收款核销') }}</el-button>
             </template>
           </el-table-column>
-        </el-table>
-        <el-pagination class="mt12" layout="total, prev, pager, next" :total="receivables.total" :page-size="receivables.page_size"
-          v-model:current-page="receivables.page" @current-change="loadReceivables" />
+        </ScrollTable>
       </el-tab-pane>
 
-      <el-tab-pane :label="$t('收款流水')" name="receipts">
+      <el-tab-pane :label="$t('收款流水')" name="receipts" lazy>
         <div class="filters">
-          <el-input v-model="receipts.keyword" :placeholder="$t('收款单号 / 项目编号')" clearable style="width:240px" @keyup.enter="receipts.page = 1; loadReceipts()" />
-          <el-button @click="receipts.page = 1; loadReceipts()">{{ $t('查询') }}</el-button>
+          <el-input v-model="receipts.keyword" :placeholder="$t('收款单号 / 项目编号')" clearable style="width:240px" @keyup.enter="loadReceipts" />
+          <el-button @click="loadReceipts">{{ $t('查询') }}</el-button>
         </div>
-        <el-table :data="receipts.items" v-loading="loading" border size="small">
+        <ScrollTable ref="receiptsTableRef" :loader="fetchReceipts" height="calc(100vh - 360px)">
           <el-table-column prop="receipt_no" :label="$t('收款单号')" width="170" />
           <el-table-column prop="project_no" :label="$t('项目编号')" width="150" />
           <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" />
@@ -109,9 +101,7 @@ onMounted(async () => {
           <el-table-column prop="received_at" :label="$t('收款日期')" width="120" />
           <el-table-column prop="operator_name" :label="$t('经办人')" width="100" />
           <el-table-column prop="remark" :label="$t('备注')" min-width="160" />
-        </el-table>
-        <el-pagination class="mt12" layout="total, prev, pager, next" :total="receipts.total" :page-size="receipts.page_size"
-          v-model:current-page="receipts.page" @current-change="loadReceipts" />
+        </ScrollTable>
       </el-tab-pane>
     </el-tabs>
 

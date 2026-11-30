@@ -1,7 +1,9 @@
 'use strict';
 
 const bcrypt = require('bcryptjs');
-const { badRequest, conflict, notFound, str, pageParams, paged } = require('../common/http');
+const crypto = require('crypto');
+const { badRequest, conflict, fail, notFound, str, pageParams, paged } = require('../common/http');
+const { sendMail } = require('../common/mailer');
 
 const ROLES = ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain'];
 const STORE_ROLES = ['store_manager', 'store_clerk'];
@@ -137,4 +139,89 @@ async function disable(db, id, actor) {
   return { id: Number(id), status: 'disabled' };
 }
 
-module.exports = { ROLES, STORE_ROLES, publicUser, findByUsername, list, create, update, disable };
+// ---------------------------------------------------------------------------
+// 账号硬删除：邮箱验证码确认
+// ---------------------------------------------------------------------------
+const DELETE_CODE_TTL_MS = 10 * 60 * 1000;
+const DELETE_CODE_COOLDOWN_MS = 60 * 1000;
+
+function deleteVerifyEmail() {
+  return process.env.DELETE_VERIFY_EMAIL || 'mincanzhang@gmail.com';
+}
+
+function maskEmail(email) {
+  const [name, domain] = String(email).split('@');
+  if (!domain) return String(email);
+  const head = name.slice(0, 2);
+  return `${head}${'*'.repeat(Math.max(1, Math.min(6, name.length - head.length)))}@${domain}`;
+}
+
+async function assertDeletable(db, id, actor) {
+  const [rows] = await db.query('SELECT * FROM users WHERE id = ? LIMIT 1', [id]);
+  const target = rows[0];
+  if (!target) notFound('user_not_found');
+  if (Number(id) === Number(actor.id)) badRequest('cannot_delete_self');
+  if (target.role === 'admin') {
+    const [[{ total }]] = await db.query(
+      "SELECT COUNT(*) AS total FROM users WHERE role = 'admin' AND status = 'active' AND id <> ?", [id]
+    );
+    if (Number(total) === 0) badRequest('cannot_delete_last_admin');
+  }
+  return target;
+}
+
+async function requestDeleteCode(db, id, actor) {
+  const target = await assertDeletable(db, id, actor);
+  const [[last]] = await db.query(
+    'SELECT created_at FROM user_delete_codes WHERE user_id = ? ORDER BY id DESC LIMIT 1', [id]
+  );
+  if (last && Date.now() - new Date(last.created_at).getTime() < DELETE_CODE_COOLDOWN_MS) {
+    fail('code_too_frequent', 429);
+  }
+  await db.query('UPDATE user_delete_codes SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL', [id]);
+  const code = String(crypto.randomInt(100000, 1000000));
+  await db.query(
+    'INSERT INTO user_delete_codes (user_id, code_hash, expires_at, requested_by) VALUES (?,?,?,?)',
+    [id, bcrypt.hashSync(code, 8), new Date(Date.now() + DELETE_CODE_TTL_MS), actor.id]
+  );
+  const to = deleteVerifyEmail();
+  await sendMail({
+    to,
+    subject: '【Solar ERP】删除账号验证码',
+    text: `账号 ${target.username}（${target.name}）即将被永久删除，验证码：${code}，10 分钟内有效。如非本人操作请忽略本邮件。`,
+  });
+  const dev = String(process.env.MAIL_DEV_MODE || '').toLowerCase() === 'true';
+  return {
+    sent: true,
+    email: maskEmail(to),
+    expires_in: Math.floor(DELETE_CODE_TTL_MS / 1000),
+    ...(dev ? { dev_code: code } : {}),
+  };
+}
+
+async function hardDelete(db, id, code, actor) {
+  const target = await assertDeletable(db, id, actor);
+  const input = String(code || '').trim();
+  if (!/^\d{6}$/.test(input)) badRequest('code_required');
+
+  const [rows] = await db.query(
+    'SELECT * FROM user_delete_codes WHERE user_id = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1', [id]
+  );
+  const item = rows[0];
+  if (!item) badRequest('code_not_requested');
+  if (new Date(item.expires_at).getTime() < Date.now()) badRequest('code_expired');
+  if (!bcrypt.compareSync(input, item.code_hash)) badRequest('code_invalid');
+  await db.query('UPDATE user_delete_codes SET used_at = NOW() WHERE id = ?', [item.id]);
+
+  const { record } = require('../common/audit');
+  await record(db, {
+    module: 'auth', entity: 'user', entityId: id, action: 'hard_delete', actor,
+    before: publicUser(target), after: { deleted: true },
+  });
+  await db.query('DELETE FROM notifications WHERE user_id = ?', [id]);
+  await db.query('DELETE FROM users WHERE id = ?', [id]);
+  await db.query('DELETE FROM user_delete_codes WHERE user_id = ?', [id]);
+  return { id: Number(id), deleted: true };
+}
+
+module.exports = { ROLES, STORE_ROLES, publicUser, findByUsername, list, create, update, disable, requestDeleteCode, hardDelete };

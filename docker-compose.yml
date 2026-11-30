@@ -39,6 +39,15 @@ services:
       JWT_EXPIRES_IN: 12h
       EGG_WORKERS: 2
       TZ: Asia/Shanghai
+      # 账号硬删除验证码邮件（SMTP）
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_SECURE: ${SMTP_SECURE:-true}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_DEV_MODE: ${MAIL_DEV_MODE:-false}
+      DELETE_VERIFY_EMAIL: ${DELETE_VERIFY_EMAIL:-mincanzhang@gmail.com}
     volumes:
       - backend-storage:/app/apps/backend/storage
     depends_on:

@@ -67,6 +67,15 @@ async function disableUser(ctx) {
   ctx.body = await service.disable(ctx.app.db, ctx.params.id, actorOf(ctx));
 }
 
+async function requestDeleteCode(ctx) {
+  ctx.body = await service.requestDeleteCode(ctx.app.db, ctx.params.id, actorOf(ctx));
+}
+
+async function hardDeleteUser(ctx) {
+  const { code } = ctx.request.body || {};
+  ctx.body = await service.hardDelete(ctx.app.db, ctx.params.id, code, actorOf(ctx));
+}
+
 function mount(router, app) {
   router.get('/pv/api/erp/auth/captcha', issueCaptcha);
   router.post('/pv/api/erp/auth/login', login);
@@ -77,6 +86,8 @@ function mount(router, app) {
   router.post('/pv/api/erp/auth/users', app.auth, roles('admin'), createUser);
   router.patch('/pv/api/erp/auth/users/:id', app.auth, roles('admin'), updateUser);
   router.delete('/pv/api/erp/auth/users/:id', app.auth, roles('admin'), disableUser);
+  router.post('/pv/api/erp/auth/users/:id/delete-code', app.auth, roles('admin'), requestDeleteCode);
+  router.delete('/pv/api/erp/auth/users/:id/hard', app.auth, roles('admin'), hardDeleteUser);
 
   router.get('/pv/api/erp/auth/roles', app.auth, (ctx) => {
     ctx.body = { items: service.ROLES };

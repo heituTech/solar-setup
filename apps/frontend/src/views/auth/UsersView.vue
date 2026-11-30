@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { get, post, patch, del } from '@/api/client';
+import { get, post, patch, del, api } from '@/api/client';
 import { ROLE_LABEL } from '@/utils/format';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
@@ -11,6 +11,12 @@ const options = ref({ stores: [] });
 const filters = reactive({ keyword: '', role: '' });
 const dialog = ref(false);
 const editingId = ref(null);
+const deleteDialog = ref(false);
+const deleteTarget = ref(null);
+const deleteEmail = ref('');
+const deleteCode = ref('');
+const codeSending = ref(false);
+const deleting = ref(false);
 const form = reactive({ username: '', password: '', name: '', role: 'store_clerk', store_id: null, phone: '', email: '' });
 
 const ROLES = computed(() => Object.entries(ROLE_LABEL).map(([value, label]) => ({ value, label: t(label) })));
@@ -57,6 +63,32 @@ async function disable(row) {
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
 
+function openDelete(row) {
+  deleteTarget.value = row;
+  deleteEmail.value = '';
+  deleteCode.value = '';
+  deleteDialog.value = true;
+}
+async function sendDeleteCode() {
+  if (!deleteTarget.value) return;
+  codeSending.value = true;
+  try {
+    const data = await post(`/auth/users/${deleteTarget.value.id}/delete-code`);
+    deleteEmail.value = data.email || '';
+    ElMessage.success(t('验证码已发送至 {email}', { email: data.email }));
+  } catch (error) { ElMessage.error(error.message); } finally { codeSending.value = false; }
+}
+async function confirmDelete() {
+  if (!/^\d{6}$/.test(deleteCode.value)) return ElMessage.warning(t('请输入 6 位验证码'));
+  deleting.value = true;
+  try {
+    await api(`/auth/users/${deleteTarget.value.id}/hard`, { method: 'DELETE', body: { code: deleteCode.value } });
+    ElMessage.success(t('账号已永久删除'));
+    deleteDialog.value = false;
+    await load();
+  } catch (error) { ElMessage.error(error.message); } finally { deleting.value = false; }
+}
+
 onMounted(async () => { options.value = await get('/master/options'); });
 </script>
 
@@ -85,10 +117,11 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <el-table-column :label="$t('状态')" width="90">
         <template #default="{ row }"><el-tag size="small" :type="row.status === 'active' ? 'success' : 'danger'">{{ row.status === 'active' ? $t('启用') : $t('停用') }}</el-tag></template>
       </el-table-column>
-      <el-table-column :label="$t('操作')" width="170" fixed="right">
+      <el-table-column :label="$t('操作')" width="240" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
-          <el-button size="small" text type="danger" @click="disable(row)">{{ $t('停用') }}</el-button>
+          <el-button size="small" text type="warning" @click="disable(row)">{{ $t('停用') }}</el-button>
+          <el-button size="small" text type="danger" @click="openDelete(row)">{{ $t('删除') }}</el-button>
         </template>
       </el-table-column>
     </ScrollTable>
@@ -116,6 +149,31 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <template #footer>
         <el-button @click="dialog = false">{{ $t('取消') }}</el-button>
         <el-button type="primary" @click="save">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="deleteDialog" :title="$t('永久删除账号')" width="520px">
+      <el-alert type="error" :closable="false" show-icon
+        :title="$t('删除后不可恢复，相关历史记录中的账号信息将无法显示')" />
+      <p class="mt12">
+        {{ $t('即将永久删除账号：{name}', { name: deleteTarget ? `${deleteTarget.username}（${deleteTarget.name}）` : '' }) }}
+      </p>
+      <el-form label-width="90px" class="mt12">
+        <el-form-item :label="$t('验证邮箱')">
+          <div style="display:flex;gap:8px;width:100%">
+            <el-input :model-value="deleteEmail || 'mincanzhang@gmail.com'" disabled />
+            <el-button :loading="codeSending" @click="sendDeleteCode">{{ $t('发送验证码') }}</el-button>
+          </div>
+        </el-form-item>
+        <el-form-item :label="$t('验证码')">
+          <el-input v-model="deleteCode" maxlength="6" :placeholder="$t('请输入 6 位验证码')" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="deleteDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="danger" :loading="deleting" :disabled="deleteCode.length !== 6" @click="confirmDelete">
+          {{ $t('确认永久删除') }}
+        </el-button>
       </template>
     </el-dialog>
   </div>

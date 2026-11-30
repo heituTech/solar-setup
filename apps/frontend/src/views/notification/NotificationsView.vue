@@ -48,7 +48,7 @@ async function markAll() {
       <el-table-column prop="content" :label="$t('内容')" min-width="320" />
       <el-table-column prop="type" :label="$t('类型')" width="100" />
       <el-table-column prop="created_at" :label="$t('时间')" width="170" />
-      <el-table-column :label="$t('操作')" width="100">
+      <el-table-column :label="$t('操作')" width="100" fixed="right">
         <template #default="{ row }">
           <el-button v-if="!row.is_read" size="small" text type="primary" @click="markRead(row)">{{ $t('标为已读') }}</el-button>
         </template>

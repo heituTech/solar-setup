@@ -85,7 +85,7 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <el-table-column :label="$t('状态')" width="90">
         <template #default="{ row }"><el-tag size="small" :type="row.status === 'active' ? 'success' : 'danger'">{{ row.status === 'active' ? $t('启用') : $t('停用') }}</el-tag></template>
       </el-table-column>
-      <el-table-column :label="$t('操作')" width="130" fixed="right">
+      <el-table-column :label="$t('操作')" width="170" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
           <el-button size="small" text type="danger" @click="disable(row)">{{ $t('停用') }}</el-button>

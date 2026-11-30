@@ -220,7 +220,7 @@ onMounted(async () => { await loadEngineers(); await loadSummary(); });
           <el-table-column :label="$t('状态')" width="100"><template #default="{ row }">{{ $t(ORDER_STATUS[row.status] || row.status) }}</template></el-table-column>
           <el-table-column :label="$t('成本')" width="100"><template #default="{ row }">{{ money(row.total_cost) }}</template></el-table-column>
           <el-table-column prop="created_at" :label="$t('创建时间')" width="170" />
-          <el-table-column :label="$t('操作')" width="180" fixed="right">
+          <el-table-column :label="$t('操作')" width="230" fixed="right">
             <template #default="{ row }">
               <el-button v-if="isField && ['created','dispatched'].includes(row.status)" link type="primary" @click="startOrder(row)">{{ $t('开始上门') }}</el-button>
               <el-button v-if="isField && ['on_site','dispatched'].includes(row.status)" link type="success" @click="openComplete(row)">{{ $t('完成') }}</el-button>

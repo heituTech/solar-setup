@@ -99,7 +99,7 @@ onMounted(async () => {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column :label="$t('操作')" width="110">
+          <el-table-column :label="$t('操作')" width="110" fixed="right">
             <template #default="{ row }">
               <el-button v-if="auth.isManager" size="small" text type="primary" @click="openAdjust(row)">{{ $t('调整') }}</el-button>
             </template>
@@ -124,7 +124,7 @@ onMounted(async () => {
             <template #default="{ row }"><el-tag size="small" :type="row.status === 'issued' ? 'success' : row.status === 'approved' ? 'primary' : 'info'">{{ $t(ISSUE_STATUS[row.status]) }}</el-tag></template>
           </el-table-column>
           <el-table-column prop="requested_by_name" :label="$t('申请人')" width="100" />
-          <el-table-column :label="$t('操作')" width="160">
+          <el-table-column :label="$t('操作')" width="230" fixed="right">
             <template #default="{ row }">
               <el-button v-if="auth.isManager && row.status === 'draft'" size="small" text type="primary" @click="act(`/inventory/issues/${row.id}/approve`, $t('已审批'))">{{ $t('审批') }}</el-button>
               <el-button v-if="auth.isManager && row.status === 'approved'" size="small" text type="success" @click="act(`/inventory/issues/${row.id}/out`, $t('已出库'))">{{ $t('出库') }}</el-button>

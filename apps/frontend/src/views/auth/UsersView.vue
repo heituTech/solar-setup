@@ -18,6 +18,24 @@ const deleteCode = ref('');
 const codeSending = ref(false);
 const deleting = ref(false);
 const form = reactive({ username: '', password: '', name: '', role: 'store_clerk', store_id: null, phone: '', email: '' });
+const PHONE_CODES = ['+855', '+86', '+84', '+66', '+65', '+1'];
+const phoneCode = ref('+855');
+const phoneNumber = ref('');
+
+function splitPhone(value) {
+  const text = String(value || '').trim().replace(/[\s-]/g, '');
+  if (!text) return { code: '+855', number: '' };
+  if (!text.startsWith('+')) return { code: '+855', number: text };
+  const known = [...PHONE_CODES].sort((a, b) => b.length - a.length).find((code) => text.startsWith(code));
+  if (known) return { code: known, number: text.slice(known.length) };
+  const matched = text.match(/^(\+\d{2,3})(.*)$/);
+  if (matched) return { code: matched[1], number: matched[2] };
+  return { code: '+855', number: text.replace(/^\+/, '') };
+}
+function composePhone() {
+  const digits = String(phoneNumber.value || '').replace(/\D/g, '');
+  return digits ? `${phoneCode.value}${digits}` : '';
+}
 
 const ROLES = computed(() => Object.entries(ROLE_LABEL).map(([value, label]) => ({ value, label: t(label) })));
 const needStore = (role) => ['store_manager', 'store_clerk'].includes(role);
@@ -29,17 +47,22 @@ function fetchPage({ page, page_size }) {
 function load() { tableRef.value?.reload(); }
 function openCreate() {
   Object.assign(form, { username: '', password: '', name: '', role: 'store_clerk', store_id: options.value.stores[0]?.id || null, phone: '', email: '' });
+  phoneCode.value = '+855';
+  phoneNumber.value = '';
   editingId.value = null;
   dialog.value = true;
 }
 function openEdit(row) {
   Object.assign(form, { username: row.username, password: '', name: row.name, role: row.role, store_id: row.store_id, phone: row.phone, email: row.email });
+  const phone = splitPhone(row.phone);
+  phoneCode.value = phone.code;
+  phoneNumber.value = phone.number;
   editingId.value = row.id;
   dialog.value = true;
 }
 async function save() {
   try {
-    const payload = { ...form };
+    const payload = { ...form, phone: composePhone() };
     if (editingId.value) {
       if (!payload.password) delete payload.password;
       delete payload.username;
@@ -143,7 +166,15 @@ onMounted(async () => { options.value = await get('/master/options'); });
             <el-option v-for="store in options.stores" :key="store.id" :value="store.id" :label="store.name" />
           </el-select>
         </el-form-item>
-        <el-form-item :label="$t('电话')"><el-input v-model="form.phone" /></el-form-item>
+        <el-form-item :label="$t('电话')">
+          <el-input v-model="phoneNumber" :placeholder="$t('请输入手机号')" style="width:100%">
+            <template #prepend>
+              <el-select v-model="phoneCode" style="width:92px">
+                <el-option v-for="code in PHONE_CODES" :key="code" :label="code" :value="code" />
+              </el-select>
+            </template>
+          </el-input>
+        </el-form-item>
         <el-form-item :label="$t('邮箱')"><el-input v-model="form.email" /></el-form-item>
       </el-form>
       <template #footer>

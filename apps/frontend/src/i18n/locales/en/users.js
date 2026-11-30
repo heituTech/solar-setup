@@ -6,6 +6,7 @@ export default {
   留空表示不修改: 'Leave blank to keep unchanged',
   '至少 6 位': 'At least 6 characters',
   保存失败: 'Failed to save',
+  请输入手机号: 'Enter phone number',
   '账号 / 姓名 / 电话': 'Account / Name / Phone',
   '确认停用账号「{name}」？': 'Disable account "{name}"?',
   永久删除账号: 'Delete Account Permanently',

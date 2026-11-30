@@ -23,6 +23,16 @@ async function findByUsername(db, username) {
   return rows[0] || null;
 }
 
+async function findByAccount(db, account) {
+  const key = String(account || '').trim();
+  if (!key) return null;
+  const [rows] = await db.query(
+    'SELECT * FROM users WHERE username = ? OR phone = ? OR email = ? ORDER BY id LIMIT 1',
+    [key, key, key]
+  );
+  return rows[0] || null;
+}
+
 async function list(db, query = {}) {
   const { page, pageSize, offset } = pageParams(query);
   const where = [];
@@ -161,6 +171,71 @@ async function changePassword(db, userId, payload, actor) {
 }
 
 // ---------------------------------------------------------------------------
+// 邮箱验证码登录
+// ---------------------------------------------------------------------------
+const LOGIN_CODE_TTL_MS = 10 * 60 * 1000;
+const LOGIN_CODE_COOLDOWN_MS = 60 * 1000;
+const LOGIN_CODE_MAX_ATTEMPTS = 5;
+
+async function requestLoginCode(db, account) {
+  const key = String(account || '').trim();
+  if (!key) badRequest('account_required');
+  // 账号不存在或未绑定邮箱时同样返回成功，避免账号枚举
+  const user = await findByAccount(db, key);
+  if (!user || user.status !== 'active' || !user.email) return { sent: true };
+
+  const [[last]] = await db.query(
+    'SELECT created_at FROM login_codes WHERE user_id = ? ORDER BY id DESC LIMIT 1', [user.id]
+  );
+  if (last && Date.now() - new Date(last.created_at).getTime() < LOGIN_CODE_COOLDOWN_MS) {
+    fail('code_too_frequent', 429);
+  }
+  await db.query('UPDATE login_codes SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL', [user.id]);
+  const code = String(crypto.randomInt(100000, 1000000));
+  await db.query(
+    'INSERT INTO login_codes (user_id, code_hash, expires_at) VALUES (?,?,?)',
+    [user.id, bcrypt.hashSync(code, 8), new Date(Date.now() + LOGIN_CODE_TTL_MS)]
+  );
+  await sendMail({
+    to: user.email,
+    subject: '【Solar ERP】登录验证码',
+    text: `您的登录验证码：${code}，10 分钟内有效。如非本人操作请忽略本邮件。`,
+  });
+  const dev = String(process.env.MAIL_DEV_MODE || '').toLowerCase() === 'true';
+  return {
+    sent: true,
+    email: maskEmail(user.email),
+    expires_in: Math.floor(LOGIN_CODE_TTL_MS / 1000),
+    ...(dev ? { dev_code: code } : {}),
+  };
+}
+
+async function verifyLoginCode(db, account, code) {
+  const key = String(account || '').trim();
+  const input = String(code || '').trim();
+  if (!key) badRequest('account_required');
+  if (!/^\d{6}$/.test(input)) badRequest('code_required');
+
+  const user = await findByAccount(db, key);
+  if (!user || user.status !== 'active') badRequest('code_invalid');
+
+  const [rows] = await db.query(
+    'SELECT * FROM login_codes WHERE user_id = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1', [user.id]
+  );
+  const item = rows[0];
+  if (!item) badRequest('code_not_requested');
+  if (new Date(item.expires_at).getTime() < Date.now()) badRequest('code_expired');
+  if (Number(item.attempts) >= LOGIN_CODE_MAX_ATTEMPTS) badRequest('code_locked');
+  if (!bcrypt.compareSync(input, item.code_hash)) {
+    await db.query('UPDATE login_codes SET attempts = attempts + 1 WHERE id = ?', [item.id]);
+    badRequest('code_invalid');
+  }
+  await db.query('UPDATE login_codes SET used_at = NOW() WHERE id = ?', [item.id]);
+  await db.query('UPDATE users SET last_login_at = NOW() WHERE id = ?', [user.id]);
+  return user;
+}
+
+// ---------------------------------------------------------------------------
 // 账号硬删除：邮箱验证码确认
 // ---------------------------------------------------------------------------
 const DELETE_CODE_TTL_MS = 10 * 60 * 1000;
@@ -245,4 +320,7 @@ async function hardDelete(db, id, code, actor) {
   return { id: Number(id), deleted: true };
 }
 
-module.exports = { ROLES, STORE_ROLES, publicUser, findByUsername, list, create, update, disable, changePassword, requestDeleteCode, hardDelete };
+module.exports = {
+  ROLES, STORE_ROLES, publicUser, findByUsername, findByAccount, list, create, update, disable,
+  changePassword, requestLoginCode, verifyLoginCode, requestDeleteCode, hardDelete,
+};

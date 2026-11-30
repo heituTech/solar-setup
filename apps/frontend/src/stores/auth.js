@@ -26,6 +26,11 @@ export const useAuthStore = defineStore('auth', {
       try { this.saveSession(await post('/auth/login', payload)); }
       finally { this.loading = false; }
     },
+    async loginWithCode(payload) {
+      this.loading = true;
+      try { this.saveSession(await post('/auth/login-code/verify', payload)); }
+      finally { this.loading = false; }
+    },
     async refresh() {
       if (!this.token) return false;
       try {

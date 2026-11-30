@@ -28,16 +28,27 @@ function checkCaptcha(ctx, id, code) {
 
 async function login(ctx) {
   const body = ctx.request.body || {};
-  const username = String(body.username || '').trim();
+  const account = String(body.account || body.username || '').trim();
   const password = String(body.password || '');
-  if (!username || !password) badRequest('credentials_required');
+  if (!account || !password) badRequest('credentials_required');
   checkCaptcha(ctx, body.captcha_id, body.captcha_code);
 
-  const user = await service.findByUsername(ctx.app.db, username);
+  const user = await service.findByAccount(ctx.app.db, account);
   if (!user || user.status !== 'active' || !bcrypt.compareSync(password, user.password_hash)) {
     unauthorized('invalid_credentials');
   }
   await ctx.app.db.query('UPDATE users SET last_login_at = NOW() WHERE id = ?', [user.id]);
+  ctx.body = { token: signToken(user, ctx.app), user: service.publicUser(user) };
+}
+
+async function requestLoginCode(ctx) {
+  const { account } = ctx.request.body || {};
+  ctx.body = await service.requestLoginCode(ctx.app.db, account);
+}
+
+async function loginByCode(ctx) {
+  const { account, code } = ctx.request.body || {};
+  const user = await service.verifyLoginCode(ctx.app.db, account, code);
   ctx.body = { token: signToken(user, ctx.app), user: service.publicUser(user) };
 }
 
@@ -83,6 +94,8 @@ async function hardDeleteUser(ctx) {
 function mount(router, app) {
   router.get('/pv/api/erp/auth/captcha', issueCaptcha);
   router.post('/pv/api/erp/auth/login', login);
+  router.post('/pv/api/erp/auth/login-code', requestLoginCode);
+  router.post('/pv/api/erp/auth/login-code/verify', loginByCode);
   router.get('/pv/api/erp/auth/me', app.auth, me);
   router.post('/pv/api/erp/auth/logout', app.auth, logout);
   router.post('/pv/api/erp/auth/password', app.auth, changePassword);

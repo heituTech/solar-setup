@@ -3,12 +3,51 @@
 const { withTransaction } = require('../common/db');
 const { nextCode, dayPeriod } = require('../common/codes');
 const { record } = require('../common/audit');
-const { badRequest, notFound, money, str, pageParams, paged } = require('../common/http');
+const { badRequest, notFound, fail, money, str, pageParams, paged } = require('../common/http');
 const { storeFilter, assertStore, isAdmin } = require('../common/scope');
 const projectService = require('../project/service');
 
 const MODULE = 'aftersales';
 const ENGINEER_ROLES = ['electrical_engineer', 'structural_engineer', 'construction_captain'];
+
+function isFieldRole(user) { return ENGINEER_ROLES.includes(user.role); }
+function isStoreRole(user) { return ['store_manager', 'store_clerk'].includes(user.role); }
+
+/**
+ * 售后数据范围：
+ *   - 管理员：全部
+ *   - 店长 / 店员：本门店
+ *   - 工程师 / 施工队长：仅指派给自己的请求与工单
+ */
+function requestScope(user, alias = 'r') {
+  if (user.role === 'admin') return { sql: '', params: [] };
+  if (isStoreRole(user)) return { sql: `${alias}.store_id = ?`, params: [user.store_id] };
+  if (isFieldRole(user)) return { sql: `${alias}.assigned_to = ?`, params: [user.id] };
+  return { sql: '1 = 0', params: [] };
+}
+
+function orderScope(user, alias = 'o') {
+  if (user.role === 'admin') return { sql: '', params: [] };
+  if (isStoreRole(user)) return { sql: `${alias}.store_id = ?`, params: [user.store_id] };
+  if (isFieldRole(user)) return { sql: `${alias}.engineer_id = ?`, params: [user.id] };
+  return { sql: '1 = 0', params: [] };
+}
+
+function canAccessRequest(user, request) {
+  if (!user || !request) return false;
+  if (user.role === 'admin') return true;
+  if (isStoreRole(user)) return Number(request.store_id) === Number(user.store_id);
+  if (isFieldRole(user)) return Number(request.assigned_to) === Number(user.id);
+  return false;
+}
+
+function canAccessOrder(user, order) {
+  if (!user || !order) return false;
+  if (user.role === 'admin') return true;
+  if (isStoreRole(user)) return Number(order.store_id) === Number(user.store_id);
+  if (isFieldRole(user)) return Number(order.engineer_id) === Number(user.id);
+  return false;
+}
 
 function actorOfUser(user) {
   return { id: user.id, name: user.name };
@@ -30,7 +69,7 @@ async function findOrder(conn, id) {
 
 async function listRequests(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
-  const filter = storeFilter(user, 'r.store_id');
+  const filter = requestScope(user, 'r');
   const where = [];
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
@@ -55,7 +94,7 @@ async function listRequests(db, query, user) {
 
 async function getRequest(db, id, user) {
   const request = await findRequest(db, id);
-  assertStore(user, request.store_id);
+  if (!canAccessRequest(user, request)) fail('request_forbidden', 403);
   const [orders] = await db.query(
     'SELECT * FROM service_orders WHERE request_id = ? ORDER BY id DESC', [id]
   );
@@ -153,7 +192,7 @@ async function assignRequest(db, id, payload, user) {
 
 async function listOrders(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
-  const filter = storeFilter(user, 'o.store_id');
+  const filter = orderScope(user, 'o');
   const where = [];
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
@@ -179,7 +218,7 @@ async function listOrders(db, query, user) {
 
 async function getOrder(db, id, user) {
   const order = await findOrder(db, id);
-  assertStore(user, order.store_id);
+  if (!canAccessOrder(user, order)) fail('order_forbidden', 403);
   const [visits] = await db.query('SELECT * FROM service_visits WHERE order_id = ? ORDER BY id DESC', [id]);
   return { ...order, visits };
 }
@@ -188,7 +227,7 @@ async function startOrder(db, id, user) {
   const actor = actorOfUser(user);
   return withTransaction(db, async (conn) => {
     const order = await findOrder(conn, id);
-    assertStore(user, order.store_id);
+    if (!canAccessOrder(user, order)) fail('order_forbidden', 403);
     if (!['created', 'dispatched'].includes(order.status)) badRequest('invalid_status');
     await conn.query("UPDATE service_orders SET status = 'on_site', started_at = NOW() WHERE id = ?", [id]);
     if (order.request_id) {
@@ -206,7 +245,7 @@ async function completeOrder(db, id, payload, user) {
   const actor = actorOfUser(user);
   return withTransaction(db, async (conn) => {
     const order = await findOrder(conn, id);
-    assertStore(user, order.store_id);
+    if (!canAccessOrder(user, order)) fail('order_forbidden', 403);
     if (order.status === 'completed' || order.status === 'closed') badRequest('invalid_status');
 
     const labor = money(payload.labor_cost);
@@ -237,7 +276,7 @@ async function addVisit(db, id, payload, user) {
   const actor = actorOfUser(user);
   return withTransaction(db, async (conn) => {
     const order = await findOrder(conn, id);
-    assertStore(user, order.store_id);
+    if (!canAccessOrder(user, order)) fail('order_forbidden', 403);
     const result = str(payload.result, { max: 20 }) || 'pending';
     const [res] = await conn.query(
       `INSERT INTO service_visits (order_id, engineer_id, engineer_name, arrived_at, left_at, result, note)
@@ -353,7 +392,8 @@ async function reviewClaim(db, id, payload, user) {
 
 async function listFeedback(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
-  const filter = storeFilter(user, 'f.store_id');
+  // 工程师/队长仅看自己录入的回访；门店角色看本店；管理员看全部
+  const filter = isFieldRole(user) ? { sql: 'f.created_by = ?', params: [user.id] } : storeFilter(user, 'f.store_id');
   const where = [];
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
@@ -414,23 +454,28 @@ async function listEngineers(db) {
 }
 
 async function summary(db, user) {
-  const reqFilter = storeFilter(user, 'store_id');
+  const reqFilter = requestScope(user, 'service_requests');
   const reqWhere = reqFilter.sql ? `WHERE ${reqFilter.sql}` : '';
   const [reqStatus] = await db.query(
     `SELECT status, COUNT(*) AS cnt FROM service_requests ${reqWhere} GROUP BY status`, reqFilter.params
   );
+  const orderFilter = orderScope(user, 'service_orders');
+  const orderWhere = orderFilter.sql ? `WHERE ${orderFilter.sql}` : '';
   const [orderStatus] = await db.query(
-    `SELECT status, COUNT(*) AS cnt FROM service_orders ${reqWhere} GROUP BY status`, reqFilter.params
+    `SELECT status, COUNT(*) AS cnt FROM service_orders ${orderWhere} GROUP BY status`, orderFilter.params
   );
-  const claimFilter = storeFilter(user, 'store_id');
+  // 索赔仅门店/管理员可见；现场角色统计自己录入的回访
+  const claimFilter = isFieldRole(user) ? { sql: '1 = 0', params: [] } : storeFilter(user, 'store_id');
   const claimWhere = claimFilter.sql ? `WHERE ${claimFilter.sql}` : '';
   const [[claimPending]] = await db.query(
     `SELECT COUNT(*) AS cnt FROM warranty_claims ${claimWhere ? `${claimWhere} AND` : 'WHERE'} status IN ('submitted','reviewing')`,
     claimFilter.params
   );
+  const feedbackFilter = isFieldRole(user) ? { sql: 'created_by = ?', params: [user.id] } : storeFilter(user, 'store_id');
+  const feedbackWhere = feedbackFilter.sql ? `WHERE ${feedbackFilter.sql}` : '';
   const [[todayFeedback]] = await db.query(
-    `SELECT COUNT(*) AS cnt FROM service_feedback ${claimWhere ? `${claimWhere} AND` : 'WHERE'} DATE(created_at) = CURDATE()`,
-    claimFilter.params
+    `SELECT COUNT(*) AS cnt FROM service_feedback ${feedbackWhere ? `${feedbackWhere} AND` : 'WHERE'} DATE(created_at) = CURDATE()`,
+    feedbackFilter.params
   );
   const toMap = (rows) => rows.reduce((acc, row) => ({ ...acc, [row.status]: Number(row.cnt) }), {});
   return {

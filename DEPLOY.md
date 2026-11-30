@@ -54,13 +54,11 @@ APP_KEYS=<openssl rand -hex 32>
 ERP_JWT_SECRET=<openssl rand -hex 32>
 JWT_EXPIRES_IN=12h
 
-# 账号硬删除验证码邮件（不配置则无法执行硬删除）
-SMTP_HOST=<smtp.example.com>
-SMTP_PORT=465
-SMTP_SECURE=true
-SMTP_USER=<mail user>
-SMTP_PASS=<mail password>
-MAIL_FROM="Solar ERP <no-reply@example.com>"
+# 账号硬删除验证码邮件（优先阿里邮箱 OAuth，不配置则无法执行硬删除）
+ALI_MAIL_APP_ID=<alimail app id>
+ALI_MAIL_APP_SECRET=<alimail app secret>
+ALI_MAIL_SENDER=<sender@example.com>
+MAIL_FROM="Solar ERP <sender@example.com>"
 MAIL_DEV_MODE=false
 DELETE_VERIFY_EMAIL=mincanzhang@gmail.com
 ```

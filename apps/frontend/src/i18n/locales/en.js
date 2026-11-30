@@ -8,6 +8,7 @@ import projectDetail from './en/projectDetail';
 import inventory from './en/inventory';
 import finance from './en/finance';
 import master from './en/master';
+import pdm from './en/pdm';
 import users from './en/users';
 import agent from './en/agent';
 import notification from './en/notification';
@@ -18,6 +19,6 @@ import fileUploader from './en/fileUploader';
 export default Object.assign(
   {},
   login, layout, dashboard, sales, projects, projectDetail, inventory, finance,
-  master, users, agent, notification, aftersales, fileUploader,
+  master, pdm, users, agent, notification, aftersales, fileUploader,
   core,
 );

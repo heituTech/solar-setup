@@ -194,8 +194,12 @@ async function options(db) {
     "SELECT id, code, name, region FROM stores WHERE status = 'active' ORDER BY id"
   );
   const [products] = await db.query(
-    `SELECT id, code, name, category, brand, model, unit, sale_price, cost_price
+    `SELECT id, code, name, category, product_type, brand, model, unit, sale_price, cost_price
      FROM products WHERE status = 'active' ORDER BY category, id`
+  );
+  const [packages] = await db.query(
+    `SELECT id, code, name, category, unit, sale_price, cost_price
+     FROM products WHERE status = 'active' AND product_type = 'package' ORDER BY id`
   );
   const [suppliers] = await db.query("SELECT id, code, name FROM suppliers WHERE status = 'active' ORDER BY id");
   const [engineers] = await db.query(
@@ -208,7 +212,7 @@ async function options(db) {
     "SELECT id, name, username FROM users WHERE role = 'construction_captain' AND status = 'active' ORDER BY id"
   );
   return {
-    stores, products, suppliers, engineers, crews, captains,
+    stores, products, packages, suppliers, engineers, crews, captains,
     product_categories: [
       { value: 'module', label: '光伏组件' },
       { value: 'inverter', label: '逆变器' },
@@ -216,6 +220,7 @@ async function options(db) {
       { value: 'bracket', label: '支架' },
       { value: 'cable', label: '线缆' },
       { value: 'distribution_box', label: '配电箱' },
+      { value: 'package', label: '套餐' },
       { value: 'other', label: '其他' },
     ],
     payment_methods: [

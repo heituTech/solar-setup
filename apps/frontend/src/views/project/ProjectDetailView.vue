@@ -15,7 +15,7 @@ const router = useRouter();
 const auth = useAuthStore();
 const id = Number(route.params.id);
 const detail = ref(null);
-const options = ref({ engineers: [], crews: [], products: [], payment_methods: [] });
+const options = ref({ engineers: [], crews: [], products: [], packages: [], payment_methods: [] });
 const loading = ref(false);
 const tab = ref('overview');
 
@@ -34,6 +34,7 @@ const files = computed(() => detail.value?.files || []);
 const audits = computed(() => detail.value?.audits || []);
 
 const canSurvey = computed(() => ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'].includes(auth.role));
+const materialProducts = computed(() => (options.value.products || []).filter((product) => product.product_type !== 'package'));
 const canSell = computed(() => auth.canSell);
 const canManage = computed(() => auth.isManager);
 const canConstruct = computed(() => ['admin', 'construction_captain'].includes(auth.role));
@@ -84,14 +85,28 @@ function onSurveyPhoto(file) { surveyForm.photo_ids.push(file.id); }
 
 // ---------------- 报价 ----------------
 const quoteDialog = ref(false);
+const quotePackageId = ref(null);
 const quoteForm = reactive({ items: [], discount_amount: 0, remark: '' });
 function openQuote() {
   quoteForm.items = [{ name: '', spec: '', unit: 'pcs', qty: 1, unit_price: 0 }];
   quoteForm.discount_amount = 0;
   quoteForm.remark = '';
+  quotePackageId.value = null;
   quoteDialog.value = true;
 }
 const quoteTotal = computed(() => quoteForm.items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unit_price || 0), 0));
+async function addQuotePackage() {
+  if (!quotePackageId.value) return ElMessage.warning(t('请选择套餐'));
+  const expanded = await get(`/pdm/packages/${quotePackageId.value}/expand?qty=1`);
+  quoteForm.items.push({
+    name: expanded.name,
+    spec: expanded.components.map((line) => `${line.product_name}×${line.qty}`).join(' / '),
+    unit: expanded.unit || 'set',
+    qty: 1,
+    unit_price: Number(expanded.unit_price),
+  });
+  quotePackageId.value = null;
+}
 async function submitQuote() {
   const items = quoteForm.items.filter((item) => item.name && Number(item.qty) > 0);
   if (!items.length) return ElMessage.warning(t('请填写报价明细'));
@@ -508,6 +523,12 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
         <el-button text type="danger" @click="quoteForm.items.splice(index, 1)">{{ $t('删除') }}</el-button>
       </div>
       <el-button text type="primary" @click="quoteForm.items.push({ name: '', spec: '', unit: 'pcs', qty: 1, unit_price: 0 })">+ {{ $t('添加明细') }}</el-button>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+        <el-select v-model="quotePackageId" :placeholder="$t('选择套餐')" filterable clearable style="width:280px">
+          <el-option v-for="item in options.packages" :key="item.id" :value="item.id" :label="`${item.code} ${item.name}`" />
+        </el-select>
+        <el-button text type="warning" @click="addQuotePackage">+ {{ $t('添加套餐') }}</el-button>
+      </div>
       <el-form label-width="90px" class="mt12">
         <el-form-item :label="$t('优惠金额')"><el-input-number v-model="quoteForm.discount_amount" :min="0" :precision="2" /></el-form-item>
         <el-form-item :label="$t('备注')"><el-input v-model="quoteForm.remark" /></el-form-item>
@@ -539,7 +560,7 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
     <el-dialog v-model="issueDialog" :title="$t('新建领料单')" width="680px">
       <div v-for="(line, index) in issueForm.items" :key="index" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
         <el-select v-model="line.product_id" :placeholder="$t('选择产品')" style="flex:1">
-          <el-option v-for="product in options.products" :key="product.id" :value="product.id" :label="`${product.code} ${product.name}（${product.unit}）`" />
+          <el-option v-for="product in materialProducts" :key="product.id" :value="product.id" :label="`${product.code} ${product.name}（${product.unit}）`" />
         </el-select>
         <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:130px" />
         <el-button text type="danger" @click="issueForm.items.splice(index, 1)">{{ $t('删除') }}</el-button>

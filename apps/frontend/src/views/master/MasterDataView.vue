@@ -6,7 +6,7 @@ import { money } from '@/utils/format';
 import { t } from '@/i18n';
 
 const active = ref('stores');
-const options = ref({ stores: [], products: [], suppliers: [], engineers: [], crews: [], captains: [], product_categories: [] });
+const options = ref({ stores: [], suppliers: [], engineers: [], crews: [], captains: [] });
 const state = reactive({ items: [], total: 0, page: 1, page_size: 10, keyword: '', loading: false });
 const dialog = ref(false);
 const editingId = ref(null);
@@ -24,24 +24,6 @@ const CONFIGS = {
     fields: [
       { key: 'name', label: '门店名称', required: true }, { key: 'region', label: '地区' },
       { key: 'address', label: '地址' }, { key: 'phone', label: '电话' }, { key: 'manager_name', label: '店长' },
-    ],
-  },
-  products: {
-    label: '产品', api: 'products',
-    columns: [
-      { prop: 'code', label: '编码', width: 100 }, { prop: 'name', label: '产品名称', minWidth: 180 },
-      { prop: 'category', label: '分类', width: 110 }, { prop: 'brand', label: '品牌', width: 110 },
-      { prop: 'model', label: '型号', width: 140 }, { prop: 'unit', label: '单位', width: 70 },
-      { prop: 'sale_price', label: '售价', width: 110 }, { prop: 'cost_price', label: '成本', width: 110 },
-      { prop: 'status', label: '状态', width: 90 },
-    ],
-    fields: [
-      { key: 'name', label: '产品名称', required: true },
-      { key: 'category', label: '分类', type: 'select', optionKey: 'product_categories' },
-      { key: 'brand', label: '品牌' }, { key: 'model', label: '型号' }, { key: 'spec', label: '规格' },
-      { key: 'unit', label: '单位' },
-      { key: 'sale_price', label: '销售价', type: 'number' }, { key: 'cost_price', label: '成本价', type: 'number' },
-      { key: 'supplier_id', label: '供应商', type: 'select', optionKey: 'suppliers', valueKey: 'id', labelKey: 'name' },
     ],
   },
   suppliers: {
@@ -87,9 +69,7 @@ const CONFIGS = {
 };
 
 const config = computed(() => CONFIGS[active.value]);
-const categoryLabel = (value) => (options.value.product_categories.find((item) => item.value === value) || {}).label || value;
 const cellText = (row, prop) => {
-  if (prop === 'category') return categoryLabel(row.category);
   if (prop === 'status') return row.status === 'inactive' ? t('停用') : t('启用');
   if (prop === 'type') return row.type === 'electrical' ? t('电气') : t('结构');
   if (['sale_price', 'cost_price'].includes(prop)) return money(row[prop]);

@@ -9,6 +9,7 @@ const {
 const { storeFilter, assertStore, isAdmin } = require('../common/scope');
 const projectService = require('../project/service');
 const financeService = require('../finance/service');
+const pdmService = require('../pdm/service');
 
 async function listOrders(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
@@ -63,20 +64,39 @@ async function createOrder(db, payload, user) {
   );
   const productMap = new Map(products.map((product) => [Number(product.id), product]));
 
+  // 套餐行：按 BOM 生成组件快照，历史单据不受后续 BOM 变更影响
+  const packageIds = products
+    .filter((product) => product.product_type === 'package')
+    .map((product) => Number(product.id));
+  const snapshotMap = packageIds.length ? await pdmService.packageSnapshot(db, packageIds) : new Map();
+
   const lines = items.map((item) => {
     const product = productMap.get(Number(item.product_id));
     if (!product) badRequest('product_not_found');
     const amount = qty(item.qty);
     const unitPrice = item.unit_price === undefined || item.unit_price === null
       ? Number(product.sale_price) : money(item.unit_price, 0);
+    const isPackage = product.product_type === 'package';
+    const components = isPackage ? (snapshotMap.get(Number(product.id)) || []) : [];
+    if (isPackage && !components.length) badRequest('package_has_no_bom');
     return {
       product_id: product.id,
+      item_type: isPackage ? 'package' : 'material',
       product_code: product.code,
       product_name: product.name,
       unit: product.unit,
       qty: amount,
       unit_price: unitPrice,
       amount: Math.round(amount * unitPrice * 100) / 100,
+      package_components: isPackage
+        ? JSON.stringify(components.map((line) => ({
+          product_id: line.product_id,
+          product_code: line.product_code,
+          product_name: line.product_name,
+          unit: line.unit,
+          qty: Math.round(line.qty * amount * 1000) / 1000,
+        })))
+        : null,
     };
   });
   const totalAmount = Math.round(lines.reduce((sum, line) => sum + line.amount, 0) * 100) / 100;
@@ -112,10 +132,11 @@ async function createOrder(db, payload, user) {
     );
     for (const line of lines) {
       await conn.query(
-        `INSERT INTO sales_order_items (order_id, product_id, product_code, product_name, unit, qty, unit_price, amount)
-         VALUES (?,?,?,?,?,?,?,?)`,
-        [inserted.insertId, line.product_id, line.product_code, line.product_name,
-          line.unit, line.qty, line.unit_price, line.amount]
+        `INSERT INTO sales_order_items
+         (order_id, product_id, item_type, product_code, product_name, unit, qty, unit_price, amount, package_components)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        [inserted.insertId, line.product_id, line.item_type, line.product_code, line.product_name,
+          line.unit, line.qty, line.unit_price, line.amount, line.package_components]
       );
     }
 

@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { get, post } from '@/api/client';
 import { t } from '@/i18n';
@@ -14,6 +14,7 @@ const issues = reactive({ items: [], total: 0, page: 1, page_size: 10, status: '
 const movements = reactive({ items: [], total: 0, page: 1, page_size: 10, type: '' });
 const lowItems = ref([]);
 const loading = ref(false);
+const materialProducts = computed(() => (options.value.products || []).filter((product) => product.product_type !== 'package'));
 
 async function loadStocks() {
   loading.value = true;
@@ -188,7 +189,7 @@ onMounted(async () => {
         </el-form-item>
         <el-form-item :label="$t('产品')">
           <el-select v-model="adjustForm.product_id" filterable style="width:100%">
-            <el-option v-for="product in options.products" :key="product.id" :value="product.id" :label="`${product.code} ${product.name}`" />
+            <el-option v-for="product in materialProducts" :key="product.id" :value="product.id" :label="`${product.code} ${product.name}`" />
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('方式')">

@@ -10,20 +10,28 @@ const auth = useAuthStore();
 const list = ref([]);
 const total = ref(0);
 const loading = ref(false);
-const options = ref({ products: [], payment_methods: [] });
+const options = ref({ products: [], packages: [], payment_methods: [] });
 const filters = reactive({ keyword: '', status: '', page: 1, page_size: 10 });
 const dialog = ref(false);
 const detailDialog = ref(false);
 const detail = ref(null);
 const saving = ref(false);
+const packageDialog = ref(false);
+const packagePick = reactive({ id: null, qty: 1, unit_price: 0 });
 const form = reactive({
   customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
   items: [], deposit_amount: 0, deposit_method: 'bank', remark: '',
 });
 
 const orderTotal = computed(() => form.items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unit_price || 0), 0));
+const materialProducts = computed(() => (options.value.products || []).filter((product) => product.product_type !== 'package'));
 
-function productOf(id) { return options.value.products.find((product) => product.id === id); }
+function productOf(id) { return materialProducts.value.find((product) => product.id === id); }
+function parseComponents(value) {
+  if (!value) return [];
+  if (Array.isArray(value)) return value;
+  try { return JSON.parse(value); } catch { return []; }
+}
 
 async function load() {
   loading.value = true;
@@ -54,9 +62,36 @@ function onProductChange(line) {
   if (product) line.unit_price = Number(product.sale_price);
 }
 
+function openPackagePicker() {
+  packagePick.id = null;
+  packagePick.qty = 1;
+  packagePick.unit_price = 0;
+  packageDialog.value = true;
+}
+function onPackageChange() {
+  const pkg = options.value.packages.find((item) => item.id === packagePick.id);
+  if (pkg) packagePick.unit_price = Number(pkg.sale_price);
+}
+async function confirmPackage() {
+  if (!packagePick.id) return ElMessage.warning(t('请选择套餐'));
+  try {
+    const expanded = await get(`/pdm/packages/${packagePick.id}/expand?qty=1`);
+    form.items.push({
+      product_id: packagePick.id,
+      qty: Number(packagePick.qty) || 1,
+      unit_price: Number(packagePick.unit_price) || Number(expanded.unit_price),
+      is_package: true,
+      package_name: expanded.name,
+      components: expanded.components,
+    });
+    packageDialog.value = false;
+  } catch (error) { ElMessage.error(error.message || t('加载失败')); }
+}
+
 async function submit() {
   if (!form.customer_name) return ElMessage.warning(t('请填写客户姓名'));
-  const items = form.items.filter((item) => item.product_id && Number(item.qty) > 0);
+  const items = form.items.filter((item) => item.product_id && Number(item.qty) > 0)
+    .map((item) => ({ product_id: item.product_id, qty: item.qty, unit_price: item.unit_price }));
   if (!items.length) return ElMessage.warning(t('请至少添加一项产品'));
   saving.value = true;
   try {
@@ -150,17 +185,27 @@ onMounted(async () => { await loadOptions(); await load(); });
         <el-form-item :label="$t('安装地址')"><el-input v-model="form.customer_address" /></el-form-item>
         <el-form-item :label="$t('产品明细')">
           <div style="width:100%">
-            <div v-for="(line, index) in form.items" :key="index" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
-              <el-select v-model="line.product_id" :placeholder="$t('选择产品')" style="flex:1" @change="onProductChange(line)">
-                <el-option v-for="product in options.products" :key="product.id" :value="product.id"
-                  :label="`${product.code} ${product.name}（${product.unit}）`" />
-              </el-select>
-              <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:120px" />
-              <el-input-number v-model="line.unit_price" :min="0" :precision="2" style="width:140px" />
-              <span style="width:110px;text-align:right">{{ money(Number(line.qty) * Number(line.unit_price)) }}</span>
-              <el-button text type="danger" @click="removeLine(index)">{{ $t('删除') }}</el-button>
+            <div v-for="(line, index) in form.items" :key="index" style="margin-bottom:8px">
+              <div style="display:flex;gap:8px;align-items:center">
+                <template v-if="line.is_package">
+                  <el-tag size="small" type="warning" style="flex:none">{{ $t('套餐') }}</el-tag>
+                  <span style="flex:1">{{ line.package_name }}</span>
+                </template>
+                <el-select v-else v-model="line.product_id" :placeholder="$t('选择产品')" style="flex:1" @change="onProductChange(line)">
+                  <el-option v-for="product in materialProducts" :key="product.id" :value="product.id"
+                    :label="`${product.code} ${product.name}（${product.unit}）`" />
+                </el-select>
+                <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:120px" />
+                <el-input-number v-model="line.unit_price" :min="0" :precision="2" style="width:140px" />
+                <span style="width:110px;text-align:right">{{ money(Number(line.qty) * Number(line.unit_price)) }}</span>
+                <el-button text type="danger" @click="removeLine(index)">{{ $t('删除') }}</el-button>
+              </div>
+              <div v-if="line.is_package" class="muted" style="margin-top:4px">
+                {{ $t('包含组件') }}：{{ (line.components || []).map((c) => `${c.product_name}×${Math.round(Number(c.qty) * Number(line.qty) * 1000) / 1000}`).join(' / ') }}
+              </div>
             </div>
             <el-button text type="primary" @click="addLine">+ {{ $t('添加一行') }}</el-button>
+            <el-button text type="warning" @click="openPackagePicker">+ {{ $t('添加套餐') }}</el-button>
           </div>
         </el-form-item>
         <el-row :gutter="12">
@@ -182,6 +227,23 @@ onMounted(async () => { await loadOptions(); await load(); });
       </template>
     </el-dialog>
 
+    <el-dialog v-model="packageDialog" :title="$t('添加套餐')" width="520px">
+      <el-form label-width="90px">
+        <el-form-item :label="$t('套餐')">
+          <el-select v-model="packagePick.id" filterable style="width:100%" @change="onPackageChange">
+            <el-option v-for="item in options.packages" :key="item.id" :value="item.id"
+              :label="`${item.code} ${item.name}`" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="$t('数量')"><el-input-number v-model="packagePick.qty" :min="1" :precision="0" style="width:100%" /></el-form-item>
+        <el-form-item :label="$t('单价')"><el-input-number v-model="packagePick.unit_price" :min="0" :precision="2" style="width:100%" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="packageDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" @click="confirmPackage">{{ $t('确认') }}</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="detailDialog" :title="$t('销售单详情')" width="700px">
       <template v-if="detail">
         <el-descriptions :column="2" border>
@@ -197,7 +259,17 @@ onMounted(async () => { await loadOptions(); await load(); });
         </el-descriptions>
         <el-table :data="detail.items" class="mt12" border size="small">
           <el-table-column prop="product_code" :label="$t('编码')" width="100" />
-          <el-table-column prop="product_name" :label="$t('产品')" min-width="160" />
+          <el-table-column :label="$t('产品')" min-width="220">
+            <template #default="{ row }">
+              <div>
+                <el-tag v-if="row.item_type === 'package'" size="small" type="warning" style="margin-right:6px">{{ $t('套餐') }}</el-tag>
+                {{ row.product_name }}
+              </div>
+              <div v-if="row.item_type === 'package'" class="muted">
+                {{ $t('包含组件') }}：{{ parseComponents(row.package_components).map((c) => `${c.product_name}×${c.qty}`).join(' / ') }}
+              </div>
+            </template>
+          </el-table-column>
           <el-table-column prop="qty" :label="$t('数量')" width="90" />
           <el-table-column prop="unit_price" :label="$t('单价')" width="100" />
           <el-table-column prop="amount" :label="$t('金额')" width="110" />

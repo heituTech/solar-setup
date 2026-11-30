@@ -8,6 +8,7 @@ module.exports = (app) => {
   require('../src/common/routes').mount(router, app);
   require('../src/auth/routes').mount(router, app);
   require('../src/master/routes').mount(router, app);
+  require('../src/pdm/routes').mount(router, app);
   require('../src/project/routes').mount(router, app);
   require('../src/sales/routes').mount(router, app);
   require('../src/inventory/routes').mount(router, app);

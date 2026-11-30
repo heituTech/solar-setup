@@ -30,6 +30,25 @@ const STOCKS = [
   ['PRD0005', 6, 2], ['PRD0006', 800, 200], ['PRD0007', 3000, 500], ['PRD0008', 10, 2],
 ];
 
+// 套餐（销售 BOM）：组件不建库存，销售/领料时按 BOM 展开
+const PACKAGES = [
+  {
+    code: 'PRD0009', name: '5kW 家庭光伏套餐', name_en: '5kW Residential Solar Package',
+    spec: '4.95kW 组件 + 10kW 逆变器 + 支架 + 线缆 + 配电箱', sale: 19999,
+    components: [['PRD0001', 9], ['PRD0003', 1], ['PRD0006', 20], ['PRD0007', 60], ['PRD0008', 1]],
+  },
+  {
+    code: 'PRD0010', name: '10kW 工商业光伏套餐', name_en: '10kW Commercial Solar Package',
+    spec: '10.44kW 组件 + 10kW 逆变器 + 支架 + 线缆 + 配电箱', sale: 29999,
+    components: [['PRD0002', 18], ['PRD0003', 1], ['PRD0006', 30], ['PRD0007', 100], ['PRD0008', 1]],
+  },
+  {
+    code: 'PRD0011', name: '10kW 储能光伏套餐', name_en: '10kW Solar + Storage Package',
+    spec: '10.44kW 组件 + 10kW 逆变器 + 10kWh 储能 + 支架 + 线缆 + 配电箱', sale: 45999,
+    components: [['PRD0002', 18], ['PRD0003', 1], ['PRD0005', 2], ['PRD0006', 30], ['PRD0007', 100], ['PRD0008', 1]],
+  },
+];
+
 async function main() {
   const db = createDatabase({ connectionLimit: 2 });
   try {
@@ -66,6 +85,36 @@ async function main() {
         [product.code, product.name, product.category, product.brand, product.model, product.spec,
           product.unit, product.sale, product.cost, supplier.id]
       );
+    }
+
+    for (const pkg of PACKAGES) {
+      await db.query(
+        `INSERT INTO products (code, name, name_en, category, product_type, spec, unit, sale_price, cost_price, supplier_id)
+         VALUES (?,?,?,'package','package',?,'set',?,0,?)
+         ON DUPLICATE KEY UPDATE name = VALUES(name), name_en = VALUES(name_en), category = 'package',
+           product_type = 'package', spec = VALUES(spec), unit = 'set', sale_price = VALUES(sale_price),
+           supplier_id = VALUES(supplier_id)`,
+        [pkg.code, pkg.name, pkg.name_en, pkg.spec, pkg.sale, supplier.id]
+      );
+      const [[packageRow]] = await db.query('SELECT id FROM products WHERE code = ?', [pkg.code]);
+      await db.query("DELETE FROM product_bom_items WHERE parent_product_id = ? AND bom_type = 'sales'", [packageRow.id]);
+      let sort = 0;
+      for (const [componentCode, qty] of pkg.components) {
+        const [[component]] = await db.query('SELECT id, unit FROM products WHERE code = ?', [componentCode]);
+        await db.query(
+          `INSERT INTO product_bom_items (parent_product_id, component_product_id, qty, unit, bom_type, sort_order)
+           VALUES (?,?,?,?,'sales',?)`,
+          [packageRow.id, component.id, qty, component.unit, sort]
+        );
+        sort += 1;
+      }
+      const [[costRow]] = await db.query(
+        `SELECT COALESCE(SUM(b.qty * c.cost_price), 0) AS cost
+         FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
+         WHERE b.parent_product_id = ? AND b.bom_type = 'sales'`,
+        [packageRow.id]
+      );
+      await db.query('UPDATE products SET cost_price = ? WHERE id = ?', [costRow.cost, packageRow.id]);
     }
 
     const [[electrical]] = await db.query("SELECT id, name FROM users WHERE username = 'engineer'");

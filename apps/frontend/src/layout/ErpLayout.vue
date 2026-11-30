@@ -26,6 +26,7 @@ const MENUS = [
   { path: '/inventory', label: '库存领料' },
   { path: '/finance', label: '财务应收', roles: ['admin', 'store_manager'] },
   { path: '/master', label: '主数据', roles: ['admin'] },
+  { path: '/pdm', label: '产品数据', roles: ['admin'] },
   { path: '/users', label: '账号管理', roles: ['admin'] },
   { path: '/agent', label: 'AI 助手' },
   { path: '/notifications', label: '消息中心' },

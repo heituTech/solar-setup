@@ -9,17 +9,19 @@
 |---|---|
 | 服务器 | `120.24.206.32`（阿里云，Alibaba Cloud Linux 3） |
 | SSH 用户 | `trae`（使用 `~/.ssh/solar_setup_ed25519` 私钥；私钥与密码**禁止写入仓库**） |
-| 部署目录 | `/opt/solar-erp`（独立于旧系统 `/opt/solar-setup`） |
-| 对外地址 | `https://www.heitu.tech/erp/`（HTTP 自动跳 HTTPS） |
+| 部署目录 | `/opt/solar-erp`（生产唯一运行系统） |
+| 对外地址 | `https://www.heitu.tech/erp/`（根路径 `/` 自动跳转，HTTP 自动跳 HTTPS） |
 | 运行方式 | Docker Compose：`mysql` + `backend` + `web` 三容器 |
-| 旧系统 | `/opt/solar-setup` 继续提供 `https://www.heitu.tech/pv/`，两套系统互不影响 |
+| 旧系统 | 已下线：服务 `stop + disable`，`/pv/` 与旧接口统一 301 到 `/erp/`；代码归档在独立仓库 `heitu-legacy` |
 
 ## 1. 部署架构
 
 ```
 浏览器 ──HTTPS 443──> 宿主机 nginx (/etc/nginx/conf.d/solar-setup.conf)
-  ├─ /erp/           ──> 127.0.0.1:8080（web 容器 nginx，托管 SPA，base=/erp/）
-  └─ /pv/api/erp/    ──> 127.0.0.1:8080 ──> backend:7200（Egg.js）
+  ├─ /                ──> 301 /erp/
+  ├─ /pv/、/pv/api/   ──> 301 /erp/（旧系统已下线）
+  ├─ /erp/            ──> 127.0.0.1:8080（web 容器 nginx，托管 SPA，base=/erp/）
+  └─ /pv/api/erp/     ──> 127.0.0.1:8080 ──> backend:7200（Egg.js）
                                              └─> mysql:3306（仅容器网络，独立数据卷）
 ```
 
@@ -85,7 +87,7 @@ sudo docker compose exec -T backend node scripts/seed.js
 
 ## 3. 宿主机 nginx 接入
 
-配置文件：`/etc/nginx/conf.d/solar-setup.conf`。在 **443 的 server 块内**、`location /pv/api/` **之前**插入：
+配置文件：`/etc/nginx/conf.d/solar-setup.conf`。生产只保留新系统的路由（443 server 块）：
 
 ```nginx
 # ---- 光伏 ERP（Docker Compose，127.0.0.1:8080） ----
@@ -113,21 +115,27 @@ location /erp/ {
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_read_timeout 120s;
 }
+
+# 旧系统已下线：/pv 及旧接口统一跳转到新系统
+location ~ ^/pv(/|$) { return 301 /erp/; }
+location = / { return 301 /erp/; }
+location / { return 301 /erp/; }
 ```
 
 操作顺序（**禁止先覆盖后校验**）：
 
 ```bash
 sudo cp -a /etc/nginx/conf.d/solar-setup.conf /etc/nginx/conf.d/solar-setup.conf.bak-erp-$(date +%Y%m%d%H%M%S)
-# 编辑并插入上述 location
+# 编辑并替换为上述 location
 sudo nginx -t && sudo systemctl reload nginx
 # 失败则恢复备份：sudo cp -a <备份> /etc/nginx/conf.d/solar-setup.conf && sudo nginx -t && sudo systemctl reload nginx
 ```
 
 要点：
-- `/pv/api/erp/` 必须比 `/pv/api/` 前缀更长（建议加 `^~`），否则会被旧系统的网关 location 截走。
-- 宿主机默认 `client_max_body_size 5m`，ERP 上传允许 20MB，故两处 location 均放宽到 `30m`。
-- 只新增 location，不要改动旧系统 `/pv/` 的配置。
+- `^~ /pv/api/erp/` 优先级高于 `/pv` 跳转规则，API 请求不受影响。
+- HTTP 80 默认 server 全站 301 到 `https://$host/erp/`，不再暴露旧系统接口。
+- 宿主机默认 `client_max_body_size 5m`，ERP 上传放宽到 `30m`。
+- 旧系统代码归档在独立仓库 `heitu-legacy`；服务器 `/opt/solar-setup` 仅保留备份，不对外提供服务。
 
 ## 4. 上线验证清单
 
@@ -143,8 +151,9 @@ curl -s -o /dev/null -w "auth:%{http_code}\n"    http://127.0.0.1:8080/pv/api/er
 
 ```bash
 curl -s -o /dev/null -w "erp:%{http_code}\n"    https://www.heitu.tech/erp/          # 200
+curl -s -o /dev/null -w "root:%{http_code}\n"   https://www.heitu.tech/               # 301 → /erp/
 curl -s -o /dev/null -w "api:%{http_code}\n"    https://www.heitu.tech/pv/api/erp/health  # 200
-curl -s -o /dev/null -w "old:%{http_code}\n"    https://www.heitu.tech/pv/           # 200（旧系统无回归）
+curl -s -o /dev/null -w "old:%{http_code}\n"    https://www.heitu.tech/pv/            # 301 → /erp/（旧系统已下线）
 ```
 
 再用浏览器打开 `https://www.heitu.tech/erp/`，确认登录成功、金额显示为 `$X,XXX.XX`、切换中文/English/ខ្មែរ 正常。
@@ -212,4 +221,4 @@ sudo docker compose logs -f mysql
   ```
 
 - 修改 nginx 必须遵循「生成候选 → `nginx -t` → reload」流程，并保留带时间戳的备份。
-- 新旧系统共用 443/80 与证书，新增能力只允许追加 location，不得改动旧 `/pv/` 链路。
+- 生产只运行新系统；旧系统服务已 `stop + disable`，如需彻底清理可另行处理 `/opt/solar-setup`（数据库备份在 `/opt/solar-erp/backups/`）。

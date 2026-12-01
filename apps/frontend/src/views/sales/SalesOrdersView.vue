@@ -22,9 +22,10 @@ const saving = ref(false);
 const packageDialog = ref(false);
 const packagePick = reactive({ id: null, qty: 1, unit_price: 0 });
 const form = reactive({
-  customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
+  customer_id: null, customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
   items: [], deposit_amount: 0, deposit_method: 'bank', remark: '',
 });
+const customers = ref([]);
 
 const orderTotal = computed(() => form.items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unit_price || 0), 0));
 const materialProducts = computed(() => (options.value.products || []).filter((product) => product.product_type !== 'package'));
@@ -46,13 +47,26 @@ async function loadOptions() {
   options.value = await get('/master/options');
 }
 
-function openCreate() {
+async function openCreate() {
   Object.assign(form, {
-    customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
+    customer_id: null, customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
     items: [{ product_id: null, qty: 1, unit_price: 0 }],
     deposit_amount: 0, deposit_method: 'bank', remark: '',
   });
   dialog.value = true;
+  try {
+    const data = await get('/project/customers?page=1&page_size=200');
+    customers.value = data.items || [];
+  } catch (error) {
+    customers.value = [];
+  }
+}
+function onCustomerChange(id) {
+  const customer = customers.value.find((item) => item.id === id);
+  if (!customer) return;
+  form.customer_name = customer.name || '';
+  form.customer_phone = customer.phone || '';
+  form.customer_address = customer.address || '';
 }
 
 function addLine() { form.items.push({ product_id: null, qty: 1, unit_price: 0 }); }
@@ -89,7 +103,7 @@ async function confirmPackage() {
 }
 
 async function submit() {
-  if (!form.customer_name) return ElMessage.warning(t('请填写客户姓名'));
+  if (!form.customer_id) return ElMessage.warning(t('请选择客户'));
   const items = form.items.filter((item) => item.product_id && Number(item.qty) > 0)
     .map((item) => ({ product_id: item.product_id, qty: item.qty, unit_price: item.unit_price }));
   if (!items.length) return ElMessage.warning(t('请至少添加一项产品'));
@@ -175,9 +189,16 @@ onMounted(async () => { await loadOptions(); });
 
     <el-dialog v-model="dialog" :title="$t('门店开单（POS）')" width="860px">
       <el-form label-position="top">
+        <el-form-item :label="$t('客户')" required>
+          <el-select v-model="form.customer_id" filterable style="width:100%" @change="onCustomerChange"
+            :placeholder="$t('请选择客户')">
+            <el-option v-for="customer in customers" :key="customer.id" :value="customer.id"
+              :label="`${customer.code} ${customer.name}${customer.phone ? `（${customer.phone}）` : ''}`" />
+          </el-select>
+        </el-form-item>
         <el-row :gutter="12">
-          <el-col :span="8"><el-form-item :label="$t('客户姓名')"><el-input v-model="form.customer_name" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item :label="$t('联系电话')"><el-input v-model="form.customer_phone" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item :label="$t('客户姓名')"><el-input :model-value="form.customer_name" readonly /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item :label="$t('联系电话')"><el-input :model-value="form.customer_phone" readonly /></el-form-item></el-col>
           <el-col :span="8"><el-form-item :label="$t('装机容量')"><el-input-number v-model="form.capacity_kw" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
         </el-row>
         <el-form-item :label="$t('安装地址')"><el-input v-model="form.customer_address" /></el-form-item>

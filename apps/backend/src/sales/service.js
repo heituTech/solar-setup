@@ -109,19 +109,21 @@ async function createOrder(db, payload, user) {
 
   return withTransaction(db, async (conn) => {
     let customerId = payload.customer_id ? Number(payload.customer_id) : null;
+    let customerSnapshot;
     if (customerId) {
       const [customers] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
       if (!customers.length) badRequest('customer_not_found');
+      customerSnapshot = customers[0];
     } else {
-      const customer = await projectService.createCustomer(conn, {
+      customerSnapshot = await projectService.createCustomer(conn, {
         store_id: storeId,
         name: payload.customer_name,
         phone: payload.customer_phone,
         email: payload.customer_email,
         address: payload.customer_address,
         source: 'store',
-      }, { id: user.id, name: user.name, store_id: storeId });
-      customerId = customer.id;
+      }, { id: user.id, name: user.name, store_id: storeId, role: user.role });
+      customerId = customerSnapshot.id;
     }
 
     const orderNo = await nextCode(conn, 'sales_order', 'SO', { period: dayPeriod(), separator: '-', width: 4 });
@@ -130,8 +132,8 @@ async function createOrder(db, payload, user) {
        (order_no, store_id, customer_id, customer_name, customer_phone, customer_address,
         total_amount, deposit_amount, status, remark, created_by, created_by_name)
        VALUES (?,?,?,?,?,?,?,?,'draft',?,?,?)`,
-      [orderNo, storeId, customerId, str(payload.customer_name, { required: true, max: 120, field: 'customer_name' }),
-        str(payload.customer_phone, { max: 40 }), str(payload.customer_address, { max: 255 }),
+      [orderNo, storeId, customerId, customerSnapshot.name,
+        customerSnapshot.phone || null, customerSnapshot.address || null,
         totalAmount, depositAmount, str(payload.remark, { max: 500 }), user.id, user.name]
     );
     for (const line of lines) {

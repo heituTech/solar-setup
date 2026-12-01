@@ -72,21 +72,31 @@ async function auth(ctx, next) {
 }
 
 /**
- * 角色守卫：admin 恒通过（管理员拥有全部业务权限）。
- * 与 service-kit 的 requireRoles 等价，但多了 admin 全权限绕过逻辑。
+ * 角色守卫：支持数据库权限覆盖。
+ * - admin 恒通过；
+ * - 有权限目录记录时，以 role_permissions 覆盖或 default_roles 决定；
+ * - 目录尚未同步（无记录）时回退到代码中的角色列表。
  */
 function roles(...allowed) {
   const list = allowed.flat();
-  return async (ctx, next) => {
+  const guard = async (ctx, next) => {
     const user = ctx.state.user;
     if (!user) unauthorized('unauthorized');
-    if (user.role !== 'admin' && !list.includes(user.role)) {
-      const error = new Error('forbidden');
-      error.status = 403;
-      throw error;
+    if (user.role !== 'admin') {
+      const permissions = require('./permissions');
+      const path = ctx._matchedRoute || ctx.routePath || ctx.path;
+      const decision = await permissions.isRoleAllowed(ctx.app.db, user.role, ctx.method, path);
+      const granted = decision === null ? list.includes(user.role) : decision;
+      if (!granted) {
+        const error = new Error('forbidden');
+        error.status = 403;
+        throw error;
+      }
     }
     await next();
   };
+  guard.__defaultRoles = list;
+  return guard;
 }
 
 module.exports = { signToken, verifyToken, loadUser, auth, roles, USER_COLUMNS };

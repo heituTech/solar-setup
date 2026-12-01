@@ -22,21 +22,23 @@ const ROLE_LABEL = {
 };
 
 const MENUS = [
-  { path: '/dashboard', label: '概览' },
-  { path: '/customers', label: '客户档案', roles: ['admin', 'store_manager', 'store_clerk'] },
-  { path: '/sales', label: '门店销售', roles: ['admin', 'store_manager', 'store_clerk'] },
-  { path: '/projects', label: '项目工单' },
-  { path: '/aftersales', label: '售后服务' },
-  { path: '/inventory', label: '库存领料' },
-  { path: '/finance', label: '财务应收', roles: ['admin', 'store_manager'] },
-  { path: '/master', label: '主数据', roles: ['admin'] },
-  { path: '/pdm', label: '产品数据', roles: ['admin'] },
-  { path: '/users', label: '账号管理', roles: ['admin'] },
-  { path: '/agent', label: 'AI 助手' },
-  { path: '/notifications', label: '消息中心' },
+  { path: '/dashboard', label: '概览', perm: 'page:dashboard' },
+  { path: '/customers', label: '客户档案', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customers' },
+  { path: '/sales', label: '门店销售', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
+  { path: '/projects', label: '项目工单', perm: 'page:projects' },
+  { path: '/aftersales', label: '售后服务', perm: 'page:aftersales' },
+  { path: '/inventory', label: '库存领料', perm: 'page:inventory' },
+  { path: '/finance', label: '财务应收', roles: ['admin', 'store_manager'], perm: 'page:finance' },
+  { path: '/master', label: '主数据', roles: ['admin'], perm: 'page:master' },
+  { path: '/pdm', label: '产品数据', roles: ['admin'], perm: 'page:pdm' },
+  { path: '/users', label: '账号管理', roles: ['admin'], perm: 'page:users' },
+  { path: '/roles', label: '权限管理', roles: ['admin'], perm: 'page:roles' },
+  { path: '/agent', label: 'AI 助手', perm: 'page:agent' },
+  { path: '/notifications', label: '消息中心', perm: 'page:notifications' },
 ];
 
-const menus = computed(() => MENUS.filter((menu) => !menu.roles || menu.roles.includes(auth.role)));
+const menus = computed(() => MENUS.filter((menu) => (!menu.roles || menu.roles.includes(auth.role))
+  && (!menu.perm || auth.hasPage(menu.perm))));
 const activeMenu = computed(() => {
   if (route.path.startsWith('/projects')) return '/projects';
   return route.path;

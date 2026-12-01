@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { roles, signToken } = require('../common/auth');
 const { badRequest, unauthorized, actorOf } = require('../common/http');
+const permissions = require('../common/permissions');
 const service = require('./service');
 
 // 可选验证码：进程内保存，5 分钟有效；关闭时登录不校验。
@@ -26,6 +27,11 @@ function checkCaptcha(ctx, id, code) {
   captchas.delete(id);
 }
 
+async function sessionUser(db, user) {
+  const pages = await permissions.pageCodesFor(db, user.role);
+  return { ...service.publicUser(user), permissions: pages };
+}
+
 async function login(ctx) {
   const body = ctx.request.body || {};
   const account = String(body.account || body.username || '').trim();
@@ -38,7 +44,7 @@ async function login(ctx) {
     unauthorized('invalid_credentials');
   }
   await ctx.app.db.query('UPDATE users SET last_login_at = NOW() WHERE id = ?', [user.id]);
-  ctx.body = { token: signToken(user, ctx.app), user: service.publicUser(user) };
+  ctx.body = { token: signToken(user, ctx.app), user: await sessionUser(ctx.app.db, user) };
 }
 
 async function requestLoginCode(ctx) {
@@ -49,11 +55,23 @@ async function requestLoginCode(ctx) {
 async function loginByCode(ctx) {
   const { account, code } = ctx.request.body || {};
   const user = await service.verifyLoginCode(ctx.app.db, account, code);
-  ctx.body = { token: signToken(user, ctx.app), user: service.publicUser(user) };
+  ctx.body = { token: signToken(user, ctx.app), user: await sessionUser(ctx.app.db, user) };
 }
 
 async function me(ctx) {
-  ctx.body = { user: ctx.state.user };
+  ctx.body = { user: await sessionUser(ctx.app.db, ctx.state.user) };
+}
+
+async function listPermissions(ctx) {
+  ctx.body = await permissions.listMatrix(ctx.app.db);
+}
+
+async function savePermissions(ctx) {
+  ctx.body = await permissions.saveMatrix(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+}
+
+async function myPermissions(ctx) {
+  ctx.body = { pages: await permissions.pageCodesFor(ctx.app.db, ctx.state.user.role) };
 }
 
 async function logout(ctx) {
@@ -109,8 +127,11 @@ function mount(router, app) {
   router.post('/pv/api/erp/auth/register-code', requestRegisterCode);
   router.post('/pv/api/erp/auth/register', register);
   router.get('/pv/api/erp/auth/me', app.auth, me);
+  router.get('/pv/api/erp/auth/my-permissions', app.auth, myPermissions);
   router.post('/pv/api/erp/auth/logout', app.auth, logout);
   router.post('/pv/api/erp/auth/password', app.auth, changePassword);
+  router.get('/pv/api/erp/auth/permissions', app.auth, roles('admin'), listPermissions);
+  router.put('/pv/api/erp/auth/permissions', app.auth, roles('admin'), savePermissions);
 
   router.get('/pv/api/erp/auth/users', app.auth, roles('admin'), listUsers);
   router.post('/pv/api/erp/auth/users', app.auth, roles('admin'), createUser);

@@ -1,0 +1,272 @@
+'use strict';
+
+/**
+ * 角色权限：页面 + 接口目录，按角色保存覆盖（差异）。
+ * - 目录：接口在启动时从路由表自动同步；页面来自 PAGE_CATALOG。
+ * - 默认值：default_roles 为 null 表示所有登录用户可用；数组表示仅这些角色（admin 恒可用）。
+ * - 覆盖：role_permissions 中有记录则以记录为准，否则回退默认值。
+ */
+
+const { withTransaction } = require('./db');
+const { record } = require('./audit');
+const { fail, badRequest } = require('./http');
+const { ROLES } = require('../auth/service');
+
+const API_PREFIX = '/pv/api/erp';
+
+// 页面默认权限：null=所有登录用户；[] = 仅管理员
+const PAGE_CATALOG = [
+  { code: 'page:dashboard', module: 'dashboard', name: '概览', roles: null },
+  { code: 'page:customers', module: 'customers', name: '客户档案', roles: ['store_manager', 'store_clerk'] },
+  { code: 'page:sales', module: 'sales', name: '门店销售', roles: ['store_manager', 'store_clerk'] },
+  { code: 'page:projects', module: 'projects', name: '项目工单', roles: null },
+  { code: 'page:aftersales', module: 'aftersales', name: '售后服务', roles: null },
+  { code: 'page:inventory', module: 'inventory', name: '库存领料', roles: null },
+  { code: 'page:finance', module: 'finance', name: '财务应收', roles: ['store_manager'] },
+  { code: 'page:master', module: 'master', name: '主数据', roles: [] },
+  { code: 'page:pdm', module: 'pdm', name: '产品数据', roles: [] },
+  { code: 'page:users', module: 'users', name: '账号管理', roles: [] },
+  { code: 'page:roles', module: 'roles', name: '权限管理', roles: [] },
+  { code: 'page:agent', module: 'agent', name: 'AI 助手', roles: null },
+  { code: 'page:notifications', module: 'notifications', name: '消息中心', roles: null },
+];
+
+// 这些接口不做权限拦截，避免管理员误操作导致所有人无法登录/取权限
+const ALWAYS_ALLOW = new Set([
+  `${API_PREFIX}/auth/me`,
+  `${API_PREFIX}/auth/my-permissions`,
+  `${API_PREFIX}/auth/logout`,
+  `${API_PREFIX}/auth/password`,
+]);
+
+let catalogCache = null; // Map<code, {code,type,module,defaultRoles,method,path,regex}>
+let overrideCache = null; // Map<role, Map<code, boolean>>
+let cacheAt = 0;
+
+function parseRoles(value) {
+  if (value === null || value === undefined) return null;
+  if (Array.isArray(value)) return value;
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function toRegex(path) {
+  const source = path
+    .split('/')
+    .map((part) => (part.startsWith(':') ? '[^/]+' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    .join('/');
+  return new RegExp(`^${source}/?$`);
+}
+
+async function reload(db) {
+  const [rows] = await db.query(
+    'SELECT code, type, module, name, method, path, default_roles FROM permissions'
+  );
+  catalogCache = new Map();
+  for (const row of rows) {
+    catalogCache.set(row.code, {
+      code: row.code,
+      type: row.type,
+      module: row.module,
+      name: row.name,
+      method: row.method,
+      path: row.path,
+      defaultRoles: parseRoles(row.default_roles),
+      regex: row.path ? toRegex(row.path) : null,
+    });
+  }
+  const [overrides] = await db.query('SELECT role, permission_code, allowed FROM role_permissions');
+  overrideCache = new Map();
+  for (const row of overrides) {
+    if (!overrideCache.has(row.role)) overrideCache.set(row.role, new Map());
+    overrideCache.get(row.role).set(row.permission_code, Boolean(row.allowed));
+  }
+  cacheAt = Date.now();
+}
+
+async function ensureCache(db) {
+  if (catalogCache && Date.now() - cacheAt < 30 * 1000) return;
+  await reload(db);
+}
+
+function findApiEntry(method, path) {
+  if (!catalogCache) return null;
+  const key = `api:${method} ${path}`;
+  if (catalogCache.has(key)) return catalogCache.get(key);
+  for (const entry of catalogCache.values()) {
+    if (entry.type !== 'api' || entry.method !== method || !entry.regex) continue;
+    if (entry.regex.test(path)) return entry;
+  }
+  return null;
+}
+
+function isAllowed(role, entry) {
+  if (!entry) return true;
+  if (role === 'admin') return true;
+  const override = overrideCache && overrideCache.get(role);
+  if (override && override.has(entry.code)) return Boolean(override.get(entry.code));
+  if (entry.defaultRoles === null || entry.defaultRoles === undefined) return true;
+  return entry.defaultRoles.includes(role);
+}
+
+/** 全局接口门禁：由 app.auth 包装器在认证后调用。 */
+async function checkRequest(ctx) {
+  const user = ctx.state.user;
+  if (!user || user.role === 'admin') return;
+  const path = ctx._matchedRoute || ctx.routePath || ctx.path;
+  if (ALWAYS_ALLOW.has(path)) return;
+  await ensureCache(ctx.app.db);
+  const entry = findApiEntry(String(ctx.method).toUpperCase(), path);
+  if (!entry) return;
+  if (!isAllowed(user.role, entry)) fail('forbidden', 403);
+}
+
+/** roles() 的回退检查（未经过全局门禁时使用）；无目录记录时返回 null。 */
+async function isRoleAllowed(db, role, method, path) {
+  await ensureCache(db);
+  const entry = findApiEntry(String(method).toUpperCase(), path);
+  if (!entry) return null;
+  return isAllowed(role, entry);
+}
+
+async function upsertPermission(db, row) {
+  await db.query(
+    `INSERT INTO permissions (code, type, module, name, method, path, default_roles, sort)
+     VALUES (?,?,?,?,?,?,?,?)
+     ON DUPLICATE KEY UPDATE type = VALUES(type), module = VALUES(module), name = VALUES(name),
+       method = VALUES(method), path = VALUES(path), default_roles = VALUES(default_roles), sort = VALUES(sort)`,
+    [row.code, row.type, row.module, row.name, row.method || null, row.path || null,
+      row.defaultRoles === null ? null : JSON.stringify(row.defaultRoles), row.sort || 0]
+  );
+}
+
+const MODULE_LABELS = {
+  auth: '账号与权限', master: '主数据', pdm: '产品数据', project: '项目/客户', sales: '销售',
+  inventory: '库存', finance: '财务', aftersales: '售后', notification: '消息', agent: 'AI 助手', common: '公共',
+};
+
+/** 启动时同步目录：页面来自 PAGE_CATALOG，接口来自路由表。 */
+async function syncCatalog(app) {
+  const db = app.db;
+  for (let i = 0; i < PAGE_CATALOG.length; i += 1) {
+    const page = PAGE_CATALOG[i];
+    await upsertPermission(db, {
+      code: page.code, type: 'page', module: page.module, name: page.name,
+      defaultRoles: page.roles, sort: i,
+    });
+  }
+
+  const stack = (app.router && app.router.stack) || [];
+  const apis = [];
+  for (const layer of stack) {
+    const path = layer.path;
+    if (!path || !path.startsWith(API_PREFIX)) continue;
+    const middlewares = layer.stack || [];
+    if (!middlewares.some((fn) => fn && fn.__isAuth)) continue;
+    const tagged = middlewares.find((fn) => fn && fn.__defaultRoles);
+    const defaultRoles = tagged ? tagged.__defaultRoles : null;
+    const module = path.split('/')[4] || 'common';
+    const methods = (layer.methods || []).filter((method) => method !== 'HEAD');
+    for (const method of methods) {
+      apis.push({
+        code: `api:${method} ${path}`, type: 'api', module,
+        name: `${MODULE_LABELS[module] || module} ${method} ${path}`,
+        method, path, defaultRoles,
+      });
+    }
+  }
+  for (const api of apis) await upsertPermission(db, api);
+  await reload(db);
+  const logger = app.logger || console;
+  logger.info(`[permissions] catalog synced: pages=${PAGE_CATALOG.length}, apis=${apis.length}`);
+  return { pages: PAGE_CATALOG.length, apis: apis.length };
+}
+
+async function listMatrix(db) {
+  await reload(db);
+  const roles = Object.keys(ROLES);
+  const entries = [...catalogCache.values()];
+  const pages = entries.filter((entry) => entry.type === 'page')
+    .sort((a, b) => PAGE_CATALOG.findIndex((p) => p.code === a.code) - PAGE_CATALOG.findIndex((p) => p.code === b.code))
+    .map((entry) => ({ code: entry.code, module: entry.module, name: entry.name, default_roles: entry.defaultRoles }));
+  const apis = entries.filter((entry) => entry.type === 'api')
+    .sort((a, b) => (a.module + a.path + a.method).localeCompare(b.module + b.path + b.method))
+    .map((entry) => ({
+      code: entry.code, module: entry.module, name: entry.name,
+      method: entry.method, path: entry.path, default_roles: entry.defaultRoles,
+    }));
+  const matrix = {};
+  for (const role of roles) {
+    matrix[role] = {};
+    for (const entry of entries) {
+      const override = overrideCache.get(role);
+      matrix[role][entry.code] = {
+        allowed: isAllowed(role, entry),
+        overridden: Boolean(override && override.has(entry.code)),
+      };
+    }
+  }
+  return { roles, pages, apis, matrix };
+}
+
+async function saveMatrix(db, payload, actor) {
+  const role = String(payload.role || '');
+  if (!Object.keys(ROLES).includes(role)) badRequest('invalid_role');
+  if (role === 'admin') badRequest('cannot_modify_admin');
+
+  return withTransaction(db, async (conn) => {
+    if (payload.reset) {
+      await conn.query('DELETE FROM role_permissions WHERE role = ?', [role]);
+      await record(conn, {
+        module: 'system', entity: 'role_permission', entityId: 0, action: 'reset',
+        actor: { id: actor.id, name: actor.name }, after: { role },
+      });
+      return { ok: true, role, reset: true };
+    }
+    const updates = Array.isArray(payload.updates) ? payload.updates : [];
+    if (!updates.length) badRequest('permission_updates_required');
+    const codes = [...new Set(updates.map((item) => String(item.code || '')))];
+    const [exists] = await conn.query(
+      `SELECT code FROM permissions WHERE code IN (${codes.map(() => '?').join(',')})`, codes
+    );
+    const valid = new Set(exists.map((row) => row.code));
+    for (const item of updates) {
+      if (!valid.has(String(item.code))) badRequest('unknown_permission');
+      await conn.query(
+        `INSERT INTO role_permissions (role, permission_code, allowed, updated_by)
+         VALUES (?,?,?,?)
+         ON DUPLICATE KEY UPDATE allowed = VALUES(allowed), updated_by = VALUES(updated_by)`,
+        [role, item.code, item.allowed ? 1 : 0, actor.id]
+      );
+    }
+    await record(conn, {
+      module: 'system', entity: 'role_permission', entityId: 0, action: 'update',
+      actor: { id: actor.id, name: actor.name },
+      after: { role, updates: updates.map((item) => ({ code: item.code, allowed: Boolean(item.allowed) })) },
+    });
+    return { ok: true, role, count: updates.length };
+  });
+}
+
+async function pageCodesFor(db, role) {
+  await ensureCache(db);
+  if (role === 'admin') return PAGE_CATALOG.map((page) => page.code);
+  return PAGE_CATALOG
+    .filter((page) => isAllowed(role, catalogCache.get(page.code)))
+    .map((page) => page.code);
+}
+
+module.exports = {
+  PAGE_CATALOG,
+  syncCatalog,
+  checkRequest,
+  isRoleAllowed,
+  listMatrix,
+  saveMatrix,
+  pageCodesFor,
+  reload,
+};

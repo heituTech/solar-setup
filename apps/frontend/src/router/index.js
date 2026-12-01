@@ -9,19 +9,20 @@ const routes = [
     component: () => import('@/layout/ErpLayout.vue'),
     redirect: '/dashboard',
     children: [
-      { path: 'dashboard', component: () => import('@/views/DashboardView.vue'), meta: { title: '概览' } },
-      { path: 'sales', component: () => import('@/views/sales/SalesOrdersView.vue'), meta: { title: '门店销售', roles: ['admin', 'store_manager', 'store_clerk'] } },
-      { path: 'customers', name: 'customers', component: () => import('@/views/customers/CustomersView.vue'), meta: { title: '客户档案', roles: ['admin', 'store_manager', 'store_clerk'] } },
-      { path: 'projects', component: () => import('@/views/project/ProjectsView.vue'), meta: { title: '项目工单' } },
-      { path: 'projects/:id', component: () => import('@/views/project/ProjectDetailView.vue'), meta: { title: '项目详情' } },
-      { path: 'aftersales', component: () => import('@/views/aftersales/AftersalesView.vue'), meta: { title: '售后服务' } },
-      { path: 'inventory', component: () => import('@/views/inventory/InventoryView.vue'), meta: { title: '库存领料' } },
-      { path: 'finance', component: () => import('@/views/finance/FinanceView.vue'), meta: { title: '财务应收', roles: ['admin', 'store_manager'] } },
-      { path: 'master', component: () => import('@/views/master/MasterDataView.vue'), meta: { title: '主数据', roles: ['admin'] } },
-      { path: 'pdm', component: () => import('@/views/pdm/PdmView.vue'), meta: { title: '产品数据（PDM）', roles: ['admin'] } },
-      { path: 'users', component: () => import('@/views/auth/UsersView.vue'), meta: { title: '账号管理', roles: ['admin'] } },
-      { path: 'agent', component: () => import('@/views/agent/AgentView.vue'), meta: { title: 'AI 助手' } },
-      { path: 'notifications', component: () => import('@/views/notification/NotificationsView.vue'), meta: { title: '消息中心' } },
+      { path: 'dashboard', component: () => import('@/views/DashboardView.vue'), meta: { title: '概览', perm: 'page:dashboard' } },
+      { path: 'sales', component: () => import('@/views/sales/SalesOrdersView.vue'), meta: { title: '门店销售', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' } },
+      { path: 'customers', name: 'customers', component: () => import('@/views/customers/CustomersView.vue'), meta: { title: '客户档案', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customers' } },
+      { path: 'projects', component: () => import('@/views/project/ProjectsView.vue'), meta: { title: '项目工单', perm: 'page:projects' } },
+      { path: 'projects/:id', component: () => import('@/views/project/ProjectDetailView.vue'), meta: { title: '项目详情', perm: 'page:projects' } },
+      { path: 'aftersales', component: () => import('@/views/aftersales/AftersalesView.vue'), meta: { title: '售后服务', perm: 'page:aftersales' } },
+      { path: 'inventory', component: () => import('@/views/inventory/InventoryView.vue'), meta: { title: '库存领料', perm: 'page:inventory' } },
+      { path: 'finance', component: () => import('@/views/finance/FinanceView.vue'), meta: { title: '财务应收', roles: ['admin', 'store_manager'], perm: 'page:finance' } },
+      { path: 'master', component: () => import('@/views/master/MasterDataView.vue'), meta: { title: '主数据', roles: ['admin'], perm: 'page:master' } },
+      { path: 'pdm', component: () => import('@/views/pdm/PdmView.vue'), meta: { title: '产品数据（PDM）', roles: ['admin'], perm: 'page:pdm' } },
+      { path: 'users', component: () => import('@/views/auth/UsersView.vue'), meta: { title: '账号管理', roles: ['admin'], perm: 'page:users' } },
+      { path: 'roles', name: 'roles', component: () => import('@/views/auth/RolesView.vue'), meta: { title: '权限管理', roles: ['admin'], perm: 'page:roles' } },
+      { path: 'agent', component: () => import('@/views/agent/AgentView.vue'), meta: { title: 'AI 助手', perm: 'page:agent' } },
+      { path: 'notifications', component: () => import('@/views/notification/NotificationsView.vue'), meta: { title: '消息中心', perm: 'page:notifications' } },
     ],
   },
   { path: '/:pathMatch(.*)*', redirect: '/dashboard' },
@@ -40,7 +41,11 @@ router.beforeEach(async (to) => {
     const okUser = await auth.refresh();
     if (!okUser) return { path: '/login', query: { redirect: to.fullPath } };
   }
-  if (to.meta.roles && !to.meta.roles.includes(auth.role)) return { path: '/dashboard' };
+  if (!Array.isArray(auth.user?.permissions)) await auth.refresh();
+  if (to.meta.perm && !auth.hasPage(to.meta.perm)) {
+    return to.path === '/dashboard' ? false : { path: '/dashboard' };
+  }
+  if (!to.meta.perm && to.meta.roles && !to.meta.roles.includes(auth.role)) return { path: '/dashboard' };
   return true;
 });
 

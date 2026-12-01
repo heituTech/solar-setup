@@ -13,6 +13,11 @@ export const useAuthStore = defineStore('auth', {
     isAdmin: (state) => state.user?.role === 'admin',
     isManager: (state) => ['admin', 'store_manager'].includes(state.user?.role),
     canSell: (state) => ['admin', 'store_manager', 'store_clerk'].includes(state.user?.role),
+    hasPage: (state) => (code) => {
+      if (state.user?.role === 'admin') return true;
+      if (!Array.isArray(state.user?.permissions)) return true;
+      return state.user.permissions.includes(code);
+    },
   },
   actions: {
     saveSession(data) {

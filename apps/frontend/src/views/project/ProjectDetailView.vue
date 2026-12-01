@@ -1,8 +1,8 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { get, post, fileUrl } from '@/api/client';
+import { get, post, patch, fileUrl } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import FileUploader from '@/components/FileUploader.vue';
 import {
@@ -16,6 +16,7 @@ const auth = useAuthStore();
 const id = Number(route.params.id);
 const detail = ref(null);
 const options = ref({ engineers: [], crews: [], products: [], packages: [], payment_methods: [] });
+const pdmOptions = ref({ products: [], packages: [], combinations: [] });
 const loading = ref(false);
 const tab = ref('overview');
 
@@ -43,12 +44,49 @@ async function load() {
   loading.value = true;
   try {
     detail.value = await get(`/project/projects/${id}`);
+    resetOpportunityForm();
   } catch (error) {
     ElMessage.error(error.code === 'project_forbidden' ? t('无权查看该项目') : (error.message || t('加载失败')));
     router.replace('/projects');
   } finally { loading.value = false; }
 }
 async function loadOptions() { options.value = await get('/master/options'); }
+async function loadPdmOptions() {
+  try {
+    const data = await get('/master/options');
+    const products = data.products || [];
+    pdmOptions.value = {
+      products,
+      packages: products.filter((item) => item.product_type === 'package'),
+      combinations: products.filter((item) => item.product_type === 'combination'),
+    };
+  } catch (error) {
+    pdmOptions.value = { products: [], packages: [], combinations: [] };
+  }
+}
+
+// ---------------- 商机信息 ----------------
+const opportunityForm = reactive({ capacity_kw: 0, system_type: '', customer_address: '', requirements: '' });
+function resetOpportunityForm() {
+  Object.assign(opportunityForm, {
+    capacity_kw: Number(project.value.capacity_kw || 0),
+    system_type: project.value.system_type || '',
+    customer_address: project.value.customer_address || '',
+    requirements: project.value.requirements || '',
+  });
+}
+async function saveOpportunity() {
+  try {
+    await patch(`/project/projects/${id}`, {
+      capacity_kw: Number(opportunityForm.capacity_kw || 0),
+      system_type: opportunityForm.system_type,
+      customer_address: opportunityForm.customer_address,
+      requirements: opportunityForm.requirements,
+    });
+    ElMessage.success(t('商机信息已保存'));
+    await load();
+  } catch (error) { ElMessage.error(error.message || t('操作失败')); }
+}
 
 async function act(path, payload, successText) {
   try {
@@ -85,33 +123,161 @@ function onSurveyPhoto(file) { surveyForm.photo_ids.push(file.id); }
 
 // ---------------- 报价 ----------------
 const quoteDialog = ref(false);
-const quotePackageId = ref(null);
-const quoteForm = reactive({ items: [], discount_amount: 0, remark: '' });
+const quoteForm = reactive({ items: [], discount_amount: 0, remark: '', down_ratio: 30, terms: 12 });
+const precheckRows = ref([]);
+const precheckOk = ref(true);
+const precheckLoading = ref(false);
+let precheckTimer = null;
+
+function blankQuoteItem() {
+  return { product_id: null, code: '', name: '', unit: '', sale_price: 0, qty: 1 };
+}
 function openQuote() {
-  quoteForm.items = [{ name: '', spec: '', unit: 'pcs', qty: 1, unit_price: 0 }];
+  quoteForm.items = [blankQuoteItem()];
   quoteForm.discount_amount = 0;
   quoteForm.remark = '';
-  quotePackageId.value = null;
+  quoteForm.down_ratio = 30;
+  quoteForm.terms = 12;
+  precheckRows.value = [];
+  precheckOk.value = true;
   quoteDialog.value = true;
 }
-const quoteTotal = computed(() => quoteForm.items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unit_price || 0), 0));
-async function addQuotePackage() {
-  if (!quotePackageId.value) return ElMessage.warning(t('请选择套餐'));
-  const expanded = await get(`/pdm/packages/${quotePackageId.value}/expand?qty=1`);
-  quoteForm.items.push({
-    name: expanded.name,
-    spec: expanded.components.map((line) => `${line.product_name}×${line.qty}`).join(' / '),
-    unit: expanded.unit || 'set',
-    qty: 1,
-    unit_price: Number(expanded.unit_price),
-  });
-  quotePackageId.value = null;
+function lineAmount(item) {
+  return Math.round(Number(item.qty || 0) * Number(item.sale_price || 0) * 100) / 100;
 }
+const quoteTotal = computed(() => quoteForm.items.reduce((sum, item) => sum + lineAmount(item), 0));
+const quoteFinalAmount = computed(() => Math.round((quoteTotal.value - Number(quoteForm.discount_amount || 0)) * 100) / 100);
+const quoteDownAmount = computed(() => Math.round(quoteFinalAmount.value * Number(quoteForm.down_ratio || 0)) / 100);
+const quotePerPeriod = computed(() => {
+  const terms = Number(quoteForm.terms || 0);
+  if (!terms) return 0;
+  return Math.round((quoteFinalAmount.value - quoteDownAmount.value) / terms * 100) / 100;
+});
+
+// 报价产品选择器：产品 + 产品组合 + 套餐
+const itemPickerVisible = ref(false);
+const itemPickerKeyword = ref('');
+const itemPickerIndex = ref(-1);
+const pickerProducts = computed(() => (pdmOptions.value.products || [])
+  .filter((item) => !['package', 'combination'].includes(item.product_type)));
+const itemPickerList = computed(() => [
+  ...pickerProducts.value,
+  ...(pdmOptions.value.combinations || []),
+  ...(pdmOptions.value.packages || []),
+]);
+const itemPickerRows = computed(() => {
+  const keyword = itemPickerKeyword.value.trim().toLowerCase();
+  if (!keyword) return itemPickerList.value;
+  return itemPickerList.value.filter((item) => `${item.code} ${item.name}`.toLowerCase().includes(keyword));
+});
+function quoteItemPrefix(item) {
+  if (item.product_type === 'package') return t('【套餐】');
+  if (item.product_type === 'combination') return t('【产品组合】');
+  return '';
+}
+function quoteItemLabel(item) {
+  if (!item || !item.product_id) return '';
+  return `${quoteItemPrefix(item)}${item.code} ${item.name}（${item.unit}）`;
+}
+function openItemPicker(index) {
+  itemPickerIndex.value = index;
+  itemPickerKeyword.value = '';
+  itemPickerVisible.value = true;
+}
+function chooseItemPicker(row) {
+  const item = quoteForm.items[itemPickerIndex.value];
+  if (item) {
+    Object.assign(item, {
+      product_id: row.id, code: row.code, name: row.name, unit: row.unit || '',
+      sale_price: Number(row.sale_price || 0), product_type: row.product_type,
+    });
+  }
+  itemPickerVisible.value = false;
+}
+function categoryLabel(value) {
+  const matched = (options.value.product_categories || []).find((item) => item.value === value);
+  return matched ? matched.label : value;
+}
+
+async function runPrecheck() {
+  const items = quoteForm.items
+    .filter((item) => item.product_id && Number(item.qty) > 0)
+    .map((item) => ({ product_id: item.product_id, qty: Number(item.qty) }));
+  if (!items.length) { precheckRows.value = []; precheckOk.value = true; return; }
+  precheckLoading.value = true;
+  try {
+    const result = await post('/inventory/precheck', { store_id: project.value.store_id, items });
+    precheckRows.value = result.rows || [];
+    precheckOk.value = Boolean(result.ok);
+  } catch (error) {
+    precheckRows.value = [];
+  } finally { precheckLoading.value = false; }
+}
+watch(
+  () => quoteForm.items.map((item) => `${item.product_id}:${item.qty}`).join('|'),
+  () => {
+    if (!quoteDialog.value) return;
+    clearTimeout(precheckTimer);
+    precheckTimer = setTimeout(runPrecheck, 300);
+  }
+);
 async function submitQuote() {
-  const items = quoteForm.items.filter((item) => item.name && Number(item.qty) > 0);
-  if (!items.length) return ElMessage.warning(t('请填写报价明细'));
-  await act(`/project/projects/${id}/quotes`, { items, discount_amount: quoteForm.discount_amount, remark: quoteForm.remark }, t('报价已提交审批'));
-  quoteDialog.value = false;
+  const items = quoteForm.items
+    .filter((item) => item.product_id && Number(item.qty) > 0)
+    .map((item) => ({ product_id: item.product_id, qty: Number(item.qty) }));
+  if (!items.length) return ElMessage.warning(t('请选择报价产品'));
+  try {
+    const result = await post(`/project/projects/${id}/quotes`, {
+      items,
+      discount_amount: Number(quoteForm.discount_amount || 0),
+      remark: quoteForm.remark,
+      payment_terms: { down_ratio: Number(quoteForm.down_ratio), terms: Number(quoteForm.terms) },
+    });
+    ElMessage.success(t('报价已提交，版本 v{version}', { version: result.version }));
+    quoteDialog.value = false;
+    precheckRows.value = [];
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || t('操作失败'));
+  }
+}
+
+// 报价单展示辅助
+function quoteItemsOf(row) {
+  if (Array.isArray(row.items)) return row.items;
+  if (!row.items) return [];
+  try { return JSON.parse(row.items); } catch { return []; }
+}
+function quoteItemAmount(item) {
+  if (item.amount != null) return Number(item.amount);
+  return Math.round(Number(item.qty || 0) * Number(item.unit_price || 0) * 100) / 100;
+}
+function paymentTermsOf(row) {
+  const value = row.payment_terms;
+  if (!value) return null;
+  if (typeof value === 'string') {
+    try { return JSON.parse(value); } catch { return null; }
+  }
+  return value;
+}
+const termsMap = computed(() => new Map(quotes.value.map((row) => [row.id, paymentTermsOf(row)])));
+function termsOf(row) { return termsMap.value.get(row.id) || null; }
+async function createSalesOrder(row) {
+  try {
+    const result = await post('/sales/orders/from-quote', { project_id: id, quote_id: row.id });
+    ElMessage.success(t('销售订单已生成：{order_no}', { order_no: result.order_no }));
+    await load();
+  } catch (error) {
+    if (error.code === 'insufficient_stock') {
+      const shortages = (error.details?.rows || []).filter((line) => Number(line.shortage) > 0);
+      const text = shortages.length
+        ? shortages.map((line) => `${line.code} ${line.name}：${t('需求')} ${line.required} / ${t('可用')} ${line.available} / ${t('缺口')} ${line.shortage}`).join('\n')
+        : t('库存不足');
+      ElMessageBox.alert(text, t('存在库存缺口'), { type: 'warning', confirmButtonText: t('知道了') });
+    } else {
+      ElMessage.error(error.message || t('操作失败'));
+    }
+  }
 }
 
 // ---------------- 合同 ----------------
@@ -194,7 +360,7 @@ function onAcceptanceDoc(file) { acceptanceForm.doc_ids.push(file.id); }
 
 function onIssueCreated() { load(); }
 
-onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); });
+onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(); resetSurveyForm(); });
 </script>
 
 <template>
@@ -217,6 +383,24 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
           {{ $t('门店：{store}｜销售：{sales}｜勘测：{surveyor}｜队长：{captain}｜合同金额：{amount}', { store: project.store_name, sales: project.sales_user_name || '-', surveyor: project.surveyor_name || '-', captain: project.captain_name || '-', amount: money(project.contract_amount) }) }}
         </div>
       </div>
+
+      <el-card class="mt12" shadow="never">
+        <template #header>{{ $t('商机信息') }}</template>
+        <el-form label-position="top">
+          <el-row :gutter="12">
+            <el-col :span="6"><el-form-item :label="$t('项目号')"><el-input :model-value="project.project_no" readonly /></el-form-item></el-col>
+            <el-col :span="6"><el-form-item :label="$t('客户')"><el-input :model-value="project.customer_name" readonly /></el-form-item></el-col>
+            <el-col :span="6"><el-form-item :label="$t('电话')"><el-input :model-value="project.customer_phone" readonly /></el-form-item></el-col>
+            <el-col :span="6"><el-form-item :label="$t('装机容量')"><el-input-number v-model="opportunityForm.capacity_kw" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+          </el-row>
+          <el-row :gutter="12">
+            <el-col :span="12"><el-form-item :label="$t('安装地址')"><el-input v-model="opportunityForm.customer_address" /></el-form-item></el-col>
+            <el-col :span="12"><el-form-item :label="$t('系统类型')"><el-input v-model="opportunityForm.system_type" /></el-form-item></el-col>
+          </el-row>
+          <el-form-item :label="$t('客户需求')"><el-input v-model="opportunityForm.requirements" type="textarea" :rows="3" /></el-form-item>
+          <el-form-item><el-button type="primary" @click="saveOpportunity">{{ $t('保存') }}</el-button></el-form-item>
+        </el-form>
+      </el-card>
 
       <el-tabs v-model="tab" type="border-card">
         <el-tab-pane :label="$t('概览')" name="overview">
@@ -295,6 +479,22 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
             <el-table-column :label="$t('总价')" width="120" align="right"><template #default="{ row }">{{ money(row.total_amount) }}</template></el-table-column>
             <el-table-column :label="$t('优惠')" width="110" align="right"><template #default="{ row }">{{ money(row.discount_amount) }}</template></el-table-column>
             <el-table-column :label="$t('最终价')" width="130" align="right"><template #default="{ row }">{{ money(row.final_amount) }}</template></el-table-column>
+            <el-table-column :label="$t('首付比例/期数')" width="130" align="center">
+              <template #default="{ row }">
+                <template v-if="termsOf(row)">
+                  {{ termsOf(row).down_ratio }}% / {{ termsOf(row).terms }}{{ $t('期') }}
+                </template>
+                <span v-else class="muted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column :label="$t('首付金额/每期金额')" width="180" align="right">
+              <template #default="{ row }">
+                <template v-if="termsOf(row)">
+                  {{ money(termsOf(row).down_amount) }} / {{ money(termsOf(row).per_period_amount) }}
+                </template>
+                <span v-else class="muted">-</span>
+              </template>
+            </el-table-column>
             <el-table-column :label="$t('状态')" width="100">
               <template #default="{ row }">
                 <el-tag size="small" :type="row.status === 'approved' ? 'success' : row.status === 'rejected' ? 'danger' : 'warning'">
@@ -304,15 +504,17 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
             </el-table-column>
             <el-table-column :label="$t('明细')" min-width="220">
               <template #default="{ row }">
-                <div v-for="(item, index) in JSON.parse(row.items)" :key="index" class="muted">
-                  {{ item.name }} × {{ item.qty }} = {{ money(item.amount) }}
+                <div v-for="(item, index) in quoteItemsOf(row)" :key="index" class="muted">
+                  {{ item.product_name || item.name }} × {{ item.qty }} = {{ money(quoteItemAmount(item)) }}
                 </div>
               </template>
             </el-table-column>
-            <el-table-column :label="$t('操作')" width="100" fixed="right">
+            <el-table-column :label="$t('操作')" width="190" fixed="right">
               <template #default="{ row }">
                 <el-button v-if="canManage && row.status === 'pending'" size="small" text type="success"
                   @click="act(`/project/projects/${id}/quotes/${row.id}/approve`, {}, $t('报价已审批'))">{{ $t('审批') }}</el-button>
+                <el-button v-if="row.status === 'approved' && !project.sales_order_id" size="small" text type="primary"
+                  @click="createSalesOrder(row)">{{ $t('生成销售订单') }}</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -513,31 +715,86 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
       </el-tabs>
     </template>
 
-    <el-dialog v-model="quoteDialog" :title="$t('新建报价')" width="800px">
-      <div v-for="(item, index) in quoteForm.items" :key="index" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
-        <el-input v-model="item.name" :placeholder="$t('项目名称')" style="flex:1" />
-        <el-input v-model="item.spec" :placeholder="$t('规格')" style="width:150px" />
-        <el-input v-model="item.unit" :placeholder="$t('单位')" style="width:80px" />
-        <el-input-number v-model="item.qty" :min="0.001" :precision="3" style="width:110px" />
-        <el-input-number v-model="item.unit_price" :min="0" :precision="2" style="width:130px" />
-        <el-button text type="danger" @click="quoteForm.items.splice(index, 1)">{{ $t('删除') }}</el-button>
-      </div>
-      <el-button text type="primary" @click="quoteForm.items.push({ name: '', spec: '', unit: 'pcs', qty: 1, unit_price: 0 })">+ {{ $t('添加明细') }}</el-button>
-      <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
-        <el-select v-model="quotePackageId" :placeholder="$t('选择套餐')" filterable clearable style="width:280px">
-          <el-option v-for="item in options.packages" :key="item.id" :value="item.id" :label="`${item.code} ${item.name}`" />
-        </el-select>
-        <el-button text type="warning" @click="addQuotePackage">+ {{ $t('添加套餐') }}</el-button>
-      </div>
-      <el-form label-width="90px" class="mt12">
-        <el-form-item :label="$t('优惠金额')"><el-input-number v-model="quoteForm.discount_amount" :min="0" :precision="2" /></el-form-item>
-        <el-form-item :label="$t('备注')"><el-input v-model="quoteForm.remark" /></el-form-item>
-        <el-form-item :label="$t('报价合计')"><b>{{ money(quoteTotal - Number(quoteForm.discount_amount || 0)) }}</b></el-form-item>
+    <el-dialog v-model="quoteDialog" :title="$t('新建报价')" width="900px">
+      <el-form label-position="top">
+        <el-form-item :label="$t('报价明细')">
+          <div style="width:100%">
+            <div style="display:flex;gap:8px;margin-bottom:6px;font-size:12px;color:var(--el-text-color-secondary)">
+              <span style="flex:1">{{ $t('产品') }}</span>
+              <span style="width:130px">{{ $t('数量') }}</span>
+              <span style="width:110px;text-align:right">{{ $t('单价') }}</span>
+              <span style="width:120px;text-align:right">{{ $t('金额') }}</span>
+              <span style="width:44px"></span>
+            </div>
+            <div v-for="(item, index) in quoteForm.items" :key="index" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
+              <div style="flex:1;display:flex;gap:6px">
+                <el-input :model-value="quoteItemLabel(item)" readonly :placeholder="$t('选择报价产品')" style="flex:1" />
+                <el-button @click="openItemPicker(index)">{{ $t('选择') }}</el-button>
+              </div>
+              <el-input-number v-model="item.qty" :min="0.001" :precision="3" style="width:130px" />
+              <span style="width:110px;text-align:right">{{ money(item.sale_price) }}</span>
+              <span style="width:120px;text-align:right">{{ money(lineAmount(item)) }}</span>
+              <el-button text type="danger" style="width:44px" @click="quoteForm.items.splice(index, 1)">{{ $t('删除') }}</el-button>
+            </div>
+            <el-button text type="primary" @click="quoteForm.items.push(blankQuoteItem())">+ {{ $t('添加一行') }}</el-button>
+          </div>
+        </el-form-item>
+
+        <el-form-item :label="$t('库存预检查')">
+          <div style="width:100%">
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+              <el-button :loading="precheckLoading" @click="runPrecheck">{{ $t('库存预检查') }}</el-button>
+              <el-alert v-if="precheckRows.length" :type="precheckOk ? 'success' : 'error'" :closable="false" show-icon
+                :title="precheckOk ? $t('库存充足') : $t('存在库存缺口')" style="flex:1" />
+            </div>
+            <el-table v-if="precheckRows.length" :data="precheckRows" border size="small">
+              <el-table-column prop="code" :label="$t('编码')" width="110" />
+              <el-table-column prop="name" :label="$t('名称')" min-width="160" />
+              <el-table-column prop="required" :label="$t('需求')" width="90" align="right" />
+              <el-table-column prop="available" :label="$t('可用')" width="90" align="right" />
+              <el-table-column :label="$t('缺口')" width="90" align="right">
+                <template #default="{ row }">
+                  <span :style="{ color: Number(row.shortage) > 0 ? '#f56c6c' : '' }">{{ row.shortage }}</span>
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
+        </el-form-item>
+
+        <el-row :gutter="12">
+          <el-col :span="6"><el-form-item :label="$t('首付比例%')"><el-input-number v-model="quoteForm.down_ratio" :min="0" :max="100" style="width:100%" /></el-form-item></el-col>
+          <el-col :span="6"><el-form-item :label="$t('分期期数')"><el-input-number v-model="quoteForm.terms" :min="1" :max="60" style="width:100%" /></el-form-item></el-col>
+          <el-col :span="6"><el-form-item :label="$t('首付金额')"><div style="line-height:32px"><b>{{ money(quoteDownAmount) }}</b></div></el-form-item></el-col>
+          <el-col :span="6"><el-form-item :label="$t('每期金额')"><div style="line-height:32px"><b>{{ money(quotePerPeriod) }}</b></div></el-form-item></el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :span="8"><el-form-item :label="$t('优惠金额')"><el-input-number v-model="quoteForm.discount_amount" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+          <el-col :span="16"><el-form-item :label="$t('报价备注')"><el-input v-model="quoteForm.remark" /></el-form-item></el-col>
+        </el-row>
+        <el-form-item :label="$t('报价合计')"><b>{{ money(quoteFinalAmount) }}</b></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="quoteDialog = false">{{ $t('取消') }}</el-button>
         <el-button type="primary" @click="submitQuote">{{ $t('提交审批') }}</el-button>
       </template>
+    </el-dialog>
+
+    <el-dialog v-model="itemPickerVisible" :title="$t('选择报价产品')" width="760px" append-to-body>
+      <el-input v-model="itemPickerKeyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable
+        style="width:260px;margin-bottom:10px" />
+      <el-table :data="itemPickerRows" height="380" highlight-current-row @row-click="chooseItemPicker">
+        <el-table-column prop="code" :label="$t('编码')" width="110" />
+        <el-table-column prop="name" :label="$t('名称')" min-width="220" />
+        <el-table-column :label="$t('分类')" width="120">
+          <template #default="{ row }">
+            {{ row.product_type === 'combination' ? $t('产品组合') : row.product_type === 'package' ? $t('套餐') : $t(categoryLabel(row.category)) }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="unit" :label="$t('单位')" width="80" />
+        <el-table-column :label="$t('售价')" width="110" align="right">
+          <template #default="{ row }">{{ money(row.sale_price) }}</template>
+        </el-table-column>
+      </el-table>
     </el-dialog>
 
     <el-dialog v-model="receiveDialog" :title="$t('收款核销')" width="480px">

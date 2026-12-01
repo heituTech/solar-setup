@@ -447,33 +447,64 @@ async function expandPackage(db, id, qtyValue) {
   };
 }
 
-/** 读取套餐组件快照（销售开单时由 sales 域调用），组合自动展开为物料。 */
+/** 读取套餐/组合组件快照（销售开单、报价、库存预检共用），组合自动展开为物料。 */
 async function packageSnapshot(db, productIds) {
   if (!productIds.length) return new Map();
-  const [lines] = await db.query(
-    `SELECT b.parent_product_id, b.qty, c.id AS product_id, c.code, c.name, c.unit, c.product_type,
-            c.sale_price, c.cost_price
-     FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
-     WHERE b.bom_type = 'sales' AND b.parent_product_id IN (${productIds.map(() => '?').join(',')})
-     ORDER BY b.sort_order, b.id`,
+  const [parents] = await db.query(
+    `SELECT id, product_type FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`,
     productIds
   );
+  const packageIds = parents.filter((row) => row.product_type === 'package').map((row) => Number(row.id));
+  const combinationIds = parents.filter((row) => row.product_type === 'combination').map((row) => Number(row.id));
   const map = new Map();
-  for (const line of lines) {
-    const key = Number(line.parent_product_id);
-    if (!map.has(key)) map.set(key, []);
-    const leaves = await expandComboLines(db, [{
-      product_id: Number(line.product_id), product_type: line.product_type,
-      code: line.code, name: line.name, unit: line.unit,
-      qty: Number(line.qty), sale_price: Number(line.sale_price), cost_price: Number(line.cost_price),
-    }]);
-    for (const leaf of leaves) {
+
+  if (packageIds.length) {
+    const [lines] = await db.query(
+      `SELECT b.parent_product_id, b.qty, c.id AS product_id, c.code, c.name, c.unit, c.product_type,
+              c.sale_price, c.cost_price
+       FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
+       WHERE b.bom_type = 'sales' AND b.parent_product_id IN (${packageIds.map(() => '?').join(',')})
+       ORDER BY b.sort_order, b.id`,
+      packageIds
+    );
+    for (const line of lines) {
+      const key = Number(line.parent_product_id);
+      if (!map.has(key)) map.set(key, []);
+      const leaves = await expandComboLines(db, [{
+        product_id: Number(line.product_id), product_type: line.product_type,
+        code: line.code, name: line.name, unit: line.unit,
+        qty: Number(line.qty), sale_price: Number(line.sale_price), cost_price: Number(line.cost_price),
+      }]);
+      for (const leaf of leaves) {
+        map.get(key).push({
+          product_id: leaf.product_id,
+          product_code: leaf.code,
+          product_name: leaf.name,
+          unit: leaf.unit,
+          qty: leaf.qty,
+        });
+      }
+    }
+  }
+
+  // 组合不能嵌套组合，直接读取其 BOM 即可
+  if (combinationIds.length) {
+    const [lines] = await db.query(
+      `SELECT b.parent_product_id, b.qty, c.id AS product_id, c.code, c.name, c.unit
+       FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
+       WHERE b.bom_type = 'combination' AND b.parent_product_id IN (${combinationIds.map(() => '?').join(',')})
+       ORDER BY b.sort_order, b.id`,
+      combinationIds
+    );
+    for (const line of lines) {
+      const key = Number(line.parent_product_id);
+      if (!map.has(key)) map.set(key, []);
       map.get(key).push({
-        product_id: leaf.product_id,
-        product_code: leaf.code,
-        product_name: leaf.name,
-        unit: leaf.unit,
-        qty: leaf.qty,
+        product_id: Number(line.product_id),
+        product_code: line.code,
+        product_name: line.name,
+        unit: line.unit,
+        qty: Math.round(Number(line.qty) * 1000) / 1000,
       });
     }
   }

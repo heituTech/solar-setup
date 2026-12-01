@@ -1,6 +1,6 @@
 'use strict';
 
-const { withTransaction } = require('../common/db');
+const { withTransaction, parseJson } = require('../common/db');
 const { nextCode, dayPeriod } = require('../common/codes');
 const { record } = require('../common/audit');
 const {
@@ -10,6 +10,7 @@ const { storeFilter, assertStore, isAdmin } = require('../common/scope');
 const projectService = require('../project/service');
 const financeService = require('../finance/service');
 const pdmService = require('../pdm/service');
+const inventoryService = require('../inventory/service');
 
 async function listOrders(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
@@ -192,6 +193,145 @@ async function createOrder(db, payload, user) {
   });
 }
 
+/**
+ * 报价转销售单：基于已审批报价生成订单，并锁定项目已下单。
+ */
+async function createOrderFromQuote(db, payload, user) {
+  const projectId = Number(payload.project_id);
+  if (!projectId) badRequest('project_required');
+  const project = await projectService.getProject(db, projectId, user);
+  assertStore(user, project.store_id);
+  if (project.sales_order_id) fail('project_already_ordered', 409);
+
+  const quoteId = Number(payload.quote_id);
+  if (!quoteId) badRequest('quote_required');
+  const [quotes] = await db.query(
+    'SELECT * FROM quotes WHERE id = ? AND project_id = ? LIMIT 1', [quoteId, projectId]
+  );
+  if (!quotes.length) notFound('quote_not_found');
+  const quote = quotes[0];
+  if (quote.status !== 'approved') fail('quote_not_approved', 409);
+
+  const quoteItems = parseJson(quote.items, []);
+  if (!Array.isArray(quoteItems) || !quoteItems.length) fail('quote_not_pdm_compatible', 409);
+
+  const finalAmount = money(quote.final_amount, 0);
+  const discount = money(quote.discount_amount, 0);
+  const lines = quoteItems.map((item) => {
+    const productId = Number(item.product_id);
+    if (!productId) fail('quote_not_pdm_compatible', 409);
+    const lineQty = Number(item.qty);
+    const unitPrice = Number(item.unit_price);
+    return {
+      product_id: productId,
+      item_type: item.item_type || 'material',
+      product_code: item.product_code || null,
+      product_name: item.product_name,
+      unit: item.unit || null,
+      qty: lineQty,
+      unit_price: unitPrice,
+      amount: Math.round(lineQty * unitPrice * 100) / 100,
+      package_components: Array.isArray(item.package_components) ? item.package_components : null,
+    };
+  });
+
+  // 有优惠时按比例分摊，尾差由最后一行承接，保证行金额合计等于 final_amount
+  if (discount > 0) {
+    const baseTotal = Math.round(lines.reduce((sum, line) => sum + line.amount, 0) * 100) / 100;
+    let allocated = 0;
+    lines.forEach((line, index) => {
+      if (index === lines.length - 1) {
+        line.amount = Math.round((finalAmount - allocated) * 100) / 100;
+      } else {
+        line.amount = baseTotal > 0
+          ? Math.round((line.amount / baseTotal) * finalAmount * 100) / 100
+          : Math.round((finalAmount / lines.length) * 100) / 100;
+        allocated = Math.round((allocated + line.amount) * 100) / 100;
+      }
+    });
+  }
+
+  const precheckItems = [];
+  for (const line of lines) {
+    const components = (line.item_type === 'package' || line.item_type === 'combination')
+      ? line.package_components : null;
+    if (components && components.length) {
+      for (const component of components) {
+        precheckItems.push({ product_id: component.product_id, qty: Number(component.qty) });
+      }
+    } else {
+      precheckItems.push({ product_id: line.product_id, qty: line.qty });
+    }
+  }
+  const depositAmount = money(payload.deposit_amount, 0);
+
+  return withTransaction(db, async (conn) => {
+    const [locked] = await conn.query('SELECT * FROM projects WHERE id = ? FOR UPDATE', [projectId]);
+    if (!locked.length) notFound('project_not_found');
+    if (locked[0].sales_order_id) fail('project_already_ordered', 409);
+    const current = locked[0];
+
+    const availability = await inventoryService.checkAvailability(conn, current.store_id, precheckItems);
+    if (!availability.ok) {
+      fail('insufficient_stock', 409, { rows: availability.rows.filter((row) => row.shortage > 0) });
+    }
+
+    const orderNo = await nextCode(conn, 'sales_order', 'SO', { period: dayPeriod(), separator: '-', width: 4 });
+    const [inserted] = await conn.query(
+      `INSERT INTO sales_orders
+       (order_no, store_id, customer_id, customer_name, customer_phone, customer_address,
+        total_amount, deposit_amount, status, remark, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?,'draft',?,?,?)`,
+      [orderNo, current.store_id, current.customer_id || null, current.customer_name,
+        current.customer_phone || null, current.customer_address || null,
+        finalAmount, depositAmount, str(payload.remark, { max: 500 }), user.id, user.name]
+    );
+    for (const line of lines) {
+      await conn.query(
+        `INSERT INTO sales_order_items
+         (order_id, product_id, item_type, product_code, product_name, unit, qty, unit_price, amount, package_components)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        [inserted.insertId, line.product_id, line.item_type, line.product_code, line.product_name,
+          line.unit, line.qty, line.unit_price, line.amount,
+          line.package_components ? JSON.stringify(line.package_components) : null]
+      );
+    }
+
+    if (depositAmount > 0) {
+      await financeService.createDepositReceipt(conn, {
+        projectId: current.id,
+        salesOrderId: inserted.insertId,
+        storeId: current.store_id,
+        amount: depositAmount,
+        method: 'bank',
+        remark: '报价转销售单定金',
+        user,
+      });
+      await conn.query('UPDATE sales_orders SET paid_amount = ? WHERE id = ?', [depositAmount, inserted.insertId]);
+    }
+
+    await conn.query(
+      `UPDATE projects SET sales_order_id = ?, contract_amount = ?, sales_user_id = ?, sales_user_name = ?
+       WHERE id = ?`,
+      [inserted.insertId, finalAmount, user.id, user.name, current.id]
+    );
+    await record(conn, {
+      module: 'sales', entity: 'sales_order', entityId: inserted.insertId, action: 'create_from_quote',
+      actor: { id: user.id, name: user.name },
+      after: { order_no: orderNo, project_no: current.project_no, total_amount: finalAmount },
+    });
+
+    return {
+      id: inserted.insertId,
+      order_no: orderNo,
+      project_no: current.project_no,
+      total_amount: finalAmount,
+      deposit_amount: depositAmount,
+      quote_id: quoteId,
+    };
+  });
+}
+
 async function confirmOrder(db, id, user) {
   const [rows] = await db.query('SELECT * FROM sales_orders WHERE id = ? LIMIT 1', [id]);
   if (!rows.length) notFound('sales_order_not_found');
@@ -234,4 +374,6 @@ async function todaySummary(db, user) {
   return { count: Number(row.count), amount: Number(row.amount) };
 }
 
-module.exports = { listOrders, getOrder, createOrder, confirmOrder, cancelOrder, todaySummary };
+module.exports = {
+  listOrders, getOrder, createOrder, createOrderFromQuote, confirmOrder, cancelOrder, todaySummary,
+};

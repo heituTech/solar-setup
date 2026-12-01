@@ -11,6 +11,7 @@ const routes = [
     children: [
       { path: 'dashboard', component: () => import('@/views/DashboardView.vue'), meta: { title: '概览' } },
       { path: 'sales', component: () => import('@/views/sales/SalesOrdersView.vue'), meta: { title: '门店销售', roles: ['admin', 'store_manager', 'store_clerk'] } },
+      { path: 'customers', name: 'customers', component: () => import('@/views/customers/CustomersView.vue'), meta: { title: '客户档案', roles: ['admin', 'store_manager', 'store_clerk'] } },
       { path: 'projects', component: () => import('@/views/project/ProjectsView.vue'), meta: { title: '项目工单' } },
       { path: 'projects/:id', component: () => import('@/views/project/ProjectDetailView.vue'), meta: { title: '项目详情' } },
       { path: 'aftersales', component: () => import('@/views/aftersales/AftersalesView.vue'), meta: { title: '售后服务' } },

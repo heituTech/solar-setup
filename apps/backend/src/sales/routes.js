@@ -28,6 +28,12 @@ async function create(ctx) {
   ctx.status = 201;
 }
 
+async function createFromQuote(ctx) {
+  const result = await salesService.createOrderFromQuote(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+  ctx.body = result;
+  ctx.status = 201;
+}
+
 async function confirm(ctx) {
   const result = await salesService.confirmOrder(ctx.app.db, ctx.params.id, ctx.state.user);
   const order = await salesService.getOrder(ctx.app.db, ctx.params.id, ctx.state.user);
@@ -60,6 +66,7 @@ function mount(router, app) {
   router.get('/pv/api/erp/sales/orders', app.auth, storeTeam, list);
   router.get('/pv/api/erp/sales/orders/:id', app.auth, storeTeam, detail);
   router.post('/pv/api/erp/sales/orders', app.auth, storeTeam, create);
+  router.post('/pv/api/erp/sales/orders/from-quote', app.auth, storeTeam, createFromQuote);
   router.post('/pv/api/erp/sales/orders/:id/confirm', app.auth, managers, confirm);
   router.post('/pv/api/erp/sales/orders/:id/cancel', app.auth, managers, cancel);
   router.get('/pv/api/erp/sales/summary', app.auth, storeTeam, summary);

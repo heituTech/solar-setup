@@ -9,6 +9,7 @@ const {
 const { storeFilter, projectFilter } = require('../common/scope');
 const projectService = require('../project/service');
 const financeService = require('../finance/service');
+const pdmService = require('../pdm/service');
 
 async function listStocks(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
@@ -75,6 +76,74 @@ async function adjustStock(db, payload, user) {
     });
     return { store_id: storeId, product_id: productId, qty: after };
   });
+}
+
+/** 库存预检：套餐/组合展开为物料后，按门店可用库存判断是否缺料。 */
+async function checkAvailability(db, storeId, items) {
+  const normalizedStoreId = Number(storeId);
+  if (!normalizedStoreId) badRequest('store_required');
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return { ok: true, rows: [] };
+
+  const productIds = [...new Set(list.map((item) => Number(item.product_id)).filter(Boolean))];
+  if (!productIds.length) badRequest('product_required');
+  const [products] = await db.query(
+    `SELECT id, code, name, unit, product_type FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`,
+    productIds
+  );
+  const productMap = new Map(products.map((product) => [Number(product.id), product]));
+  const snapshotIds = products
+    .filter((product) => product.product_type === 'package' || product.product_type === 'combination')
+    .map((product) => Number(product.id));
+  const snapshotMap = snapshotIds.length ? await pdmService.packageSnapshot(db, snapshotIds) : new Map();
+
+  const requiredMap = new Map();
+  const addRequired = (productId, amount) => {
+    const key = Number(productId);
+    requiredMap.set(key, Math.round(((requiredMap.get(key) || 0) + amount) * 1000) / 1000);
+  };
+  for (const item of list) {
+    const productId = Number(item.product_id);
+    if (!productId) badRequest('product_required');
+    const product = productMap.get(productId);
+    if (!product) badRequest('product_not_found');
+    const lineQty = qty(item.qty);
+    const components = product.product_type === 'package' || product.product_type === 'combination'
+      ? (snapshotMap.get(productId) || [])
+      : [];
+    if (components.length) {
+      for (const component of components) addRequired(component.product_id, Number(component.qty) * lineQty);
+    } else {
+      addRequired(productId, lineQty);
+    }
+  }
+
+  const baseIds = [...requiredMap.keys()];
+  const [baseProducts] = await db.query(
+    `SELECT id, code, name, unit FROM products WHERE id IN (${baseIds.map(() => '?').join(',')}) ORDER BY code`,
+    baseIds
+  );
+  const [stockRows] = await db.query(
+    `SELECT product_id, COALESCE(SUM(qty), 0) AS qty FROM stocks
+     WHERE store_id = ? AND product_id IN (${baseIds.map(() => '?').join(',')}) GROUP BY product_id`,
+    [normalizedStoreId, ...baseIds]
+  );
+  const stockMap = new Map(stockRows.map((row) => [Number(row.product_id), Number(row.qty)]));
+
+  const rows = baseProducts.map((product) => {
+    const required = Math.round((requiredMap.get(Number(product.id)) || 0) * 1000) / 1000;
+    const available = Math.round((stockMap.get(Number(product.id)) || 0) * 1000) / 1000;
+    return {
+      product_id: Number(product.id),
+      code: product.code,
+      name: product.name,
+      unit: product.unit,
+      required,
+      available,
+      shortage: Math.max(0, Math.round((required - available) * 1000) / 1000),
+    };
+  });
+  return { ok: rows.every((row) => row.shortage <= 0), rows };
 }
 
 async function listIssues(db, query, user) {
@@ -308,6 +377,6 @@ async function lowStock(db, user) {
 }
 
 module.exports = {
-  listStocks, adjustStock, listIssues, createIssue, approveIssue, issueOut,
+  listStocks, adjustStock, checkAvailability, listIssues, createIssue, approveIssue, issueOut,
   returnMaterials, listMovements, lowStock,
 };

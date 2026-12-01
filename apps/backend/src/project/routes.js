@@ -73,6 +73,16 @@ async function createCustomer(ctx) {
   ctx.status = 201;
 }
 
+async function createOpportunity(ctx) {
+  ctx.body = await projectService.createOpportunity(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+}
+
+async function updateProjectBasics(ctx) {
+  ctx.body = await projectService.updateProjectBasics(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
 async function saveSurvey(ctx) {
   ctx.body = await projectService.saveSurvey(ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user);
 }
@@ -189,6 +199,8 @@ function mount(router, app) {
 
   router.get('/pv/api/erp/project/projects', app.auth, listProjects);
   router.get('/pv/api/erp/project/dashboard', app.auth, dashboard);
+  router.post('/pv/api/erp/project/opportunities', app.auth, storeTeam, createOpportunity);
+  router.patch('/pv/api/erp/project/projects/:id', app.auth, storeTeam, updateProjectBasics);
   router.get('/pv/api/erp/project/projects/:id', app.auth, getProjectDetail);
 
   router.post('/pv/api/erp/project/projects/:id/survey', app.auth, surveyTeam, saveSurvey);

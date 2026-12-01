@@ -1,6 +1,7 @@
 'use strict';
 
 const { roles } = require('../common/auth');
+const { isAdmin } = require('../common/scope');
 const inventoryService = require('./service');
 const projectService = require('../project/service');
 const notificationService = require('../notification/service');
@@ -11,6 +12,12 @@ const staff = roles('store_manager', 'store_clerk', 'electrical_engineer', 'stru
 
 async function listStocks(ctx) { ctx.body = await inventoryService.listStocks(ctx.app.db, ctx.query, ctx.state.user); }
 async function adjust(ctx) { ctx.body = await inventoryService.adjustStock(ctx.app.db, ctx.request.body || {}, ctx.state.user); }
+async function precheck(ctx) {
+  const body = ctx.request.body || {};
+  const user = ctx.state.user;
+  const storeId = isAdmin(user) && body.store_id ? Number(body.store_id) : user.store_id;
+  ctx.body = await inventoryService.checkAvailability(ctx.app.db, storeId, body.items);
+}
 async function lowStock(ctx) { ctx.body = { items: await inventoryService.lowStock(ctx.app.db, ctx.state.user) }; }
 async function listIssues(ctx) { ctx.body = await inventoryService.listIssues(ctx.app.db, ctx.query, ctx.state.user); }
 async function listMovements(ctx) { ctx.body = await inventoryService.listMovements(ctx.app.db, ctx.query, ctx.state.user); }
@@ -56,6 +63,7 @@ async function returnMaterials(ctx) {
 function mount(router, app) {
   router.get('/pv/api/erp/inventory/stocks', app.auth, storeTeam, listStocks);
   router.post('/pv/api/erp/inventory/stocks/adjust', app.auth, managers, adjust);
+  router.post('/pv/api/erp/inventory/precheck', app.auth, storeTeam, precheck);
   router.get('/pv/api/erp/inventory/low-stock', app.auth, staff, lowStock);
   router.get('/pv/api/erp/inventory/issues', app.auth, staff, listIssues);
   router.post('/pv/api/erp/inventory/issues', app.auth, storeTeam, createIssue);

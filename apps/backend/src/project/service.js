@@ -4,11 +4,12 @@ const { withTransaction } = require('../common/db');
 const { nextCode, dayPeriod, monthPeriod } = require('../common/codes');
 const { record } = require('../common/audit');
 const {
-  badRequest, notFound, fail, str, money, pageParams, paged, today,
+  badRequest, notFound, fail, money, qty, str, pageParams, paged, today,
 } = require('../common/http');
 const {
   storeFilter, projectFilter, assertProject, isAdmin, isEngineer, isCaptain,
 } = require('../common/scope');
+const pdmService = require('../pdm/service');
 
 /** 项目工单状态机（顺序即主链路） */
 const STATUS = {
@@ -180,11 +181,15 @@ async function getProjectBundle(db, id, user) {
   };
 }
 
+function nextProjectNo(conn) {
+  return nextCode(conn, 'project', 'PJ', { period: monthPeriod(), separator: '-', width: 4 });
+}
+
 /**
  * 销售单转项目工单：由 sales 域在同一个事务内调用。
  */
 async function createFromOrder(conn, data) {
-  const projectNo = await nextCode(conn, 'project', 'PJ', { period: monthPeriod(), separator: '-', width: 4 });
+  const projectNo = await nextProjectNo(conn);
   const capacity = money(data.capacity_kw, 0);
   const [inserted] = await conn.query(
     `INSERT INTO projects
@@ -203,6 +208,86 @@ async function createFromOrder(conn, data) {
     remark: `由销售单 ${data.order_no || ''} 生成`,
   });
   return { id: inserted.insertId, project_no: projectNo, status: STATUS.CREATED };
+}
+
+/**
+ * 售前商机：从已有客户发起，不关联销售单。
+ */
+async function createOpportunity(db, payload, user) {
+  const customerId = Number(payload.customer_id);
+  if (!customerId) badRequest('customer_required');
+  return withTransaction(db, async (conn) => {
+    const [customers] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
+    if (!customers.length) notFound('customer_not_found');
+    const customer = customers[0];
+    if (storeFilter(user, 'store_id').sql && Number(customer.store_id) !== Number(user.store_id)) {
+      fail('store_forbidden', 403);
+    }
+    const capacity = money(payload.capacity_kw, 0);
+    if (capacity <= 0) badRequest('invalid_capacity_kw');
+    const storeId = customer.store_id || user.store_id;
+    if (!storeId) badRequest('store_required');
+
+    const projectNo = await nextProjectNo(conn);
+    const requirements = str(payload.requirements, { max: 1000, field: 'requirements' });
+    const [inserted] = await conn.query(
+      `INSERT INTO projects
+       (project_no, sales_order_id, store_id, customer_id, customer_name, customer_phone, customer_address,
+        capacity_kw, system_type, status, sales_user_id, sales_user_name, requirements, remark, created_by)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [projectNo, null, storeId, customer.id, customer.name, customer.phone || null,
+        str(payload.customer_address, { max: 255 }) || customer.address || null,
+        capacity, str(payload.system_type, { max: 30 }) || 'roof', STATUS.CREATED,
+        user.id, user.name, requirements, str(payload.remark, { max: 500 }), user.id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'opportunity', entityId: inserted.insertId, action: 'create',
+      actor: { id: user.id, name: user.name },
+      after: { project_no: projectNo, customer_id: customer.id, capacity_kw: capacity },
+    });
+    return { id: inserted.insertId, project_no: projectNo, status: STATUS.CREATED };
+  });
+}
+
+/** 售前基础信息维护：仅未进入签约前的项目允许修改。 */
+async function updateProjectBasics(db, id, payload, user) {
+  const project = await getProject(db, id, user);
+  assertStatus(project, [STATUS.CREATED, STATUS.SURVEYING, STATUS.SURVEYED, STATUS.QUOTED]);
+
+  const sets = [];
+  const params = [];
+  if (payload.capacity_kw !== undefined) {
+    sets.push('capacity_kw = ?');
+    params.push(money(payload.capacity_kw, 0));
+  }
+  if (payload.system_type !== undefined) {
+    sets.push('system_type = ?');
+    params.push(str(payload.system_type, { max: 30 }) || 'roof');
+  }
+  if (payload.customer_address !== undefined) {
+    sets.push('customer_address = ?');
+    params.push(str(payload.customer_address, { max: 255 }));
+  }
+  if (payload.requirements !== undefined) {
+    sets.push('requirements = ?');
+    params.push(str(payload.requirements, { max: 1000, field: 'requirements' }));
+  }
+  if (payload.remark !== undefined) {
+    sets.push('remark = ?');
+    params.push(str(payload.remark, { max: 500 }));
+  }
+  if (!sets.length) badRequest('nothing_to_update');
+  params.push(id);
+
+  return withTransaction(db, async (conn) => {
+    await conn.query(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?`, params);
+    const [afterRows] = await conn.query('SELECT * FROM projects WHERE id = ?', [id]);
+    await record(conn, {
+      module: 'project', entity: 'project', entityId: id, action: 'update',
+      actor: { id: user.id, name: user.name }, before: project, after: afterRows[0],
+    });
+    return { ok: true };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -292,44 +377,90 @@ async function submitSurvey(db, projectId, user) {
 // ---------------------------------------------------------------------------
 // 报价
 // ---------------------------------------------------------------------------
+function normalizePaymentTerms(value, finalAmount) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) badRequest('invalid_payment_terms');
+  const downRatio = money(value.down_ratio, 0);
+  if (downRatio < 0 || downRatio > 100) badRequest('invalid_down_ratio');
+  const terms = Number(value.terms);
+  if (!Number.isInteger(terms) || terms < 1 || terms > 60) badRequest('invalid_terms');
+  const downAmount = Math.round(finalAmount * downRatio) / 100;
+  const perPeriodAmount = Math.round(((finalAmount - downAmount) / terms) * 100) / 100;
+  return { down_ratio: downRatio, terms, down_amount: downAmount, per_period_amount: perPeriodAmount };
+}
+
 async function createQuote(db, projectId, payload, user) {
   const project = await getProject(db, projectId, user);
   assertStatus(project, [STATUS.SURVEYED, STATUS.QUOTED]);
   const items = Array.isArray(payload.items) ? payload.items : [];
   if (!items.length) badRequest('quote_items_required');
-  const normalized = items.map((item, index) => {
-    const name = str(item.name, { required: true, max: 160, field: `items[${index}].name` });
-    const qty = money(item.qty, 0);
-    if (qty <= 0) badRequest('invalid_quantity');
-    const unitPrice = money(item.unit_price, 0);
+  for (const item of items) {
+    if (!Number(item.product_id)) badRequest('product_id_required');
+  }
+  const productIds = [...new Set(items.map((item) => Number(item.product_id)))];
+  const [products] = await db.query(
+    `SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds
+  );
+  const productMap = new Map(products.map((product) => [Number(product.id), product]));
+  const snapshotIds = products
+    .filter((product) => product.product_type === 'package' || product.product_type === 'combination')
+    .map((product) => Number(product.id));
+  const snapshotMap = snapshotIds.length ? await pdmService.packageSnapshot(db, snapshotIds) : new Map();
+
+  // 单价/名称/单位以产品资料为准，客户传入的价格不参与计算
+  const normalized = items.map((item) => {
+    const product = productMap.get(Number(item.product_id));
+    if (!product) badRequest('product_not_found');
+    const qtyValue = qty(item.qty);
+    const unitPrice = Number(product.sale_price);
+    const isExpandable = product.product_type === 'package' || product.product_type === 'combination';
+    const components = isExpandable ? (snapshotMap.get(Number(product.id)) || []) : [];
     return {
-      name,
-      spec: str(item.spec, { max: 255 }),
-      unit: str(item.unit, { max: 20 }) || 'pcs',
-      qty,
+      product_id: Number(product.id),
+      item_type: product.product_type,
+      product_code: product.code,
+      product_name: product.name,
+      spec: `${product.code} ${product.name}`,
+      unit: product.unit,
+      qty: qtyValue,
       unit_price: unitPrice,
-      amount: Math.round(qty * unitPrice * 100) / 100,
+      amount: Math.round(qtyValue * unitPrice * 100) / 100,
+      package_components: components.length
+        ? components.map((line) => ({
+          product_id: line.product_id,
+          product_code: line.product_code,
+          product_name: line.product_name,
+          unit: line.unit,
+          qty: Math.round(Number(line.qty) * qtyValue * 1000) / 1000,
+        }))
+        : null,
     };
   });
   const total = normalized.reduce((sum, item) => sum + item.amount, 0);
   const discount = money(payload.discount_amount, 0);
   const finalAmount = Math.max(0, Math.round((total - discount) * 100) / 100);
+  const paymentTerms = normalizePaymentTerms(payload.payment_terms, finalAmount);
 
   return withTransaction(db, async (conn) => {
     const [[{ version }]] = await conn.query('SELECT COALESCE(MAX(version), 0) AS version FROM quotes WHERE project_id = ?', [projectId]);
     const quoteNo = await nextCode(conn, 'quote', 'QT', { period: monthPeriod(), separator: '-', width: 4 });
     const [inserted] = await conn.query(
-      `INSERT INTO quotes (project_id, quote_no, version, items, total_amount, discount_amount, final_amount, status, remark, created_by)
-       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO quotes (project_id, quote_no, version, items, total_amount, discount_amount, final_amount, status, remark, payment_terms, created_by)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       [projectId, quoteNo, Number(version) + 1, JSON.stringify(normalized), total, discount, finalAmount,
-        'pending', str(payload.remark, { max: 500 }), user.id]
+        'pending', str(payload.remark, { max: 500 }),
+        paymentTerms ? JSON.stringify(paymentTerms) : null, user.id]
     );
     await conn.query('UPDATE projects SET status = ? WHERE id = ?', [STATUS.QUOTED, projectId]);
     await record(conn, {
       module: 'project', entity: 'quote', entityId: inserted.insertId, action: 'create',
-      actor: { id: user.id, name: user.name }, after: { quote_no: quoteNo, final_amount: finalAmount },
+      actor: { id: user.id, name: user.name },
+      after: { quote_no: quoteNo, final_amount: finalAmount, payment_terms: paymentTerms },
     });
-    return { id: inserted.insertId, quote_no: quoteNo, final_amount: finalAmount, project_status: STATUS.QUOTED };
+    return {
+      id: inserted.insertId, quote_no: quoteNo, version: Number(version) + 1,
+      final_amount: finalAmount, payment_terms: paymentTerms, project_status: STATUS.QUOTED,
+    };
   });
 }
 
@@ -594,6 +725,7 @@ module.exports = {
   STATUS,
   listCustomers, createCustomer, updateCustomer,
   listProjects, getProjectRaw, getProject, getProjectByNo, getProjectBundle, createFromOrder,
+  createOpportunity, updateProjectBasics,
   saveSurvey, submitSurvey,
   createQuote, approveQuote,
   signContract,

@@ -28,7 +28,7 @@ const MENUS = [
   { path: '/aftersales', label: '售后服务' },
   { path: '/inventory', label: '库存领料' },
   { path: '/finance', label: '财务应收', roles: ['admin', 'store_manager'] },
-  { path: '/master', label: '主数据', roles: ['admin'] },
+  { path: '/master', label: '主数据', roles: ['admin', 'store_manager', 'store_clerk'] },
   { path: '/pdm', label: '产品数据', roles: ['admin'] },
   { path: '/users', label: '账号管理', roles: ['admin'] },
   { path: '/agent', label: 'AI 助手' },

@@ -62,7 +62,7 @@ const CONFIGS = {
     fields: [
       { key: 'name', label: '姓名', required: true },
       { key: 'type', label: '类型', type: 'select', inlineOptions: [{ value: 'electrical', label: '电气工程师' }, { value: 'structural', label: '结构工程师' }] },
-      { key: 'phone', label: '电话' },
+      { key: 'phone', label: '电话', type: 'phone' },
       { key: 'user_id', label: '关联账号ID', type: 'number' },
     ],
   },
@@ -76,7 +76,7 @@ const CONFIGS = {
     fields: [
       { key: 'name', label: '班组名称', required: true }, { key: 'leader_name', label: '队长姓名' },
       { key: 'captain_user_id', label: '队长账号', type: 'select', optionKey: 'captains', valueKey: 'id', labelKey: 'name' },
-      { key: 'phone', label: '电话' },
+      { key: 'phone', label: '电话', type: 'phone' },
       { key: 'store_id', label: '所属门店', type: 'select', optionKey: 'stores', valueKey: 'id', labelKey: 'name' },
     ],
   },

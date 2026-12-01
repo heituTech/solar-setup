@@ -72,6 +72,7 @@ export default {
   // 支付方式
   现金: 'Cash',
   银行转账: 'Bank Transfer',
+  '银行转账/二维码': 'Bank Transfer / QR Code',
   微信: 'WeChat',
   支付宝: 'Alipay',
   支付渠道: 'Payment Gateway',

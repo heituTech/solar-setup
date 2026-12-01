@@ -37,7 +37,7 @@ export const money = (value) => usd.format(Number(value || 0));
 
 export const paymentMethodLabel = (value) => {
   const key = {
-    cash: '现金', bank: '银行转账', wechat: '微信', alipay: '支付宝', payment_gateway: '支付渠道',
+    cash: '现金', bank: '银行转账/二维码', wechat: '微信', alipay: '支付宝', payment_gateway: '支付渠道',
   }[value];
   return key ? t(key) : value;
 };

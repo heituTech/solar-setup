@@ -102,6 +102,9 @@ async function createOrder(db, payload, user) {
   const totalAmount = Math.round(lines.reduce((sum, line) => sum + line.amount, 0) * 100) / 100;
   const depositAmount = money(payload.deposit_amount, 0);
   if (depositAmount > totalAmount) badRequest('deposit_exceeds_total');
+  // 门店开单收款方式：银行转账/二维码、现金
+  const depositMethod = str(payload.deposit_method, { max: 30 }) || 'cash';
+  if (!['bank', 'cash'].includes(depositMethod)) badRequest('invalid_payment_method');
 
   return withTransaction(db, async (conn) => {
     let customerId = payload.customer_id ? Number(payload.customer_id) : null;
@@ -164,7 +167,7 @@ async function createOrder(db, payload, user) {
         salesOrderId: inserted.insertId,
         storeId,
         amount: depositAmount,
-        method: payload.deposit_method,
+        method: depositMethod,
         remark: '销售单定金',
         user,
       });

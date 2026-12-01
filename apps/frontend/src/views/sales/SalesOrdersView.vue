@@ -10,6 +10,11 @@ import ScrollTable from '@/components/ScrollTable.vue';
 const auth = useAuthStore();
 const tableRef = ref(null);
 const options = ref({ products: [], packages: [], payment_methods: [] });
+// 门店开单仅支持两种收款方式
+const PAYMENT_METHODS = [
+  { value: 'bank', label: '银行转账/二维码' },
+  { value: 'cash', label: '现金' },
+];
 const filters = reactive({ keyword: '', status: '' });
 const dialog = ref(false);
 const detailDialog = ref(false);
@@ -207,7 +212,7 @@ onMounted(async () => { await loadOptions(); });
           <el-col :span="8">
             <el-form-item :label="$t('收款方式')">
               <el-select v-model="form.deposit_method" style="width:100%">
-                <el-option v-for="item in options.payment_methods" :key="item.value" :label="item.label" :value="item.value" />
+                <el-option v-for="item in PAYMENT_METHODS" :key="item.value" :label="$t(item.label)" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>

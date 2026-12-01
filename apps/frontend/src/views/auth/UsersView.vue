@@ -5,6 +5,7 @@ import { get, post, patch, del, api } from '@/api/client';
 import { ROLE_LABEL } from '@/utils/format';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
+import PhoneInput from '@/components/PhoneInput.vue';
 
 const tableRef = ref(null);
 const options = ref({ stores: [] });
@@ -17,27 +18,10 @@ const deleteEmail = ref('');
 const deleteCode = ref('');
 const codeSending = ref(false);
 const deleting = ref(false);
-const form = reactive({ username: '', password: '', name: '', role: 'store_clerk', store_id: null, phone: '', email: '' });
-const PHONE_CODES = ['+855', '+86', '+84', '+66', '+65', '+1'];
-const phoneCode = ref('+855');
-const phoneNumber = ref('');
-
-function splitPhone(value) {
-  const text = String(value || '').trim().replace(/[\s-]/g, '');
-  if (!text) return { code: '+855', number: '' };
-  if (!text.startsWith('+')) return { code: '+855', number: text };
-  const known = [...PHONE_CODES].sort((a, b) => b.length - a.length).find((code) => text.startsWith(code));
-  if (known) return { code: known, number: text.slice(known.length) };
-  const matched = text.match(/^(\+\d{2,3})(.*)$/);
-  if (matched) return { code: matched[1], number: matched[2] };
-  return { code: '+855', number: text.replace(/^\+/, '') };
-}
-function composePhone() {
-  const digits = String(phoneNumber.value || '').replace(/\D/g, '');
-  return digits ? `${phoneCode.value}${digits}` : '';
-}
-
-const ROLES = computed(() => Object.entries(ROLE_LABEL).map(([value, label]) => ({ value, label: t(label) })));
+const form = reactive({ username: '', password: '', name: '', role: 'store_clerk', store_id: null, phone: '', email: '', status: 'active' });
+const ROLES = computed(() => Object.entries(ROLE_LABEL)
+  .filter(([value]) => value !== 'applicant')
+  .map(([value, label]) => ({ value, label: t(label) })));
 const needStore = (role) => ['store_manager', 'store_clerk'].includes(role);
 
 function fetchPage({ page, page_size }) {
@@ -46,32 +30,49 @@ function fetchPage({ page, page_size }) {
 
 function load() { tableRef.value?.reload(); }
 function openCreate() {
-  Object.assign(form, { username: '', password: '', name: '', role: 'store_clerk', store_id: options.value.stores[0]?.id || null, phone: '', email: '' });
-  phoneCode.value = '+855';
-  phoneNumber.value = '';
+  Object.assign(form, { username: '', password: '', name: '', role: 'store_clerk', store_id: options.value.stores[0]?.id || null, phone: '', email: '', status: 'active' });
   editingId.value = null;
   dialog.value = true;
 }
 function openEdit(row) {
-  Object.assign(form, { username: row.username, password: '', name: row.name, role: row.role, store_id: row.store_id, phone: row.phone, email: row.email });
-  const phone = splitPhone(row.phone);
-  phoneCode.value = phone.code;
-  phoneNumber.value = phone.number;
+  Object.assign(form, {
+    username: row.username, password: '', name: row.name,
+    role: row.role === 'applicant' ? '' : row.role,
+    store_id: row.store_id, phone: row.phone, email: row.email,
+    status: row.status === 'disabled' ? 'disabled' : 'active',
+  });
   editingId.value = row.id;
   dialog.value = true;
 }
 async function save() {
+  if (!form.role) return ElMessage.warning(t('请选择角色'));
   try {
-    const payload = { ...form, phone: composePhone() };
+    const payload = { ...form };
     if (editingId.value) {
       if (!payload.password) delete payload.password;
       delete payload.username;
       await patch(`/auth/users/${editingId.value}`, payload);
     } else {
+      delete payload.status;
       await post('/auth/users', payload);
     }
     ElMessage.success(t('已保存'));
     dialog.value = false;
+    await load();
+  } catch (error) {
+    const map = { role_required: t('请选择角色'), store_required: t('请选择门店'), store_not_found: t('请选择门店') };
+    ElMessage.error(map[error.code] || error.message || t('保存失败'));
+  }
+}
+async function enable(row) {
+  if (row.role === 'applicant') {
+    openEdit(row);
+    ElMessage.info(t('请选择角色并保存后启用'));
+    return;
+  }
+  try {
+    await patch(`/auth/users/${row.id}`, { status: 'active' });
+    ElMessage.success(t('已启用'));
     await load();
   } catch (error) { ElMessage.error(error.message || t('保存失败')); }
 }
@@ -138,12 +139,17 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <el-table-column prop="phone" :label="$t('电话')" width="140" />
       <el-table-column prop="email" :label="$t('邮箱')" min-width="180" />
       <el-table-column :label="$t('状态')" width="90">
-        <template #default="{ row }"><el-tag size="small" :type="row.status === 'active' ? 'success' : 'danger'">{{ row.status === 'active' ? $t('启用') : $t('停用') }}</el-tag></template>
+        <template #default="{ row }">
+          <el-tag size="small" :type="row.status === 'active' ? 'success' : row.status === 'pending' ? 'warning' : 'danger'">
+            {{ row.status === 'active' ? $t('启用') : row.status === 'pending' ? $t('待审核') : $t('停用') }}
+          </el-tag>
+        </template>
       </el-table-column>
-      <el-table-column :label="$t('操作')" width="240" fixed="right">
+      <el-table-column :label="$t('操作')" width="280" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
-          <el-button size="small" text type="warning" @click="disable(row)">{{ $t('停用') }}</el-button>
+          <el-button v-if="row.status !== 'active'" size="small" text type="success" @click="enable(row)">{{ $t('启用') }}</el-button>
+          <el-button v-if="row.status === 'active'" size="small" text type="warning" @click="disable(row)">{{ $t('停用') }}</el-button>
           <el-button size="small" text type="danger" @click="openDelete(row)">{{ $t('删除') }}</el-button>
         </template>
       </el-table-column>
@@ -157,23 +163,21 @@ onMounted(async () => { options.value = await get('/master/options'); });
         </el-form-item>
         <el-form-item :label="$t('姓名')" required><el-input v-model="form.name" /></el-form-item>
         <el-form-item :label="$t('角色')">
-          <el-select v-model="form.role" style="width:100%">
+          <el-select v-model="form.role" :placeholder="$t('请选择角色')" style="width:100%">
             <el-option v-for="role in ROLES" :key="role.value" :value="role.value" :label="role.label" />
           </el-select>
         </el-form-item>
         <el-form-item v-if="needStore(form.role)" :label="$t('所属门店')" required>
-          <el-select v-model="form.store_id" style="width:100%">
+          <el-select v-model="form.store_id" :placeholder="$t('请选择门店')" style="width:100%">
             <el-option v-for="store in options.stores" :key="store.id" :value="store.id" :label="store.name" />
           </el-select>
         </el-form-item>
+        <el-form-item v-if="editingId" :label="$t('状态')">
+          <el-switch v-model="form.status" active-value="active" inactive-value="disabled" />
+          <span class="muted" style="margin-left:8px">{{ form.status === 'active' ? $t('启用') : $t('停用') }}</span>
+        </el-form-item>
         <el-form-item :label="$t('电话')">
-          <el-input v-model="phoneNumber" :placeholder="$t('请输入手机号')" style="width:100%">
-            <template #prepend>
-              <el-select v-model="phoneCode" style="width:92px">
-                <el-option v-for="code in PHONE_CODES" :key="code" :label="code" :value="code" />
-              </el-select>
-            </template>
-          </el-input>
+          <PhoneInput :key="editingId || 'new'" v-model="form.phone" :placeholder="$t('请输入手机号')" />
         </el-form-item>
         <el-form-item :label="$t('邮箱')"><el-input v-model="form.email" /></el-form-item>
       </el-form>

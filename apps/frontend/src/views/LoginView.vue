@@ -129,6 +129,10 @@ onMounted(async () => {
         </el-form-item>
         <el-button type="primary" style="width:100%" :loading="auth.loading" @click="submitCode">{{ $t('登录') }}</el-button>
       </el-form>
+
+      <div style="text-align:center;margin-top:12px">
+        <el-button text type="primary" @click="router.push('/register')">{{ $t('注册账号') }}</el-button>
+      </div>
     </div>
   </div>
 </template>

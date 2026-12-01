@@ -19,4 +19,9 @@ export default {
   确认永久删除: 'Permanently Delete',
   账号已永久删除: 'Account permanently deleted',
   '验证码已发送至 {email}': 'Verification code sent to {email}',
+  待审核: 'Pending Review',
+  请选择角色: 'Select a role',
+  请选择门店: 'Select a store',
+  已启用: 'Enabled',
+  '请选择角色并保存后启用': 'Select a role and save to activate',
 };

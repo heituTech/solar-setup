@@ -3,6 +3,7 @@ import { useAuthStore } from '@/stores/auth';
 
 const routes = [
   { path: '/login', component: () => import('@/views/LoginView.vue'), meta: { public: true } },
+  { path: '/register', component: () => import('@/views/auth/RegisterView.vue'), meta: { public: true } },
   {
     path: '/',
     component: () => import('@/layout/ErpLayout.vue'),

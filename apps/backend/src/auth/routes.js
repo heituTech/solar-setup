@@ -91,11 +91,23 @@ async function hardDeleteUser(ctx) {
   ctx.body = await service.hardDelete(ctx.app.db, ctx.params.id, code, actorOf(ctx));
 }
 
+async function requestRegisterCode(ctx) {
+  const { email } = ctx.request.body || {};
+  ctx.body = await service.requestRegisterCode(ctx.app.db, email);
+}
+
+async function register(ctx) {
+  ctx.body = await service.register(ctx.app.db, ctx.request.body || {});
+  ctx.status = 201;
+}
+
 function mount(router, app) {
   router.get('/pv/api/erp/auth/captcha', issueCaptcha);
   router.post('/pv/api/erp/auth/login', login);
   router.post('/pv/api/erp/auth/login-code', requestLoginCode);
   router.post('/pv/api/erp/auth/login-code/verify', loginByCode);
+  router.post('/pv/api/erp/auth/register-code', requestRegisterCode);
+  router.post('/pv/api/erp/auth/register', register);
   router.get('/pv/api/erp/auth/me', app.auth, me);
   router.post('/pv/api/erp/auth/logout', app.auth, logout);
   router.post('/pv/api/erp/auth/password', app.auth, changePassword);

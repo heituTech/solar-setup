@@ -139,9 +139,9 @@ export default {
   '请先在「产品物料」中维护组件': 'Maintain components under Products first',
   请填写产品名称: 'Please enter the product name',
   请选择套餐: 'Please select a package',
-  产品组合: 'Product Combination',
-  新增产品组合: 'Add Combination',
-  编辑产品组合: 'Edit Combination',
+  产品组合: 'Product Combo',
+  新增产品组合: 'Add Product Combo',
+  编辑产品组合: 'Edit Product Combo',
   组合名称: 'Combination Name',
   组合成员: 'Combination Members',
   添加成员: 'Add Member',
@@ -149,4 +149,5 @@ export default {
   成员数: 'Members',
   组合成本: 'Combination Cost',
   套餐至少包含一个产品组合: 'A package must include at least one product combination',
+  选择: 'Select',
 };

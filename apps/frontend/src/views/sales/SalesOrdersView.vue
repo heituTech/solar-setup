@@ -10,10 +10,9 @@ import ScrollTable from '@/components/ScrollTable.vue';
 const auth = useAuthStore();
 const tableRef = ref(null);
 const options = ref({ products: [], packages: [], payment_methods: [] });
-// 门店开单仅支持两种收款方式
+// 门店开单仅支持银行转账/二维码
 const PAYMENT_METHODS = [
   { value: 'bank', label: '银行转账/二维码' },
-  { value: 'cash', label: '现金' },
 ];
 const filters = reactive({ keyword: '', status: '' });
 const dialog = ref(false);

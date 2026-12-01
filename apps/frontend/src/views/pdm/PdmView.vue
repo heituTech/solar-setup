@@ -388,6 +388,38 @@ async function toggleCombo(row) {
   await loadCombos();
 }
 
+// ---------------- 组件选择器（弹窗 + 关键字筛选） ----------------
+const pickerVisible = ref(false);
+const pickerKeyword = ref('');
+const pickerMode = ref('package');
+const pickerIndex = ref(-1);
+
+const pickerList = computed(() => (pickerMode.value === 'package'
+  ? packageComponentProducts.value : comboProducts.value));
+const pickerRows = computed(() => {
+  const keyword = pickerKeyword.value.trim().toLowerCase();
+  if (!keyword) return pickerList.value;
+  return pickerList.value.filter((item) => `${item.code} ${item.name}`.toLowerCase().includes(keyword));
+});
+
+function componentLabel(id) {
+  const product = componentMap.value.get(Number(id));
+  if (!product) return '';
+  const prefix = product.product_type === 'combination' ? `【${t('产品组合')}】` : '';
+  return `${prefix}${product.code} ${product.name}（${product.unit}）`;
+}
+function openPicker(mode, index) {
+  pickerMode.value = mode;
+  pickerIndex.value = index;
+  pickerKeyword.value = '';
+  pickerVisible.value = true;
+}
+function choosePicker(row) {
+  const lines = pickerMode.value === 'package' ? packageLines.value : comboLines.value;
+  if (lines[pickerIndex.value]) lines[pickerIndex.value].component_product_id = row.id;
+  pickerVisible.value = false;
+}
+
 onMounted(loadOptions);
 </script>
 
@@ -556,10 +588,9 @@ onMounted(loadOptions);
         <el-form-item :label="$t('组合成员')">
           <div style="width:100%">
             <div v-for="(line, index) in comboLines" :key="index" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
-              <el-select v-model="line.component_product_id" :placeholder="$t('选择组件')" filterable style="flex:1">
-                <el-option v-for="product in comboProducts" :key="product.id" :value="product.id"
-                  :label="`${product.code} ${product.name}（${product.unit}）`" />
-              </el-select>
+              <el-input :model-value="componentLabel(line.component_product_id)" readonly
+                :placeholder="$t('选择组件')" style="flex:1" />
+              <el-button @click="openPicker('combo', index)">{{ $t('选择') }}</el-button>
               <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:130px" />
               <span style="width:110px;text-align:right" class="muted">
                 {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
@@ -575,6 +606,23 @@ onMounted(loadOptions);
         <el-button @click="comboDialog = false">{{ $t('取消') }}</el-button>
         <el-button type="primary" @click="saveCombo">{{ $t('保存') }}</el-button>
       </template>
+    </el-dialog>
+
+    <!-- 组件选择器 -->
+    <el-dialog v-model="pickerVisible" :title="$t('选择组件')" width="760px">
+      <el-input v-model="pickerKeyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable
+        style="width:260px;margin-bottom:10px" />
+      <el-table :data="pickerRows" height="380" highlight-current-row @row-click="choosePicker">
+        <el-table-column prop="code" :label="$t('编码')" width="110" />
+        <el-table-column prop="name" :label="$t('产品名称')" min-width="220" />
+        <el-table-column :label="$t('分类')" width="120">
+          <template #default="{ row }">{{ row.product_type === 'combination' ? $t('产品组合') : $t(categoryLabel(row.category)) }}</template>
+        </el-table-column>
+        <el-table-column prop="unit" :label="$t('单位')" width="80" />
+        <el-table-column :label="$t('成本')" width="110" align="right">
+          <template #default="{ row }">{{ money(row.cost_price) }}</template>
+        </el-table-column>
+      </el-table>
     </el-dialog>
 
     <!-- 产品物料编辑 -->
@@ -653,10 +701,9 @@ onMounted(loadOptions);
         <el-form-item :label="$t('组件清单')">
           <div style="width:100%">
             <div v-for="(line, index) in packageLines" :key="index" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
-              <el-select v-model="line.component_product_id" :placeholder="$t('选择组件')" filterable style="flex:1">
-                <el-option v-for="product in packageComponentProducts" :key="product.id" :value="product.id"
-                  :label="`${product.product_type === 'combination' ? `【${t('产品组合')}】` : ''}${product.code} ${product.name}（${product.unit}）`" />
-              </el-select>
+              <el-input :model-value="componentLabel(line.component_product_id)" readonly
+                :placeholder="$t('选择组件')" style="flex:1" />
+              <el-button @click="openPicker('package', index)">{{ $t('选择') }}</el-button>
               <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:130px" />
               <span style="width:110px;text-align:right" class="muted">
                 {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}

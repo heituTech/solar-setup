@@ -68,7 +68,8 @@ async function listCustomers(ctx) {
 }
 
 async function createCustomer(ctx) {
-  const actor = { ...actorOf(ctx), store_id: ctx.state.user.store_id };
+  // 保留 role 供服务层判断管理员；store_id 取登录用户归属
+  const actor = { ...ctx.state.user };
   ctx.body = await withTransaction(ctx.app.db, (conn) => projectService.createCustomer(conn, ctx.request.body || {}, actor));
   ctx.status = 201;
 }

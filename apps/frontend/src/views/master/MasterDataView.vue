@@ -32,12 +32,17 @@ const CONFIGS = {
     label: '供应商', api: 'suppliers',
     columns: [
       { prop: 'code', label: '编码', width: 100 }, { prop: 'name', label: '供应商', minWidth: 180 },
-      { prop: 'contact', label: '联系人', width: 110 }, { prop: 'phone', label: '电话', width: 140 },
+      { prop: 'contact', label: '销售联系人', width: 130 }, { prop: 'phone', label: '销售电话', width: 140 },
+      { prop: 'email', label: '销售邮箱', minWidth: 180 },
+      { prop: 'service_contact', label: '售后联系人', width: 130 }, { prop: 'service_phone', label: '售后电话', width: 140 },
       { prop: 'address', label: '地址', minWidth: 200 }, { prop: 'status', label: '状态', width: 90 },
     ],
     fields: [
-      { key: 'name', label: '供应商名称', required: true }, { key: 'contact', label: '联系人' },
-      { key: 'phone', label: '电话' }, { key: 'address', label: '地址' },
+      { key: 'name', label: '供应商名称', required: true },
+      { key: 'contact', label: '销售联系人' }, { key: 'phone', label: '销售电话' },
+      { key: 'email', label: '销售邮箱' },
+      { key: 'service_contact', label: '售后联系人' }, { key: 'service_phone', label: '售后电话' },
+      { key: 'address', label: '地址' },
     ],
   },
   engineers: {

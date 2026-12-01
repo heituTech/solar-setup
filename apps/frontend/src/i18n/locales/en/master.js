@@ -7,6 +7,11 @@ export default {
   电气: 'Electrical',
   结构: 'Structural',
   保存失败: 'Failed to save',
+  销售联系人: 'Sales Contact',
+  销售电话: 'Sales Phone',
+  销售邮箱: 'Sales Email',
+  售后联系人: 'Service Contact',
+  售后电话: 'Service Phone',
   '确认停用「{name}」？': 'Disable "{name}"?',
 
   新增门店: 'Add Store',

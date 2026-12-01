@@ -42,11 +42,14 @@ const RESOURCES = {
   },
   suppliers: {
     table: 'suppliers', label: '供应商', seq: 'supplier', prefix: 'SUP',
-    search: ['code', 'name', 'contact', 'phone'],
+    search: ['code', 'name', 'contact', 'phone', 'service_contact', 'service_phone'],
     fields: {
       name: { required: true, max: 160 },
       contact: { max: 80 },
       phone: { max: 40 },
+      email: { max: 120 },
+      service_contact: { max: 80 },
+      service_phone: { max: 40 },
       address: { max: 255 },
       status: { max: 20, default: 'active', enum: STATUS_ENUM },
     },

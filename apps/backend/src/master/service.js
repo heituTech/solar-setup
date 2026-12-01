@@ -50,6 +50,7 @@ const RESOURCES = {
       email: { max: 120 },
       service_contact: { max: 80 },
       service_phone: { max: 40 },
+      service_email: { max: 120 },
       address: { max: 255 },
       status: { max: 20, default: 'active', enum: STATUS_ENUM },
     },

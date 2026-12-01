@@ -12,6 +12,7 @@ export default {
   销售邮箱: 'Sales Email',
   售后联系人: 'Service Contact',
   售后电话: 'Service Phone',
+  售后邮箱: 'Service Email',
   '确认停用「{name}」？': 'Disable "{name}"?',
 
   新增门店: 'Add Store',

@@ -35,6 +35,7 @@ const CONFIGS = {
       { prop: 'contact', label: '销售联系人', width: 130 }, { prop: 'phone', label: '销售电话', width: 140 },
       { prop: 'email', label: '销售邮箱', minWidth: 180 },
       { prop: 'service_contact', label: '售后联系人', width: 130 }, { prop: 'service_phone', label: '售后电话', width: 140 },
+      { prop: 'service_email', label: '售后邮箱', minWidth: 180 },
       { prop: 'address', label: '地址', minWidth: 200 }, { prop: 'status', label: '状态', width: 90 },
     ],
     fields: [
@@ -42,6 +43,7 @@ const CONFIGS = {
       { key: 'contact', label: '销售联系人' }, { key: 'phone', label: '销售电话' },
       { key: 'email', label: '销售邮箱' },
       { key: 'service_contact', label: '售后联系人' }, { key: 'service_phone', label: '售后电话' },
+      { key: 'service_email', label: '售后邮箱' },
       { key: 'address', label: '地址' },
     ],
   },

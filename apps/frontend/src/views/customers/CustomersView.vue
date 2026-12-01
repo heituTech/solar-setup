@@ -1,10 +1,14 @@
 <script setup>
-import { reactive, ref } from 'vue';
+import { reactive, ref, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import { get, post, patch } from '@/api/client';
+import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
+
+const auth = useAuthStore();
+const options = ref({ stores: [] });
 
 const tableRef = ref(null);
 const filters = reactive({ keyword: '' });
@@ -34,6 +38,7 @@ function load() { tableRef.value?.reload(); }
 function resetForm(row) {
   form.value = {
     name: row?.name || '',
+    store_id: row?.store_id || options.value.stores[0]?.id || null,
     phone: row?.phone || '',
     email: row?.email || '',
     address: row?.address || '',
@@ -69,6 +74,7 @@ async function save() {
     saving.value = false;
   }
 }
+onMounted(async () => { options.value = await get('/master/options'); });
 </script>
 
 <template>
@@ -100,7 +106,12 @@ async function save() {
     </ScrollTable>
 
     <el-dialog v-model="dialog" :title="$t(editingId ? '编辑客户' : '新增客户')" width="560px">
-      <el-form label-width="90px">
+      <el-form label-position="top">
+        <el-form-item v-if="auth.isAdmin" :label="$t('门店')" required>
+          <el-select v-model="form.store_id" style="width:100%">
+            <el-option v-for="store in options.stores" :key="store.id" :value="store.id" :label="store.name" />
+          </el-select>
+        </el-form-item>
         <el-form-item :label="$t('姓名')" required>
           <el-input v-model="form.name" />
         </el-form-item>

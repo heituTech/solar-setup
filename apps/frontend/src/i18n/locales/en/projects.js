@@ -20,4 +20,8 @@ export default {
   光储: 'Hybrid',
   客户需求: 'Customer Requirements',
   请选择客户: 'Please select a customer',
+  编辑客户: 'Edit Customer',
+  '姓名 / 电话 / 编码': 'Name / Phone / Code',
+  请填写客户姓名: 'Please enter the customer name',
+  请填写装机容量: 'Please enter the system capacity',
 };

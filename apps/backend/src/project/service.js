@@ -60,7 +60,8 @@ async function listCustomers(db, query, user) {
 
 async function createCustomer(conn, payload, actor) {
   const name = str(payload.name, { required: true, max: 120, field: 'name' });
-  const storeId = payload.store_id ? Number(payload.store_id) : actor.store_id;
+  // 仅管理员可代选门店，门店角色固定归属本店
+  const storeId = isAdmin(actor) && payload.store_id ? Number(payload.store_id) : actor.store_id;
   if (!storeId) badRequest('store_required');
   const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
   const [inserted] = await conn.query(

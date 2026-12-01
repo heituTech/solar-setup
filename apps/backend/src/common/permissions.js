@@ -14,6 +14,10 @@ const { ROLES } = require('../auth/service');
 
 const API_PREFIX = '/pv/api/erp';
 
+function roleValues() {
+  return Array.isArray(ROLES) ? ROLES.slice() : Object.keys(ROLES);
+}
+
 // 页面默认权限：null=所有登录用户；[] = 仅管理员
 const PAGE_CATALOG = [
   { code: 'page:dashboard', module: 'dashboard', name: '概览', roles: null },
@@ -188,7 +192,7 @@ async function syncCatalog(app) {
 
 async function listMatrix(db) {
   await reload(db);
-  const roles = Object.keys(ROLES);
+  const roles = roleValues();
   const entries = [...catalogCache.values()];
   const pages = entries.filter((entry) => entry.type === 'page')
     .sort((a, b) => PAGE_CATALOG.findIndex((p) => p.code === a.code) - PAGE_CATALOG.findIndex((p) => p.code === b.code))
@@ -215,7 +219,7 @@ async function listMatrix(db) {
 
 async function saveMatrix(db, payload, actor) {
   const role = String(payload.role || '');
-  if (!Object.keys(ROLES).includes(role)) badRequest('invalid_role');
+  if (!roleValues().includes(role)) badRequest('invalid_role');
   if (role === 'admin') badRequest('cannot_modify_admin');
 
   return withTransaction(db, async (conn) => {

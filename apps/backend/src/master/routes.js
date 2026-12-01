@@ -31,8 +31,9 @@ async function remove(ctx) {
 
 function mount(router, app) {
   router.get('/pv/api/erp/master/options', app.auth, listOptions);
-  router.get('/pv/api/erp/master/:resource', app.auth, list);
-  router.get('/pv/api/erp/master/:resource/:id', app.auth, detail);
+  // 主数据仅管理员可见
+  router.get('/pv/api/erp/master/:resource', app.auth, roles('admin'), list);
+  router.get('/pv/api/erp/master/:resource/:id', app.auth, roles('admin'), detail);
   // 主数据维护仅管理员
   router.post('/pv/api/erp/master/:resource', app.auth, roles('admin'), create);
   router.patch('/pv/api/erp/master/:resource/:id', app.auth, roles('admin'), update);

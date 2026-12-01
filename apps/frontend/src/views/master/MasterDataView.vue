@@ -2,14 +2,10 @@
 import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del } from '@/api/client';
-import { useAuthStore } from '@/stores/auth';
 import { money } from '@/utils/format';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
-
-const auth = useAuthStore();
-const canEdit = computed(() => auth.role === 'admin');
 
 const active = ref('stores');
 const tableRef = ref(null);
@@ -147,7 +143,7 @@ onMounted(async () => { await loadOptions(); });
   <div class="page">
     <div class="page-header">
       <div class="page-title">{{ $t('主数据（简易 MDM）') }}</div>
-      <el-button v-if="canEdit" type="primary" @click="openCreate">+ {{ $t(`新增${config.label}`) }}</el-button>
+      <el-button type="primary" @click="openCreate">+ {{ $t(`新增${config.label}`) }}</el-button>
     </div>
     <el-tabs v-model="active" type="border-card" @tab-change="switchTab">
       <el-tab-pane v-for="(item, key) in CONFIGS" :key="key" :label="$t(item.label)" :name="key" />
@@ -161,7 +157,7 @@ onMounted(async () => { await loadOptions(); });
         :width="column.width" :min-width="column.minWidth">
         <template #default="{ row }">{{ cellText(row, column.prop) }}</template>
       </el-table-column>
-      <el-table-column v-if="canEdit" :label="$t('操作')" width="170" fixed="right">
+      <el-table-column :label="$t('操作')" width="170" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
           <el-button size="small" text type="danger" @click="remove(row)">{{ $t('停用') }}</el-button>

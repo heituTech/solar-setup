@@ -44,7 +44,6 @@ const ALWAYS_ALLOW = new Set([
 ]);
 
 let catalogCache = null; // Map<code, {code,type,module,defaultRoles,method,path,regex}>
-let overrideCache = null; // Map<role, Map<code, boolean>>
 let cacheAt = 0;
 
 function parseRoles(value) {
@@ -83,12 +82,6 @@ async function reload(db) {
       regex: row.path ? toRegex(row.path) : null,
     });
   }
-  const [overrides] = await db.query('SELECT role, permission_code, allowed FROM role_permissions');
-  overrideCache = new Map();
-  for (const row of overrides) {
-    if (!overrideCache.has(row.role)) overrideCache.set(row.role, new Map());
-    overrideCache.get(row.role).set(row.permission_code, Boolean(row.allowed));
-  }
   cacheAt = Date.now();
 }
 
@@ -108,11 +101,18 @@ function findApiEntry(method, path) {
   return null;
 }
 
-function isAllowed(role, entry) {
+/** 实时读取角色覆盖（多 worker 下不使用进程内缓存，保证立即一致）。 */
+async function loadRoleOverrides(db, role) {
+  const [rows] = await db.query(
+    'SELECT permission_code, allowed FROM role_permissions WHERE role = ?', [role]
+  );
+  return new Map(rows.map((row) => [row.permission_code, Boolean(row.allowed)]));
+}
+
+function isAllowed(role, entry, overrides) {
   if (!entry) return true;
   if (role === 'admin') return true;
-  const override = overrideCache && overrideCache.get(role);
-  if (override && override.has(entry.code)) return Boolean(override.get(entry.code));
+  if (overrides && overrides.has(entry.code)) return Boolean(overrides.get(entry.code));
   if (entry.defaultRoles === null || entry.defaultRoles === undefined) return true;
   return entry.defaultRoles.includes(role);
 }
@@ -126,7 +126,8 @@ async function checkRequest(ctx) {
   await ensureCache(ctx.app.db);
   const entry = findApiEntry(String(ctx.method).toUpperCase(), path);
   if (!entry) return;
-  if (!isAllowed(user.role, entry)) fail('forbidden', 403);
+  const overrides = await loadRoleOverrides(ctx.app.db, user.role);
+  if (!isAllowed(user.role, entry, overrides)) fail('forbidden', 403);
 }
 
 /** roles() 的回退检查（未经过全局门禁时使用）；无目录记录时返回 null。 */
@@ -134,7 +135,8 @@ async function isRoleAllowed(db, role, method, path) {
   await ensureCache(db);
   const entry = findApiEntry(String(method).toUpperCase(), path);
   if (!entry) return null;
-  return isAllowed(role, entry);
+  if (role === 'admin') return true;
+  return isAllowed(role, entry, await loadRoleOverrides(db, role));
 }
 
 async function upsertPermission(db, row) {
@@ -204,13 +206,19 @@ async function listMatrix(db) {
       method: entry.method, path: entry.path, default_roles: entry.defaultRoles,
     }));
   const matrix = {};
+  const [overrideRows] = await db.query('SELECT role, permission_code, allowed FROM role_permissions');
+  const overrides = new Map();
+  for (const row of overrideRows) {
+    if (!overrides.has(row.role)) overrides.set(row.role, new Map());
+    overrides.get(row.role).set(row.permission_code, Boolean(row.allowed));
+  }
   for (const role of roles) {
     matrix[role] = {};
+    const roleOverrides = overrides.get(role);
     for (const entry of entries) {
-      const override = overrideCache.get(role);
       matrix[role][entry.code] = {
-        allowed: isAllowed(role, entry),
-        overridden: Boolean(override && override.has(entry.code)),
+        allowed: isAllowed(role, entry, roleOverrides),
+        overridden: Boolean(roleOverrides && roleOverrides.has(entry.code)),
       };
     }
   }
@@ -261,8 +269,9 @@ async function saveMatrix(db, payload, actor) {
 async function pageCodesFor(db, role) {
   await ensureCache(db);
   if (role === 'admin') return PAGE_CATALOG.map((page) => page.code);
+  const overrides = await loadRoleOverrides(db, role);
   return PAGE_CATALOG
-    .filter((page) => isAllowed(role, catalogCache.get(page.code)))
+    .filter((page) => isAllowed(role, catalogCache.get(page.code), overrides))
     .map((page) => page.code);
 }
 

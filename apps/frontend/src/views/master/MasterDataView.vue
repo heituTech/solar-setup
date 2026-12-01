@@ -30,7 +30,7 @@ const CONFIGS = {
     ],
     fields: [
       { key: 'name', label: '门店名称', required: true }, { key: 'region', label: '地区' },
-      { key: 'address', label: '地址' }, { key: 'phone', label: '电话' }, { key: 'manager_name', label: '店长' },
+      { key: 'address', label: '地址' }, { key: 'phone', label: '电话', type: 'phone' }, { key: 'manager_name', label: '店长' },
     ],
   },
   suppliers: {

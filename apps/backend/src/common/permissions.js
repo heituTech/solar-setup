@@ -222,7 +222,7 @@ async function saveMatrix(db, payload, actor) {
   if (!roleValues().includes(role)) badRequest('invalid_role');
   if (role === 'admin') badRequest('cannot_modify_admin');
 
-  return withTransaction(db, async (conn) => {
+  const result = await withTransaction(db, async (conn) => {
     if (payload.reset) {
       await conn.query('DELETE FROM role_permissions WHERE role = ?', [role]);
       await record(conn, {
@@ -254,6 +254,8 @@ async function saveMatrix(db, payload, actor) {
     });
     return { ok: true, role, count: updates.length };
   });
+  await reload(db); // 保存后立即生效，避免 30s 缓存延迟
+  return result;
 }
 
 async function pageCodesFor(db, role) {

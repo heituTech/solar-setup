@@ -22,7 +22,7 @@ const saving = ref(false);
 const packageDialog = ref(false);
 const packagePick = reactive({ id: null, qty: 1, unit_price: 0 });
 const form = reactive({
-  customer_id: null, customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
+  customer_id: null, store_id: null, customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
   items: [], deposit_amount: 0, deposit_method: 'bank', remark: '',
 });
 const customers = ref([]);
@@ -49,7 +49,8 @@ async function loadOptions() {
 
 async function openCreate() {
   Object.assign(form, {
-    customer_id: null, customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
+    customer_id: null, store_id: options.value.stores[0]?.id || null,
+    customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
     items: [{ product_id: null, qty: 1, unit_price: 0 }],
     deposit_amount: 0, deposit_method: 'bank', remark: '',
   });
@@ -189,6 +190,11 @@ onMounted(async () => { await loadOptions(); });
 
     <el-dialog v-model="dialog" :title="$t('门店开单（POS）')" width="860px">
       <el-form label-position="top">
+        <el-form-item v-if="auth.isAdmin" :label="$t('门店')" required>
+          <el-select v-model="form.store_id" style="width:100%">
+            <el-option v-for="store in options.stores" :key="store.id" :value="store.id" :label="store.name" />
+          </el-select>
+        </el-form-item>
         <el-form-item :label="$t('客户')" required>
           <el-select v-model="form.customer_id" filterable style="width:100%" @change="onCustomerChange"
             :placeholder="$t('请选择客户')">

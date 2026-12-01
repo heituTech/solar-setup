@@ -35,6 +35,15 @@ async function listPackages(ctx) {
   ctx.body = await service.listPackages(ctx.app.db, ctx.query);
 }
 
+async function listCombinations(ctx) {
+  ctx.body = await service.listCombinations(ctx.app.db, ctx.query);
+}
+
+async function saveCombination(ctx) {
+  const body = ctx.request.body || {};
+  ctx.body = await service.saveCombination(ctx.app.db, ctx.params.id, body.items || [], actorOf(ctx));
+}
+
 async function expandPackage(ctx) {
   ctx.body = await service.expandPackage(ctx.app.db, ctx.params.id, ctx.query.qty);
 }
@@ -44,12 +53,14 @@ function mount(router, app) {
   router.get('/pv/api/erp/pdm/products', app.auth, listProducts);
   router.get('/pv/api/erp/pdm/products/:id', app.auth, getProduct);
   router.get('/pv/api/erp/pdm/packages', app.auth, listPackages);
+  router.get('/pv/api/erp/pdm/combinations', app.auth, listCombinations);
   router.get('/pv/api/erp/pdm/packages/:id/expand', app.auth, expandPackage);
 
   // 维护类：仅管理员
   router.post('/pv/api/erp/pdm/products', app.auth, roles('admin'), createProduct);
   router.patch('/pv/api/erp/pdm/products/:id', app.auth, roles('admin'), updateProduct);
   router.put('/pv/api/erp/pdm/products/:id/bom', app.auth, roles('admin'), saveBom);
+  router.put('/pv/api/erp/pdm/products/:id/combination', app.auth, roles('admin'), saveCombination);
   router.post('/pv/api/erp/pdm/products/:id/status', app.auth, roles('admin'), setStatus);
 }
 

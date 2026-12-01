@@ -272,6 +272,10 @@ async function savePackage() {
   if (!packageForm.value.name) return ElMessage.warning(t('请填写产品名称'));
   const lines = packageLines.value.filter((line) => line.component_product_id && Number(line.qty) > 0);
   if (!lines.length) return ElMessage.warning(t('至少添加一个组件'));
+  const hasCombination = lines.some(
+    (line) => componentMap.value.get(Number(line.component_product_id))?.product_type === 'combination'
+  );
+  if (!hasCombination) return ElMessage.warning(t('套餐至少包含一个产品组合'));
   const payload = {
     ...packageForm.value, product_type: 'package', category: 'package', unit: 'set',
     cost_price: bomCost.value,
@@ -289,12 +293,87 @@ async function savePackage() {
     packageDialog.value = false;
     await loadPackages();
     await loadOptions();
-  } catch (error) { ElMessage.error(error.message || t('保存失败')); }
+  } catch (error) {
+    ElMessage.error(error.code === 'combination_required' ? t('套餐至少包含一个产品组合') : (error.message || t('保存失败')));
+  }
 }
 
 async function togglePackage(row) {
   await toggleProduct(row);
   await loadPackages();
+}
+
+// ---------------- 产品组合 ----------------
+const comboTableRef = ref(null);
+const comboState = reactive({ keyword: '' });
+const comboDialog = ref(false);
+const comboEditingId = ref(null);
+const comboForm = ref({});
+const comboLines = ref([]);
+
+const comboProducts = computed(() => (options.value.products || [])
+  .filter((item) => !['package', 'combination'].includes(item.product_type)));
+const packageComponentProducts = computed(() => (options.value.products || [])
+  .filter((item) => item.product_type !== 'package'));
+const comboCost = computed(() => Math.round(comboLines.value.reduce((sum, line) => {
+  const product = componentMap.value.get(Number(line.component_product_id));
+  return sum + (product ? Number(product.cost_price) * Number(line.qty || 0) : 0);
+}, 0) * 100) / 100);
+
+function fetchCombos({ page, page_size }) {
+  return get(`/pdm/combinations?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(comboState.keyword)}`);
+}
+function loadCombos() { comboTableRef.value?.reload(); }
+
+function openComboCreate() {
+  comboForm.value = { name: '', name_en: '', name_km: '', spec: '' };
+  comboLines.value = [{ component_product_id: null, qty: 1 }];
+  comboEditingId.value = null;
+  comboDialog.value = true;
+}
+async function openComboEdit(row) {
+  const detail = await get(`/pdm/products/${row.id}`);
+  comboForm.value = {
+    name: detail.name || '', name_en: detail.name_en || '', name_km: detail.name_km || '',
+    spec: detail.spec || '',
+  };
+  comboLines.value = (detail.components || []).map((line) => ({
+    component_product_id: line.component_product_id, qty: Number(line.qty || 1),
+  }));
+  if (!comboLines.value.length) comboLines.value = [{ component_product_id: null, qty: 1 }];
+  comboEditingId.value = row.id;
+  comboDialog.value = true;
+}
+function addComboItem() { comboLines.value.push({ component_product_id: null, qty: 1 }); }
+function removeComboItem(index) { comboLines.value.splice(index, 1); }
+
+async function saveCombo() {
+  if (!comboForm.value.name) return ElMessage.warning(t('请填写产品名称'));
+  const lines = comboLines.value.filter((line) => line.component_product_id && Number(line.qty) > 0);
+  if (!lines.length) return ElMessage.warning(t('至少添加一个成员'));
+  const payload = {
+    ...comboForm.value, product_type: 'combination', category: 'combination', unit: 'set',
+    cost_price: comboCost.value,
+  };
+  try {
+    let id = comboEditingId.value;
+    if (id) await patch(`/pdm/products/${id}`, payload);
+    else id = (await post('/pdm/products', payload)).id;
+    await put(`/pdm/products/${id}/combination`, {
+      items: lines.map((line, index) => ({
+        component_product_id: line.component_product_id, qty: Number(line.qty), sort_order: index,
+      })),
+    });
+    ElMessage.success(t('已保存'));
+    comboDialog.value = false;
+    await loadCombos();
+    await loadOptions();
+  } catch (error) { ElMessage.error(error.message || t('保存失败')); }
+}
+
+async function toggleCombo(row) {
+  await toggleProduct(row);
+  await loadCombos();
 }
 
 onMounted(loadOptions);
@@ -305,12 +384,14 @@ onMounted(loadOptions);
     <div class="page-header">
       <div class="page-title">{{ $t('产品数据（PDM）') }}</div>
       <el-button v-if="active === 'products'" type="primary" @click="openProductCreate">+ {{ $t('新增产品物料') }}</el-button>
-      <el-button v-else type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>
+      <el-button v-else-if="active === 'packages'" type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>
+      <el-button v-else type="primary" @click="openComboCreate">+ {{ $t('新增产品组合') }}</el-button>
     </div>
 
     <el-tabs v-model="active" type="border-card">
       <el-tab-pane :label="$t('产品物料')" name="products" />
       <el-tab-pane :label="$t('套餐')" name="packages" />
+      <el-tab-pane :label="$t('产品组合')" name="combinations" />
     </el-tabs>
 
     <!-- 产品物料 -->
@@ -357,7 +438,7 @@ onMounted(loadOptions);
     </template>
 
     <!-- 套餐 -->
-    <template v-else>
+    <template v-else-if="active === 'packages'">
       <div class="filters mt12">
         <el-input v-model="packageState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px"
           @keyup.enter="loadPackages" />
@@ -394,6 +475,75 @@ onMounted(loadOptions);
         </el-table-column>
       </ScrollTable>
     </template>
+
+    <!-- 产品组合 -->
+    <template v-else>
+      <div class="filters mt12">
+        <el-input v-model="comboState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px"
+          @keyup.enter="loadCombos" />
+        <el-button @click="loadCombos">{{ $t('查询') }}</el-button>
+      </div>
+      <ScrollTable ref="comboTableRef" :loader="fetchCombos" height="calc(100vh - 360px)">
+        <el-table-column prop="code" :label="$t('编码')" width="100" />
+        <el-table-column prop="name" :label="$t('组合名称')" min-width="200" />
+        <el-table-column prop="spec" :label="$t('包含组件')" min-width="260" show-overflow-tooltip />
+        <el-table-column prop="component_count" :label="$t('成员数')" width="90" align="center" />
+        <el-table-column :label="$t('组合成本')" width="120" align="right">
+          <template #default="{ row }">{{ money(row.bom_cost) }}</template>
+        </el-table-column>
+        <el-table-column :label="$t('状态')" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
+              {{ row.status === 'active' ? $t('启用') : $t('停用') }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="$t('操作')" width="160" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" text type="primary" @click="openComboEdit(row)">{{ $t('编辑') }}</el-button>
+            <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="toggleCombo(row)">
+              {{ row.status === 'active' ? $t('停用') : $t('启用') }}
+            </el-button>
+          </template>
+        </el-table-column>
+      </ScrollTable>
+    </template>
+
+    <!-- 产品组合编辑 -->
+    <el-dialog v-model="comboDialog" :title="$t(`${comboEditingId ? '编辑' : '新增'}产品组合`)" width="820px">
+      <el-form label-width="110px">
+        <el-row :gutter="12">
+          <el-col :span="12"><el-form-item :label="$t('组合名称')" required><el-input v-model="comboForm.name" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item :label="$t('英文名称')"><el-input v-model="comboForm.name_en" /></el-form-item></el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :span="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="comboForm.name_km" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item :label="$t('组合成本')"><b>{{ money(comboCost) }}</b></el-form-item></el-col>
+        </el-row>
+        <el-form-item :label="$t('说明')"><el-input v-model="comboForm.spec" /></el-form-item>
+        <el-form-item :label="$t('组合成员')">
+          <div style="width:100%">
+            <div v-for="(line, index) in comboLines" :key="index" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
+              <el-select v-model="line.component_product_id" :placeholder="$t('选择组件')" filterable style="flex:1">
+                <el-option v-for="product in comboProducts" :key="product.id" :value="product.id"
+                  :label="`${product.code} ${product.name}（${product.unit}）`" />
+              </el-select>
+              <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:130px" />
+              <span style="width:110px;text-align:right" class="muted">
+                {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
+              </span>
+              <el-button text type="danger" @click="removeComboItem(index)">{{ $t('删除') }}</el-button>
+            </div>
+            <el-button text type="primary" @click="addComboItem">+ {{ $t('添加成员') }}</el-button>
+          </div>
+        </el-form-item>
+        <div class="muted" style="margin-left:110px">{{ $t('按组件成本自动计算') }}</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="comboDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" @click="saveCombo">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 产品物料编辑 -->
     <el-dialog v-model="productDialog" :title="$t(`${productEditingId ? '编辑' : '新增'}产品物料`)" width="760px">
@@ -472,8 +622,8 @@ onMounted(loadOptions);
           <div style="width:100%">
             <div v-for="(line, index) in packageLines" :key="index" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
               <el-select v-model="line.component_product_id" :placeholder="$t('选择组件')" filterable style="flex:1">
-                <el-option v-for="product in componentProducts" :key="product.id" :value="product.id"
-                  :label="`${product.code} ${product.name}（${product.unit}）`" />
+                <el-option v-for="product in packageComponentProducts" :key="product.id" :value="product.id"
+                  :label="`${product.product_type === 'combination' ? `【${t('产品组合')}】` : ''}${product.code} ${product.name}（${product.unit}）`" />
               </el-select>
               <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:130px" />
               <span style="width:110px;text-align:right" class="muted">

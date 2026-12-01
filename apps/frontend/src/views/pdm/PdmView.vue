@@ -28,6 +28,46 @@ const SPEC_SCHEMA = {
     { key: 'rated_kw', label: '额定功率(kW)', type: 'number' },
     { key: 'phases', label: '相数', type: 'text' },
     { key: 'mppt', label: 'MPPT 路数', type: 'number' },
+    { key: 'topology', label: '输入制式', type: 'text' },
+    { key: 'rated_input_voltage', label: '额定输入电压', type: 'text' },
+    { key: 'input_voltage_range', label: '输入电压范围', type: 'text' },
+    { key: 'input_freq_range', label: '输入频率范围', type: 'text' },
+    { key: 'rated_power_battery_w', label: '电池逆变功率(W)', type: 'number' },
+    { key: 'rated_power_pv_w', label: '光伏逆变功率(W)', type: 'number' },
+    { key: 'output_voltage', label: '输出电压', type: 'text' },
+    { key: 'output_freq', label: '输出频率', type: 'text' },
+    { key: 'waveform', label: '波形', type: 'text' },
+    { key: 'transfer_time', label: '切换时间', type: 'text' },
+    { key: 'peak_power_va', label: '峰值功率(VA)', type: 'number' },
+    { key: 'overload', label: '过载能力', type: 'text' },
+    { key: 'grid_output_voltage', label: '并网输出电压', type: 'text' },
+    { key: 'grid_voltage_range', label: '馈入电网电压范围', type: 'text' },
+    { key: 'grid_freq_range', label: '馈入电网频率范围', type: 'text' },
+    { key: 'rated_output_current', label: '标称输出电流', type: 'text' },
+    { key: 'power_factor', label: '功率因数', type: 'text' },
+    { key: 'max_efficiency', label: '最大转换效率(%)', type: 'number' },
+    { key: 'battery_voltage', label: '电池额定电压', type: 'text' },
+    { key: 'bulk_charge_voltage', label: '恒压充电电压', type: 'text' },
+    { key: 'float_charge_voltage', label: '浮充充电电压', type: 'text' },
+    { key: 'pv_charge_mode', label: 'PV 充电方式', type: 'text' },
+    { key: 'pv_max_input_power', label: 'PV 最大输入功率', type: 'text' },
+    { key: 'mppt_voltage_range', label: 'MPPT 输入电压范围', type: 'text' },
+    { key: 'mppt_best_voltage_range', label: '最佳 Vmp 工作范围', type: 'text' },
+    { key: 'pv_max_input_voltage', label: '最大 PV 输入电压', type: 'text' },
+    { key: 'pv_max_input_current', label: '最大 PV 输入电流', type: 'text' },
+    { key: 'pv_max_charge_current', label: '最大 PV 充电电流', type: 'text' },
+    { key: 'grid_max_charge_current', label: '最大市电充电电流', type: 'text' },
+    { key: 'max_charge_current', label: '最大充电电流', type: 'text' },
+    { key: 'lcd', label: 'LCD 显示', type: 'text' },
+    { key: 'rs232', label: 'RS232', type: 'text' },
+    { key: 'comm_slot', label: '扩展插槽通讯接口', type: 'text' },
+    { key: 'parallel', label: '并机接口', type: 'text' },
+    { key: 'operating_temp', label: '运行环境温度', type: 'text' },
+    { key: 'operating_humidity', label: '运行环境湿度', type: 'text' },
+    { key: 'storage_temp', label: '储存温度', type: 'text' },
+    { key: 'altitude', label: '海拔', type: 'text' },
+    { key: 'noise', label: '噪音', type: 'text' },
+    { key: 'certification', label: '标准认证', type: 'text' },
   ],
   battery: [
     { key: 'capacity_kwh', label: '容量(kWh)', type: 'number' },
@@ -347,7 +387,7 @@ onMounted(loadOptions);
           <el-col :span="12"><el-form-item :label="$t('成本价')"><el-input-number v-model="productForm.cost_price" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
         </el-row>
         <el-form-item v-if="specFields.length" :label="$t('规格参数')">
-          <el-row :gutter="12" style="width:100%">
+          <el-row :gutter="12" style="width:100%;max-height:320px;overflow:auto">
             <el-col v-for="field in specFields" :key="field.key" :span="8">
               <div class="muted" style="margin-bottom:4px">{{ $t(field.label) }}</div>
               <el-input v-if="field.type === 'text'" v-model="specForm[field.key]" />

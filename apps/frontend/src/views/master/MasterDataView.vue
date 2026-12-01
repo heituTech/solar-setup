@@ -6,6 +6,7 @@ import { useAuthStore } from '@/stores/auth';
 import { money } from '@/utils/format';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
+import PhoneInput from '@/components/PhoneInput.vue';
 
 const auth = useAuthStore();
 const canEdit = computed(() => auth.role === 'admin');
@@ -44,9 +45,9 @@ const CONFIGS = {
     ],
     fields: [
       { key: 'name', label: '供应商名称', required: true },
-      { key: 'contact', label: '销售联系人' }, { key: 'phone', label: '销售电话' },
+      { key: 'contact', label: '销售联系人' }, { key: 'phone', label: '销售电话', type: 'phone' },
       { key: 'email', label: '销售邮箱' },
-      { key: 'service_contact', label: '售后联系人' }, { key: 'service_phone', label: '售后电话' },
+      { key: 'service_contact', label: '售后联系人' }, { key: 'service_phone', label: '售后电话', type: 'phone' },
       { key: 'service_email', label: '售后邮箱' },
       { key: 'address', label: '地址' },
     ],
@@ -175,6 +176,7 @@ onMounted(async () => { await loadOptions(); });
             <el-option v-for="item in fieldOptions(field)" :key="item.value" :value="item.value" :label="$t(item.label)" />
           </el-select>
           <el-input-number v-else-if="field.type === 'number'" v-model="form[field.key]" :min="0" :precision="2" style="width:100%" />
+          <PhoneInput v-else-if="field.type === 'phone'" v-model="form[field.key]" :placeholder="$t('请输入手机号')" />
           <el-input v-else v-model="form[field.key]" />
         </el-form-item>
       </el-form>

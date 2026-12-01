@@ -40,7 +40,8 @@ watch(() => props.modelValue, (value) => {
 }, { immediate: true });
 
 watch([code, number], () => {
-  const digits = String(number.value || '').replace(/\D/g, '');
+  // 去掉国内号码的拨号前缀 0，统一存为 +区号 + 号码
+  const digits = String(number.value || '').replace(/\D/g, '').replace(/^0+/, '');
   emit('update:modelValue', digits ? `${code.value}${digits}` : '');
 });
 </script>

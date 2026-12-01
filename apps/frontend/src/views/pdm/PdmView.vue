@@ -390,8 +390,8 @@ onMounted(loadOptions);
 
     <el-tabs v-model="active" type="border-card">
       <el-tab-pane :label="$t('产品物料')" name="products" />
-      <el-tab-pane :label="$t('套餐')" name="packages" />
       <el-tab-pane :label="$t('产品组合')" name="combinations" />
+      <el-tab-pane :label="$t('套餐')" name="packages" />
     </el-tabs>
 
     <!-- 产品物料 -->

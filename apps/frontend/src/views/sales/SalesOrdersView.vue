@@ -174,7 +174,7 @@ onMounted(async () => { await loadOptions(); });
     </ScrollTable>
 
     <el-dialog v-model="dialog" :title="$t('门店开单（POS）')" width="860px">
-      <el-form label-width="90px">
+      <el-form label-position="top">
         <el-row :gutter="12">
           <el-col :span="8"><el-form-item :label="$t('客户姓名')"><el-input v-model="form.customer_name" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item :label="$t('联系电话')"><el-input v-model="form.customer_phone" /></el-form-item></el-col>
@@ -194,7 +194,7 @@ onMounted(async () => { await loadOptions(); });
                     :label="`${product.code} ${product.name}（${product.unit}）`" />
                 </el-select>
                 <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:120px" />
-                <el-input-number v-model="line.unit_price" :min="0" :precision="2" style="width:140px" />
+                <span style="width:140px;text-align:right">{{ money(line.unit_price) }}</span>
                 <span style="width:110px;text-align:right">{{ money(Number(line.qty) * Number(line.unit_price)) }}</span>
                 <el-button text type="danger" @click="removeLine(index)">{{ $t('删除') }}</el-button>
               </div>
@@ -234,7 +234,7 @@ onMounted(async () => { await loadOptions(); });
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('数量')"><el-input-number v-model="packagePick.qty" :min="1" :precision="0" style="width:100%" /></el-form-item>
-        <el-form-item :label="$t('单价')"><el-input-number v-model="packagePick.unit_price" :min="0" :precision="2" style="width:100%" /></el-form-item>
+        <el-form-item :label="$t('单价')"><span>{{ money(packagePick.unit_price) }}</span></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="packageDialog = false">{{ $t('取消') }}</el-button>

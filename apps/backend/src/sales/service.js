@@ -74,8 +74,8 @@ async function createOrder(db, payload, user) {
     const product = productMap.get(Number(item.product_id));
     if (!product) badRequest('product_not_found');
     const amount = qty(item.qty);
-    const unitPrice = item.unit_price === undefined || item.unit_price === null
-      ? Number(product.sale_price) : money(item.unit_price, 0);
+    // 单价以产品资料为准，销售开单不允许改价
+    const unitPrice = Number(product.sale_price);
     const isPackage = product.product_type === 'package';
     const components = isPackage ? (snapshotMap.get(Number(product.id)) || []) : [];
     if (isPackage && !components.length) badRequest('package_has_no_bom');

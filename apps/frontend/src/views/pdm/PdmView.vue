@@ -11,8 +11,8 @@ const options = ref({ suppliers: [], product_categories: [], products: [] });
 
 const productTableRef = ref(null);
 const packageTableRef = ref(null);
-const productState = reactive({ keyword: '' });
-const packageState = reactive({ keyword: '' });
+const productState = reactive({ keyword: '', category: '', product_type: '', status: '' });
+const packageState = reactive({ keyword: '', status: '' });
 
 // 按产品分类展示不同的结构化规格字段，落到 products.spec_json
 const SPEC_SCHEMA = {
@@ -149,11 +149,20 @@ const supplierName = (id) => (options.value.suppliers.find((item) => item.id ===
 async function loadOptions() { options.value = await get('/master/options'); }
 
 function fetchProducts({ page, page_size }) {
-  return get(`/pdm/products?exclude_package=1&page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(productState.keyword)}`);
+  const query = new URLSearchParams({ page, page_size });
+  query.set('exclude_package', '1');
+  if (productState.keyword) query.set('keyword', productState.keyword);
+  if (productState.category) query.set('category', productState.category);
+  if (productState.product_type) query.set('product_type', productState.product_type);
+  if (productState.status) query.set('status', productState.status);
+  return get(`/pdm/products?${query.toString()}`);
 }
 
 function fetchPackages({ page, page_size }) {
-  return get(`/pdm/packages?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(packageState.keyword)}`);
+  const query = new URLSearchParams({ page, page_size });
+  if (packageState.keyword) query.set('keyword', packageState.keyword);
+  if (packageState.status) query.set('status', packageState.status);
+  return get(`/pdm/packages?${query.toString()}`);
 }
 
 function loadProducts() { productTableRef.value?.reload(); }
@@ -305,7 +314,7 @@ async function togglePackage(row) {
 
 // ---------------- 产品组合 ----------------
 const comboTableRef = ref(null);
-const comboState = reactive({ keyword: '' });
+const comboState = reactive({ keyword: '', status: '' });
 const comboDialog = ref(false);
 const comboEditingId = ref(null);
 const comboForm = ref({});
@@ -321,7 +330,10 @@ const comboCost = computed(() => Math.round(comboLines.value.reduce((sum, line) 
 }, 0) * 100) / 100);
 
 function fetchCombos({ page, page_size }) {
-  return get(`/pdm/combinations?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(comboState.keyword)}`);
+  const query = new URLSearchParams({ page, page_size });
+  if (comboState.keyword) query.set('keyword', comboState.keyword);
+  if (comboState.status) query.set('status', comboState.status);
+  return get(`/pdm/combinations?${query.toString()}`);
 }
 function loadCombos() { comboTableRef.value?.reload(); }
 
@@ -397,8 +409,20 @@ onMounted(loadOptions);
     <!-- 产品物料 -->
     <template v-if="active === 'products'">
       <div class="filters mt12">
-        <el-input v-model="productState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px"
+        <el-input v-model="productState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:220px"
           @keyup.enter="loadProducts" />
+        <el-select v-model="productState.category" :placeholder="$t('分类')" clearable style="width:140px" @change="loadProducts">
+          <el-option v-for="item in options.product_categories.filter((c) => !['package', 'combination'].includes(c.value))"
+            :key="item.value" :label="$t(item.label)" :value="item.value" />
+        </el-select>
+        <el-select v-model="productState.product_type" :placeholder="$t('产品类型')" clearable style="width:130px" @change="loadProducts">
+          <el-option :label="$t('物料')" value="material" />
+          <el-option :label="$t('服务')" value="service" />
+        </el-select>
+        <el-select v-model="productState.status" :placeholder="$t('状态')" clearable style="width:110px" @change="loadProducts">
+          <el-option :label="$t('启用')" value="active" />
+          <el-option :label="$t('停用')" value="inactive" />
+        </el-select>
         <el-button @click="loadProducts">{{ $t('查询') }}</el-button>
       </div>
       <ScrollTable ref="productTableRef" :loader="fetchProducts" height="calc(100vh - 360px)">
@@ -440,8 +464,12 @@ onMounted(loadOptions);
     <!-- 套餐 -->
     <template v-else-if="active === 'packages'">
       <div class="filters mt12">
-        <el-input v-model="packageState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px"
+        <el-input v-model="packageState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:220px"
           @keyup.enter="loadPackages" />
+        <el-select v-model="packageState.status" :placeholder="$t('状态')" clearable style="width:110px" @change="loadPackages">
+          <el-option :label="$t('启用')" value="active" />
+          <el-option :label="$t('停用')" value="inactive" />
+        </el-select>
         <el-button @click="loadPackages">{{ $t('查询') }}</el-button>
       </div>
       <ScrollTable ref="packageTableRef" :loader="fetchPackages" height="calc(100vh - 360px)">
@@ -479,8 +507,12 @@ onMounted(loadOptions);
     <!-- 产品组合 -->
     <template v-else>
       <div class="filters mt12">
-        <el-input v-model="comboState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px"
+        <el-input v-model="comboState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:220px"
           @keyup.enter="loadCombos" />
+        <el-select v-model="comboState.status" :placeholder="$t('状态')" clearable style="width:110px" @change="loadCombos">
+          <el-option :label="$t('启用')" value="active" />
+          <el-option :label="$t('停用')" value="inactive" />
+        </el-select>
         <el-button @click="loadCombos">{{ $t('查询') }}</el-button>
       </div>
       <ScrollTable ref="comboTableRef" :loader="fetchCombos" height="calc(100vh - 360px)">

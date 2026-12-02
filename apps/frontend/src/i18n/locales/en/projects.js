@@ -7,6 +7,8 @@ export default {
   合同金额: 'Contract Amount',
   客户档案: 'Customer Profiles',
   新增客户: 'Add Customer',
+  创建人: 'Created By',
+  仅本人可编辑: 'Owner only',
   来源: 'Source',
   门店: 'Store',
   转介绍: 'Referral',

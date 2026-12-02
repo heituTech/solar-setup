@@ -97,10 +97,14 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <el-table-column :label="$t('来源')" width="100">
         <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
       </el-table-column>
+      <el-table-column prop="created_by_name" :label="$t('创建人')" width="120">
+        <template #default="{ row }">{{ row.created_by_name || '-' }}</template>
+      </el-table-column>
       <el-table-column prop="remark" :label="$t('备注')" min-width="180" />
       <el-table-column :label="$t('操作')" width="90" fixed="right">
         <template #default="{ row }">
-          <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
+          <el-button v-if="!row.masked" size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
+          <span v-else class="muted">{{ $t('仅本人可编辑') }}</span>
         </template>
       </el-table-column>
     </ScrollTable>

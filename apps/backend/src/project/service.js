@@ -36,6 +36,20 @@ function assertStatus(project, allowed) {
 // ---------------------------------------------------------------------------
 // 客户（project 域）
 // ---------------------------------------------------------------------------
+/** 店员仅能查看本人创建客户档案的完整姓名与电话，其余记录脱敏。 */
+function maskCustomerForClerk(item, user) {
+  if (user.role !== 'store_clerk') return item;
+  if (item.created_by && Number(item.created_by) === Number(user.id)) return item;
+  const name = String(item.name || '');
+  const phone = String(item.phone || '');
+  return {
+    ...item,
+    name: name ? `${name.slice(0, 1)}***` : name,
+    phone: phone ? `${'*'.repeat(Math.max(0, phone.length - 2))}${phone.slice(-2)}` : phone,
+    masked: true,
+  };
+}
+
 async function listCustomers(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
   const filter = storeFilter(user, 'c.store_id');
@@ -55,7 +69,7 @@ async function listCustomers(db, query, user) {
      ${clause} ORDER BY c.id DESC LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
-  return paged(items, total, page, pageSize);
+  return paged(items.map((item) => maskCustomerForClerk(item, user)), total, page, pageSize);
 }
 
 async function createCustomer(conn, payload, actor) {
@@ -65,11 +79,11 @@ async function createCustomer(conn, payload, actor) {
   if (!storeId) badRequest('store_required');
   const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
   const [inserted] = await conn.query(
-    `INSERT INTO customers (code, store_id, name, phone, email, address, source, owner_user_id, remark)
-     VALUES (?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO customers (code, store_id, name, phone, email, address, source, owner_user_id, created_by, created_by_name, remark)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     [code, storeId, name, str(payload.phone, { max: 40 }), str(payload.email, { max: 120 }),
       str(payload.address, { max: 255 }), str(payload.source, { max: 40 }) || 'store',
-      actor.id || null, str(payload.remark, { max: 500 })]
+      actor.id || null, actor.id || null, actor.name || null, str(payload.remark, { max: 500 })]
   );
   const [rows] = await conn.query('SELECT * FROM customers WHERE id = ?', [inserted.insertId]);
   await record(conn, {
@@ -85,6 +99,10 @@ async function updateCustomer(db, id, payload, user) {
   if (storeFilter(user, 'store_id').sql) {
     const filter = storeFilter(user, 'store_id');
     if (Number(rows[0].store_id) !== Number(filter.params[0])) fail('store_forbidden', 403);
+  }
+  // 店员只能编辑本人创建的客户档案
+  if (user.role === 'store_clerk' && Number(rows[0].created_by) !== Number(user.id)) {
+    fail('customer_forbidden', 403);
   }
   const allow = ['name', 'phone', 'email', 'address', 'remark'];
   const sets = [];

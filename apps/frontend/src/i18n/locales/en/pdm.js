@@ -160,4 +160,9 @@ export default {
   确认选择: 'Confirm Selection',
   请选择所有组件: 'Please select a component for every line',
   请选择所有成员: 'Please select a member for every line',
+  成本价已修改: 'Cost price changed',
+  '是否将销售价同步为 {price}？（成本 ÷ 0.7，毛利率 30%）':
+    'Sync the sale price to {price}? (cost ÷ 0.7, 30% gross margin)',
+  同步售价: 'Sync Sale Price',
+  保持原价: 'Keep Current Price',
 };

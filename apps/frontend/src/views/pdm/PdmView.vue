@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, put } from '@/api/client';
 import { money } from '@/utils/format';
+import { askSyncSalePrice } from '@/utils/pricing';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
 
@@ -172,6 +173,7 @@ function loadPackages() { packageTableRef.value?.reload(); }
 const productDialog = ref(false);
 const productEditingId = ref(null);
 const productForm = ref({});
+const lastCostPrice = ref(null);
 const specForm = ref({});
 const specFields = computed(() => SPEC_SCHEMA[productForm.value.category] || []);
 
@@ -186,6 +188,7 @@ function openProductCreate() {
   productForm.value = blankProduct();
   specForm.value = {};
   productEditingId.value = null;
+  lastCostPrice.value = 0;
   productDialog.value = true;
 }
 
@@ -201,7 +204,17 @@ async function openProductEdit(row) {
   };
   specForm.value = detail.spec_json || {};
   productEditingId.value = row.id;
+  lastCostPrice.value = Number(detail.cost_price || 0);
   productDialog.value = true;
+}
+
+/** 成本价变更后询问是否按 30% 毛利率同步售价；手动改售价不触发。 */
+async function onCostPriceChange(value) {
+  const cost = Number(value) || 0;
+  if (cost === Number(lastCostPrice.value || 0)) return;
+  lastCostPrice.value = cost;
+  const suggested = await askSyncSalePrice(cost);
+  if (suggested !== null) productForm.value.sale_price = suggested;
 }
 
 async function saveProduct() {
@@ -787,7 +800,7 @@ onMounted(loadOptions);
         <el-form-item :label="$t('规格')"><el-input v-model="productForm.spec" /></el-form-item>
         <el-row :gutter="12">
           <el-col :span="12"><el-form-item :label="$t('销售价')"><el-input-number v-model="productForm.sale_price" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
-          <el-col :span="12"><el-form-item :label="$t('成本价')"><el-input-number v-model="productForm.cost_price" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item :label="$t('成本价')"><el-input-number v-model="productForm.cost_price" :min="0" :precision="2" style="width:100%" @change="onCostPriceChange" /></el-form-item></el-col>
         </el-row>
         <el-form-item v-if="specFields.length" :label="$t('规格参数')">
           <el-row :gutter="12" style="width:100%;max-height:320px;overflow:auto">

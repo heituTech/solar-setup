@@ -253,7 +253,12 @@ const packageGroupLines = (group) => packageLines.value
   .map((line, index) => ({ line, index }))
   .filter(({ line }) => line.group === group);
 
-const componentMap = computed(() => new Map((options.value.products || []).map((item) => [Number(item.id), item])));
+const pickedProducts = ref(new Map());
+const componentMap = computed(() => {
+  const map = new Map((options.value.products || []).map((item) => [Number(item.id), item]));
+  for (const [id, product] of pickedProducts.value) if (!map.has(Number(id))) map.set(Number(id), product);
+  return map;
+});
 const bomCost = computed(() => Math.round(packageLines.value.reduce((sum, line) => {
   const product = componentMap.value.get(Number(line.component_product_id));
   return sum + (product ? Number(product.cost_price) * Number(line.qty || 0) : 0);
@@ -295,6 +300,8 @@ function removeComponent(index) { packageLines.value.splice(index, 1); }
 
 async function savePackage() {
   if (!packageForm.value.name) return ElMessage.warning(t('请填写产品名称'));
+  if (!packageLines.value.length) return ElMessage.warning(t('至少添加一个组件'));
+  if (packageLines.value.some((line) => !line.component_product_id)) return ElMessage.warning(t('请选择所有组件'));
   const lines = packageLines.value.filter((line) => line.component_product_id && Number(line.qty) > 0);
   if (!lines.length) return ElMessage.warning(t('至少添加一个组件'));
   const hasCombination = lines.some(
@@ -373,6 +380,8 @@ function removeComboItem(index) { comboLines.value.splice(index, 1); }
 
 async function saveCombo() {
   if (!comboForm.value.name) return ElMessage.warning(t('请填写产品名称'));
+  if (!comboLines.value.length) return ElMessage.warning(t('至少添加一个成员'));
+  if (comboLines.value.some((line) => !line.component_product_id)) return ElMessage.warning(t('请选择所有成员'));
   const lines = comboLines.value.filter((line) => line.component_product_id && Number(line.qty) > 0);
   if (!lines.length) return ElMessage.warning(t('至少添加一个成员'));
   const payload = {
@@ -407,6 +416,7 @@ const pickerMode = ref('package');
 const pickerGroup = ref('product');
 const pickerCategory = ref('');
 const pickerIndex = ref(-1);
+const pickerSelectedId = ref(null);
 const pickerRows = ref([]);
 const pickerTotal = ref(0);
 const pickerPage = ref(1);
@@ -444,6 +454,7 @@ async function fetchPicker() {
     const data = await get(`/pdm/products?${query.toString()}`);
     pickerRows.value = data.items || [];
     pickerTotal.value = Number(data.total || 0);
+    pickerSelectedId.value = null;
   } catch (error) {
     pickerRows.value = [];
     pickerTotal.value = 0;
@@ -472,13 +483,26 @@ function openPicker(mode, index) {
   pickerIndex.value = index;
   pickerKeyword.value = '';
   pickerCategory.value = '';
+  pickerSelectedId.value = null;
   pickerGroup.value = (mode === 'package' && packageLines.value[index]?.group) || 'product';
   pickerVisible.value = true;
   reloadPicker();
 }
+function selectPickerRow(row) { pickerSelectedId.value = row.id; }
+function pickerRowClass({ row }) {
+  return row.id === pickerSelectedId.value ? 'picker-selected' : '';
+}
+function confirmPicker() {
+  const row = pickerRows.value.find((item) => item.id === pickerSelectedId.value);
+  if (!row) return ElMessage.warning(t('请选择组件'));
+  choosePicker(row);
+}
 function choosePicker(row) {
   const lines = pickerMode.value === 'package' ? packageLines.value : comboLines.value;
   if (lines[pickerIndex.value]) lines[pickerIndex.value].component_product_id = row.id;
+  const next = new Map(pickedProducts.value);
+  next.set(Number(row.id), row);
+  pickedProducts.value = next;
   pickerVisible.value = false;
 }
 
@@ -650,9 +674,10 @@ onMounted(loadOptions);
         <el-form-item :label="$t('组合成员')">
           <div style="width:100%">
             <div v-for="(line, index) in comboLines" :key="index" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
-              <el-input :model-value="componentLabel(line.component_product_id)" readonly
-                :placeholder="$t('选择组件')" style="flex:1" />
-              <el-button @click="openPicker('combo', index)">{{ $t('选择') }}</el-button>
+              <el-button class="picker-btn" :class="{ 'is-empty': !line.component_product_id }"
+                @click="openPicker('combo', index)">
+                {{ line.component_product_id ? componentLabel(line.component_product_id) : $t('选择组件') }}
+              </el-button>
               <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:130px" />
               <span style="width:110px;text-align:right" class="muted">
                 {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
@@ -678,7 +703,8 @@ onMounted(loadOptions);
           <el-option v-for="item in pickerCategoryOptions" :key="item.value" :value="item.value" :label="$t(item.label)" />
         </el-select>
       </div>
-      <el-table v-loading="pickerLoading" :data="pickerRows" height="340" highlight-current-row @row-click="choosePicker">
+      <el-table v-loading="pickerLoading" :data="pickerRows" height="340" highlight-current-row
+        :row-class-name="pickerRowClass" @row-click="selectPickerRow">
         <el-table-column prop="code" :label="$t('编码')" width="110" />
         <el-table-column prop="name" :label="$t('产品名称')" min-width="220" />
         <el-table-column :label="$t('分类')" width="120">
@@ -689,7 +715,7 @@ onMounted(loadOptions);
           <template #default="{ row }">{{ money(row.cost_price) }}</template>
         </el-table-column>
       </el-table>
-      <div style="display:flex;justify-content:flex-end;margin-top:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px">
         <el-pagination
           v-model:current-page="pickerPage"
           :page-size="pickerPageSize"
@@ -698,6 +724,10 @@ onMounted(loadOptions);
           small
           @current-change="fetchPicker"
         />
+        <div>
+          <el-button @click="pickerVisible = false">{{ $t('取消') }}</el-button>
+          <el-button type="primary" :disabled="!pickerSelectedId" @click="confirmPicker">{{ $t('确认选择') }}</el-button>
+        </div>
       </div>
     </el-dialog>
 
@@ -780,9 +810,10 @@ onMounted(loadOptions);
               <div class="pkg-group-title">{{ $t(group.label) }}</div>
               <div v-for="{ line, index } in packageGroupLines(group.key)" :key="index"
                 style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
-                <el-input :model-value="componentLabel(line.component_product_id)" readonly
-                  :placeholder="$t('选择组件')" style="flex:1" />
-                <el-button @click="openPicker('package', index)">{{ $t('选择') }}</el-button>
+                <el-button class="picker-btn" :class="{ 'is-empty': !line.component_product_id }"
+                  @click="openPicker('package', index)">
+                  {{ line.component_product_id ? componentLabel(line.component_product_id) : $t('选择组件') }}
+                </el-button>
                 <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:130px" />
                 <span style="width:110px;text-align:right" class="muted">
                   {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
@@ -811,4 +842,8 @@ onMounted(loadOptions);
 <style scoped>
 .pkg-group { margin-bottom: 10px; }
 .pkg-group-title { font-weight: 600; font-size: 13px; color: #606266; margin-bottom: 6px; }
+.picker-btn { flex: 1; min-width: 0; justify-content: flex-start; }
+.picker-btn.is-empty { color: #a8abb2; }
+.picker-btn :deep(span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:deep(.el-table .picker-selected td) { background: var(--el-color-primary-light-9); }
 </style>

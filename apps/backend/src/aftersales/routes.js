@@ -117,11 +117,21 @@ async function listEngineers(ctx) {
   ctx.body = { items: await service.listEngineers(ctx.app.db) };
 }
 
+async function listCustomers(ctx) {
+  ctx.body = await service.listCustomerOptions(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+async function customerWarranty(ctx) {
+  ctx.body = await service.customerWarranty(ctx.app.db, Number(ctx.params.id), ctx.state.user);
+}
+
 function mount(router, app) {
   const base = '/pv/api/erp/aftersales';
 
   router.get(`${base}/summary`, app.auth, staff, summary);
   router.get(`${base}/engineers`, app.auth, staff, listEngineers);
+  router.get(`${base}/customers`, app.auth, staff, listCustomers);
+  router.get(`${base}/customers/:id/warranty`, app.auth, staff, customerWarranty);
 
   router.get(`${base}/requests`, app.auth, staff, listRequests);
   router.get(`${base}/requests/:id`, app.auth, staff, getRequestDetail);

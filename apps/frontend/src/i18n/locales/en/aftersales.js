@@ -35,10 +35,20 @@ export default {
 
   // 新建服务请求
   '新建服务请求': 'New Service Request',
-  '客户姓名': 'Customer Name',
-  '关联项目ID': 'Related Project ID',
+  '客户档案': 'Customer Profile',
+  '搜索客户编码 / 姓名 / 电话': 'Search code / name / phone',
+  '质保/售后服务': 'Warranty / After-sales',
+  '有效期内': 'In warranty',
+  '无有效期内的质保': 'No active warranty',
+  '质保中': 'In warranty',
+  '已过期': 'Expired',
+  '未登记质保': 'No warranty record',
+  '剩余 {days} 天': '{days} days left',
+  '该客户暂无项目记录': 'No projects for this customer',
+  '关联项目': 'Related Project',
   '可留空': 'Optional',
   '问题描述': 'Issue Description',
+  '请选择客户档案': 'Please select a customer profile',
 
   // 派工
   '计划时间': 'Scheduled Time',
@@ -61,8 +71,7 @@ export default {
   '审核意见': 'Review Note',
 
   // 提示信息
-  '请填写客户姓名': 'Please enter the customer name',
-  '服务请求 {requestNo} 已创建': 'Service request {requestNo} created',
+  '请填写客户姓名': 'Please enter the customer name',  '服务请求 {requestNo} 已创建': 'Service request {requestNo} created',
   '创建失败': 'Failed to create',
   '请选择工程师': 'Please select an engineer',
   '已派工：{orderNo}': 'Dispatched: {orderNo}',

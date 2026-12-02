@@ -432,6 +432,7 @@ async function createQuote(db, projectId, payload, user) {
           product_code: line.product_code,
           product_name: line.product_name,
           unit: line.unit,
+          product_type: line.product_type,
           qty: Math.round(Number(line.qty) * qtyValue * 1000) / 1000,
         }))
         : null,

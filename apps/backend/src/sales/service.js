@@ -255,10 +255,13 @@ async function createOrderFromQuote(db, payload, user) {
 
   const precheckItems = [];
   for (const line of lines) {
+    // 服务类不占库存
+    if (line.item_type === 'service') continue;
     const components = (line.item_type === 'package' || line.item_type === 'combination')
       ? line.package_components : null;
     if (components && components.length) {
       for (const component of components) {
+        if (component.product_type === 'service') continue;
         precheckItems.push({ product_id: component.product_id, qty: Number(component.qty) });
       }
     } else {

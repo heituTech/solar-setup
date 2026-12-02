@@ -233,10 +233,25 @@ async function toggleProduct(row) {
 }
 
 // ---------------- 套餐 ----------------
+const PACKAGE_GROUPS = [
+  { key: 'product', label: '产品' },
+  { key: 'service', label: '服务' },
+  { key: 'combination', label: '产品组合' },
+];
 const packageDialog = ref(false);
 const packageEditingId = ref(null);
 const packageForm = ref({});
 const packageLines = ref([]);
+
+function groupOfProduct(product) {
+  if (!product) return null;
+  if (product.product_type === 'combination') return 'combination';
+  if (product.product_type === 'service') return 'service';
+  return 'product';
+}
+const packageGroupLines = (group) => packageLines.value
+  .map((line, index) => ({ line, index }))
+  .filter(({ line }) => line.group === group);
 
 const componentMap = computed(() => new Map((options.value.products || []).map((item) => [Number(item.id), item])));
 const bomCost = computed(() => Math.round(packageLines.value.reduce((sum, line) => {
@@ -255,7 +270,7 @@ function blankPackage() {
 
 function openPackageCreate() {
   packageForm.value = blankPackage();
-  packageLines.value = [{ component_product_id: null, qty: 1 }];
+  packageLines.value = [];
   packageEditingId.value = null;
   packageDialog.value = true;
 }
@@ -267,14 +282,15 @@ async function openPackageEdit(row) {
     spec: detail.spec || '', sale_price: Number(detail.sale_price || 0),
   };
   packageLines.value = (detail.components || []).map((line) => ({
-    component_product_id: line.component_product_id, qty: Number(line.qty || 1),
+    component_product_id: line.component_product_id,
+    qty: Number(line.qty || 1),
+    group: groupOfProduct({ product_type: line.component_product_type }),
   }));
-  if (!packageLines.value.length) packageLines.value = [{ component_product_id: null, qty: 1 }];
   packageEditingId.value = row.id;
   packageDialog.value = true;
 }
 
-function addComponent() { packageLines.value.push({ component_product_id: null, qty: 1 }); }
+function addComponent(group) { packageLines.value.push({ component_product_id: null, qty: 1, group }); }
 function removeComponent(index) { packageLines.value.splice(index, 1); }
 
 async function savePackage() {
@@ -392,10 +408,15 @@ async function toggleCombo(row) {
 const pickerVisible = ref(false);
 const pickerKeyword = ref('');
 const pickerMode = ref('package');
+const pickerGroup = ref('product');
 const pickerIndex = ref(-1);
 
-const pickerList = computed(() => (pickerMode.value === 'package'
-  ? packageComponentProducts.value : comboProducts.value));
+const pickerList = computed(() => {
+  if (pickerMode.value === 'package') {
+    return packageComponentProducts.value.filter((item) => groupOfProduct(item) === pickerGroup.value);
+  }
+  return comboProducts.value;
+});
 const pickerRows = computed(() => {
   const keyword = pickerKeyword.value.trim().toLowerCase();
   if (!keyword) return pickerList.value;
@@ -412,6 +433,7 @@ function openPicker(mode, index) {
   pickerMode.value = mode;
   pickerIndex.value = index;
   pickerKeyword.value = '';
+  pickerGroup.value = (mode === 'package' && packageLines.value[index]?.group) || 'product';
   pickerVisible.value = true;
 }
 function choosePicker(row) {
@@ -700,17 +722,21 @@ onMounted(loadOptions);
         <el-form-item :label="$t('说明')"><el-input v-model="packageForm.spec" /></el-form-item>
         <el-form-item :label="$t('组件清单')">
           <div style="width:100%">
-            <div v-for="(line, index) in packageLines" :key="index" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
-              <el-input :model-value="componentLabel(line.component_product_id)" readonly
-                :placeholder="$t('选择组件')" style="flex:1" />
-              <el-button @click="openPicker('package', index)">{{ $t('选择') }}</el-button>
-              <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:130px" />
-              <span style="width:110px;text-align:right" class="muted">
-                {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
-              </span>
-              <el-button text type="danger" @click="removeComponent(index)">{{ $t('删除') }}</el-button>
+            <div v-for="group in PACKAGE_GROUPS" :key="group.key" class="pkg-group">
+              <div class="pkg-group-title">{{ $t(group.label) }}</div>
+              <div v-for="{ line, index } in packageGroupLines(group.key)" :key="index"
+                style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
+                <el-input :model-value="componentLabel(line.component_product_id)" readonly
+                  :placeholder="$t('选择组件')" style="flex:1" />
+                <el-button @click="openPicker('package', index)">{{ $t('选择') }}</el-button>
+                <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:130px" />
+                <span style="width:110px;text-align:right" class="muted">
+                  {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
+                </span>
+                <el-button text type="danger" @click="removeComponent(index)">{{ $t('删除') }}</el-button>
+              </div>
+              <el-button text type="primary" @click="addComponent(group.key)">+ {{ $t(group.label) }}</el-button>
             </div>
-            <el-button text type="primary" @click="addComponent">+ {{ $t('添加组件') }}</el-button>
           </div>
         </el-form-item>
         <el-row :gutter="12">
@@ -727,3 +753,8 @@ onMounted(loadOptions);
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.pkg-group { margin-bottom: 10px; }
+.pkg-group-title { font-weight: 600; font-size: 13px; color: #606266; margin-bottom: 6px; }
+</style>

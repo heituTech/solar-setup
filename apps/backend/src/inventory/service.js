@@ -107,12 +107,17 @@ async function checkAvailability(db, storeId, items) {
     if (!productId) badRequest('product_required');
     const product = productMap.get(productId);
     if (!product) badRequest('product_not_found');
+    // 服务类不计库存（套餐/组合中的服务项同样跳过）
+    if (product.product_type === 'service') continue;
     const lineQty = qty(item.qty);
     const components = product.product_type === 'package' || product.product_type === 'combination'
       ? (snapshotMap.get(productId) || [])
       : [];
     if (components.length) {
-      for (const component of components) addRequired(component.product_id, Number(component.qty) * lineQty);
+      for (const component of components) {
+        if (component.product_type === 'service') continue;
+        addRequired(component.product_id, Number(component.qty) * lineQty);
+      }
     } else {
       addRequired(productId, lineQty);
     }

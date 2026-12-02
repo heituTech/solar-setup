@@ -107,16 +107,27 @@ async function getRequest(db, id, user) {
 async function createRequest(db, payload, user) {
   const actor = actorOfUser(user);
   return withTransaction(db, async (conn) => {
-    const storeId = isAdmin(user) && payload.store_id ? Number(payload.store_id) : user.store_id;
-    if (!storeId) badRequest('store_required');
+    // 必须选择已有客户档案，姓名/电话以档案为准
+    const customerId = Number(payload.customer_id);
+    if (!customerId) badRequest('customer_required');
+    const [customers] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
+    if (!customers.length) badRequest('customer_not_found');
+    const customer = customers[0];
+    assertStore(user, customer.store_id);
 
     let project = null;
     if (payload.project_id) {
       project = await projectService.getProjectRaw(conn, Number(payload.project_id));
       assertStore(user, project.store_id);
+      if (project.customer_id && Number(project.customer_id) !== customerId) {
+        badRequest('project_customer_mismatch');
+      }
     }
-    const customerName = str(payload.customer_name, { max: 80 }) || (project && project.customer_name);
-    if (!customerName) badRequest('customer_required');
+
+    const storeId = isAdmin(user)
+      ? (payload.store_id ? Number(payload.store_id) : customer.store_id)
+      : user.store_id;
+    if (!storeId) badRequest('store_required');
 
     const requestNo = await nextCode(conn, 'service_request', 'SR', { period: dayPeriod(), separator: '-', width: 4 });
     const [res] = await conn.query(
@@ -125,9 +136,7 @@ async function createRequest(db, payload, user) {
         source, category, priority, title, description, status, created_by, created_by_name)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
-        requestNo, storeId, project ? project.customer_id || null : payload.customer_id || null,
-        customerName,
-        str(payload.customer_phone, { max: 30 }) || (project && project.customer_phone) || null,
+        requestNo, storeId, customer.id, customer.name, customer.phone || null,
         project ? project.id : null,
         str(payload.source, { max: 20 }) || 'phone',
         str(payload.category, { max: 20 }) || 'repair',
@@ -137,10 +146,77 @@ async function createRequest(db, payload, user) {
         'pending', actor.id, actor.name,
       ]
     );
-    const after = { request_no: requestNo, customer_name: customerName, category: payload.category || 'repair', status: 'pending' };
+    const after = { request_no: requestNo, customer_id: customer.id, customer_name: customer.name, category: payload.category || 'repair', status: 'pending' };
     await record(conn, { module: MODULE, entity: 'service_request', entityId: res.insertId, action: 'create', actor, after });
     return { id: res.insertId, request_no: requestNo };
   });
+}
+
+/** 售后建单时检索本店客户档案。 */
+async function listCustomerOptions(db, query, user) {
+  const where = [];
+  const params = [];
+  if (isAdmin(user)) {
+    if (query.store_id) { where.push('c.store_id = ?'); params.push(Number(query.store_id)); }
+  } else if (isStoreRole(user)) {
+    where.push('c.store_id = ?');
+    params.push(user.store_id);
+  } else {
+    return { items: [] };
+  }
+  const keyword = str(query.keyword, { max: 80 });
+  if (keyword) {
+    where.push('(c.code LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)');
+    const like = `%${keyword}%`;
+    params.push(like, like, like);
+  }
+  const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const [rows] = await db.query(
+    `SELECT c.id, c.code, c.name, c.phone, c.address, c.store_id, s.name AS store_name
+     FROM customers c LEFT JOIN stores s ON s.id = c.store_id
+     ${clause} ORDER BY c.id DESC LIMIT 20`,
+    params
+  );
+  return { items: rows };
+}
+
+/** 客户名下项目及质保/售后服务有效期。 */
+async function customerWarranty(db, customerId, user) {
+  const [customers] = await db.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
+  if (!customers.length) notFound('customer_not_found');
+  const customer = customers[0];
+  assertStore(user, customer.store_id);
+
+  const [projects] = await db.query(
+    `SELECT p.id, p.project_no, p.status, p.capacity_kw, p.created_at,
+            w.warranty_no, w.start_date, w.end_date, w.scope,
+            w.status AS warranty_status
+     FROM projects p
+     LEFT JOIN warranties w ON w.project_id = p.id
+     WHERE p.customer_id = ?
+     ORDER BY p.id DESC`,
+    [customerId]
+  );
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const items = projects.map((row) => {
+    const end = row.end_date ? new Date(row.end_date) : null;
+    const active = Boolean(end) && row.warranty_status === 'active' && end >= today;
+    return {
+      ...row,
+      warranty_active: active,
+      warranty_days_left: active ? Math.ceil((end - today) / 86400000) : 0,
+    };
+  });
+  return {
+    customer: {
+      id: customer.id, code: customer.code, name: customer.name,
+      phone: customer.phone, address: customer.address,
+    },
+    projects: items,
+    has_active_warranty: items.some((item) => item.warranty_active),
+    active_project_id: (items.find((item) => item.warranty_active) || {}).id || null,
+  };
 }
 
 /** 派工：生成服务工单，并把请求置为已指派。 */
@@ -488,6 +564,7 @@ async function summary(db, user) {
 
 module.exports = {
   listRequests, getRequest, createRequest, assignRequest,
+  listCustomerOptions, customerWarranty,
   listOrders, getOrder, startOrder, completeOrder, addVisit,
   listClaims, createClaim, reviewClaim,
   listFeedback, createFeedback,

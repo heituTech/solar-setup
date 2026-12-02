@@ -365,7 +365,7 @@ async function expandComboLines(db, lines) {
     .map((line) => Number(line.product_id)))];
   if (!comboIds.length) return lines;
   const [members] = await db.query(
-    `SELECT b.parent_product_id, b.qty AS member_qty, c.id, c.code, c.name, c.unit, c.sale_price, c.cost_price
+    `SELECT b.parent_product_id, b.qty AS member_qty, c.id, c.code, c.name, c.unit, c.sale_price, c.cost_price, c.product_type
      FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
      WHERE b.bom_type = 'combination' AND b.parent_product_id IN (${comboIds.map(() => '?').join(',')})
      ORDER BY b.sort_order, b.id`,
@@ -387,6 +387,7 @@ async function expandComboLines(db, lines) {
         code: member.code,
         name: member.name,
         unit: member.unit,
+        product_type: member.product_type,
         qty: Math.round(qty * 1000) / 1000,
         sale_price: Number(member.sale_price),
         cost_price: Number(member.cost_price),
@@ -481,6 +482,7 @@ async function packageSnapshot(db, productIds) {
           product_code: leaf.code,
           product_name: leaf.name,
           unit: leaf.unit,
+          product_type: leaf.product_type,
           qty: leaf.qty,
         });
       }
@@ -490,7 +492,7 @@ async function packageSnapshot(db, productIds) {
   // 组合不能嵌套组合，直接读取其 BOM 即可
   if (combinationIds.length) {
     const [lines] = await db.query(
-      `SELECT b.parent_product_id, b.qty, c.id AS product_id, c.code, c.name, c.unit
+      `SELECT b.parent_product_id, b.qty, c.id AS product_id, c.code, c.name, c.unit, c.product_type
        FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
        WHERE b.bom_type = 'combination' AND b.parent_product_id IN (${combinationIds.map(() => '?').join(',')})
        ORDER BY b.sort_order, b.id`,
@@ -504,6 +506,7 @@ async function packageSnapshot(db, productIds) {
         product_code: line.code,
         product_name: line.name,
         unit: line.unit,
+        product_type: line.product_type,
         qty: Math.round(Number(line.qty) * 1000) / 1000,
       });
     }

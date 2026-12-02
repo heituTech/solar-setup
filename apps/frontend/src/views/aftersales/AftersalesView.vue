@@ -30,7 +30,11 @@ const PRIORITY = { low: '低', normal: '普通', high: '高', urgent: '紧急' }
 const ROLE_LABEL = { electrical_engineer: '电气工程师', structural_engineer: '结构工程师', construction_captain: '施工队长' };
 
 const reqDialog = ref(false);
-const reqForm = reactive({ customer_name: '', customer_phone: '', category: 'repair', priority: 'normal', title: '', description: '', project_id: null });
+const reqForm = reactive({ customer_id: null, project_id: null, category: 'repair', priority: 'normal', title: '', description: '' });
+const customerOptions = ref([]);
+const customerLoading = ref(false);
+const warranty = ref(null);
+const customerProjects = computed(() => warranty.value?.projects || []);
 const assignDialog = ref(false);
 const assignForm = reactive({ id: null, engineer_id: null, scheduled_at: '', description: '' });
 const completeDialog = ref(false);
@@ -73,12 +77,39 @@ async function loadEngineers() {
 }
 
 /* 服务请求 */
+async function searchCustomers(keyword) {
+  customerLoading.value = true;
+  try {
+    const data = await get(`/aftersales/customers?keyword=${encodeURIComponent(keyword || '')}`);
+    customerOptions.value = data.items || [];
+  } catch {
+    customerOptions.value = [];
+  } finally {
+    customerLoading.value = false;
+  }
+}
+
+async function onCustomerChange(id) {
+  reqForm.project_id = null;
+  warranty.value = null;
+  if (!id) return;
+  try {
+    warranty.value = await get(`/aftersales/customers/${id}/warranty`);
+    if (warranty.value?.active_project_id) reqForm.project_id = warranty.value.active_project_id;
+  } catch (error) {
+    ElMessage.error(error.message || t('加载失败'));
+  }
+}
+
 function openReq() {
-  Object.assign(reqForm, { customer_name: '', customer_phone: '', category: 'repair', priority: 'normal', title: '', description: '', project_id: null });
+  Object.assign(reqForm, { customer_id: null, project_id: null, category: 'repair', priority: 'normal', title: '', description: '' });
+  warranty.value = null;
+  customerOptions.value = [];
   reqDialog.value = true;
+  searchCustomers('');
 }
 async function submitReq() {
-  if (!reqForm.customer_name) return ElMessage.warning(t('请填写客户姓名'));
+  if (!reqForm.customer_id) return ElMessage.warning(t('请选择客户档案'));
   try {
     const data = await post('/aftersales/requests', reqForm);
     reqDialog.value = false;
@@ -260,11 +291,38 @@ onMounted(async () => { await loadEngineers(); await loadSummary(); });
     </el-tabs>
 
     <!-- 新建请求 -->
-    <el-dialog v-model="reqDialog" :title="$t('新建服务请求')" width="520px">
-      <el-form label-width="90px">
-        <el-form-item :label="$t('客户姓名')" required><el-input v-model="reqForm.customer_name" /></el-form-item>
-        <el-form-item :label="$t('联系电话')"><el-input v-model="reqForm.customer_phone" /></el-form-item>
-        <el-form-item :label="$t('关联项目ID')"><el-input v-model.number="reqForm.project_id" :placeholder="$t('可留空')" /></el-form-item>
+    <el-dialog v-model="reqDialog" :title="$t('新建服务请求')" width="560px">
+      <el-form label-width="100px">
+        <el-form-item :label="$t('客户档案')" required>
+          <el-select v-model="reqForm.customer_id" filterable remote reserve-keyword
+            :remote-method="searchCustomers" :loading="customerLoading"
+            :placeholder="$t('搜索客户编码 / 姓名 / 电话')" style="width:100%" @change="onCustomerChange">
+            <el-option v-for="item in customerOptions" :key="item.id" :value="item.id"
+              :label="`${item.code} ${item.name}${item.phone ? ' · ' + item.phone : ''}`" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="warranty" :label="$t('质保/售后服务')">
+          <div style="width:100%">
+            <el-tag :type="warranty.has_active_warranty ? 'success' : 'info'" size="small">
+              {{ warranty.has_active_warranty ? $t('有效期内') : $t('无有效期内的质保') }}
+            </el-tag>
+            <div v-for="item in customerProjects" :key="item.id" class="warranty-row">
+              <span class="warranty-no">{{ item.project_no }}</span>
+              <el-tag size="small" :type="item.warranty_active ? 'success' : 'info'">
+                {{ item.warranty_no ? (item.warranty_active ? $t('质保中') : $t('已过期')) : $t('未登记质保') }}
+              </el-tag>
+              <span v-if="item.end_date" class="muted">{{ item.start_date }} ~ {{ item.end_date }}</span>
+              <span v-if="item.warranty_active" class="muted">{{ $t('剩余 {days} 天', { days: item.warranty_days_left }) }}</span>
+            </div>
+            <div v-if="!customerProjects.length" class="muted">{{ $t('该客户暂无项目记录') }}</div>
+          </div>
+        </el-form-item>
+        <el-form-item :label="$t('关联项目')">
+          <el-select v-model="reqForm.project_id" clearable :placeholder="$t('可留空')" style="width:100%">
+            <el-option v-for="item in customerProjects" :key="item.id" :value="item.id"
+              :label="`${item.project_no}${item.warranty_active ? ' · ' + $t('质保中') : ''}`" />
+          </el-select>
+        </el-form-item>
         <el-form-item :label="$t('类型')">
           <el-select v-model="reqForm.category" style="width:100%">
             <el-option v-for="(label, value) in CATEGORY" :key="value" :label="$t(label)" :value="value" />
@@ -335,4 +393,12 @@ onMounted(async () => { await loadEngineers(); await loadSummary(); });
 
 <style scoped>
 .stat { color: #606266; font-size: 13px; margin-left: 12px; }
+.warranty-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 13px;
+}
+.warranty-no { font-weight: 600; }
 </style>

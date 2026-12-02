@@ -19,6 +19,40 @@ const issuesTableRef = ref(null);
 const movementsTableRef = ref(null);
 const materialProducts = computed(() => (options.value.products || []).filter((product) => product.product_type !== 'package'));
 
+// 新建领料单（门店店员/店长均可提交）
+const issueDialog = ref(false);
+const issueForm = reactive({ project_id: null, items: [], remark: '' });
+const projects = ref([]);
+const ISSUE_PROJECT_STATUS = ['contracted', 'material_issued', 'constructing'];
+
+async function openIssue() {
+  issueForm.project_id = null;
+  issueForm.items = [{ product_id: null, qty: 1 }];
+  issueForm.remark = '';
+  try {
+    const data = await get('/project/projects?page=1&page_size=200');
+    projects.value = (data.items || []).filter((project) => ISSUE_PROJECT_STATUS.includes(project.status));
+  } catch (error) {
+    projects.value = [];
+  }
+  issueDialog.value = true;
+}
+function addIssueLine() { issueForm.items.push({ product_id: null, qty: 1 }); }
+function removeIssueLine(index) { issueForm.items.splice(index, 1); }
+async function submitIssue() {
+  if (!issueForm.project_id) return ElMessage.warning(t('请选择项目工单'));
+  const items = issueForm.items
+    .filter((line) => line.product_id && Number(line.qty) > 0)
+    .map((line) => ({ product_id: line.product_id, qty: Number(line.qty) }));
+  if (!items.length) return ElMessage.warning(t('请选择领料产品'));
+  try {
+    await post('/inventory/issues', { project_id: issueForm.project_id, items, remark: issueForm.remark });
+    ElMessage.success(t('领料申请已提交'));
+    issueDialog.value = false;
+    await loadIssues();
+  } catch (error) { ElMessage.error(error.message); }
+}
+
 function fetchStocks({ page, page_size }) {
   const query = `page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(stocks.keyword)}&store_id=${stocks.store_id || ''}&low=${stocks.low}`;
   return get(`/inventory/stocks?${query}`);
@@ -108,6 +142,10 @@ onMounted(async () => {
       </el-tab-pane>
 
       <el-tab-pane :label="$t('领料单')" name="issues" lazy>
+        <div class="page-header">
+          <div class="muted">{{ $t('领料申请提交后由店长审批，审批通过并出库后扣减门店库存。') }}</div>
+          <el-button v-if="auth.canSell" type="primary" @click="openIssue">+ {{ $t('新建领料单') }}</el-button>
+        </div>
         <div class="filters">
           <el-input v-model="issues.keyword" :placeholder="$t('领料单号 / 项目编号')" clearable style="width:220px" @keyup.enter="loadIssues" />
           <el-select v-model="issues.status" :placeholder="$t('状态')" clearable style="width:130px" @change="loadIssues">
@@ -191,6 +229,35 @@ onMounted(async () => {
       <template #footer>
         <el-button @click="adjustDialog = false">{{ $t('取消') }}</el-button>
         <el-button type="primary" @click="submitAdjust">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="issueDialog" :title="$t('新建领料单')" width="680px">
+      <el-form label-position="top">
+        <el-form-item :label="$t('项目工单')" required>
+          <el-select v-model="issueForm.project_id" filterable style="width:100%" :placeholder="$t('选择项目工单')">
+            <el-option v-for="project in projects" :key="project.id" :value="project.id"
+              :label="`${project.project_no} ${project.customer_name}`" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="$t('领料明细')">
+          <div style="width:100%">
+            <div v-for="(line, index) in issueForm.items" :key="index" class="line-row" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
+              <el-select v-model="line.product_id" filterable :placeholder="$t('选择产品')" style="flex:1">
+                <el-option v-for="product in materialProducts" :key="product.id" :value="product.id"
+                  :label="`${product.code} ${product.name}（${product.unit}）`" />
+              </el-select>
+              <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:120px" />
+              <el-button text type="danger" @click="removeIssueLine(index)">{{ $t('删除') }}</el-button>
+            </div>
+            <el-button text type="primary" @click="addIssueLine">+ {{ $t('添加一行') }}</el-button>
+          </div>
+        </el-form-item>
+        <el-form-item :label="$t('备注')"><el-input v-model="issueForm.remark" type="textarea" :rows="2" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="issueDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" @click="submitIssue">{{ $t('提交领料') }}</el-button>
       </template>
     </el-dialog>
   </div>

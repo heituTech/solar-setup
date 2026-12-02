@@ -124,6 +124,20 @@ async function updateCustomer(db, id, payload, user) {
   return afterRows[0];
 }
 
+/** 管理员硬删除客户档案（历史项目/订单保留当时的客户快照）。 */
+async function deleteCustomer(db, id, user) {
+  const [rows] = await db.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) notFound('customer_not_found');
+  await withTransaction(db, async (conn) => {
+    await conn.query('DELETE FROM customers WHERE id = ?', [id]);
+    await record(conn, {
+      module: 'project', entity: 'customer', entityId: id, action: 'delete',
+      actor: { id: user.id, name: user.name }, before: rows[0],
+    });
+  });
+  return { ok: true };
+}
+
 // ---------------------------------------------------------------------------
 // 项目工单
 // ---------------------------------------------------------------------------
@@ -743,7 +757,7 @@ async function statusSummary(db, user) {
 
 module.exports = {
   STATUS,
-  listCustomers, createCustomer, updateCustomer,
+  listCustomers, createCustomer, updateCustomer, deleteCustomer,
   listProjects, getProjectRaw, getProject, getProjectByNo, getProjectBundle, createFromOrder,
   createOpportunity, updateProjectBasics,
   saveSurvey, submitSurvey,

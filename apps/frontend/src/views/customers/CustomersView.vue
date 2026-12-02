@@ -1,7 +1,7 @@
 <script setup>
 import { reactive, ref, onMounted } from 'vue';
-import { ElMessage } from 'element-plus';
-import { get, post, patch } from '@/api/client';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { get, post, patch, del } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
@@ -74,6 +74,22 @@ async function save() {
     saving.value = false;
   }
 }
+async function removeCustomer(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认删除客户「{name}」？该操作不可恢复。', { name: row.name }),
+      t('删除客户'),
+      { confirmButtonText: t('确认删除'), cancelButtonText: t('取消'), type: 'warning' },
+    );
+  } catch { return; }
+  try {
+    await del(`/project/customers/${row.id}`);
+    ElMessage.success(t('已删除'));
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || t('删除失败'));
+  }
+}
 onMounted(async () => { options.value = await get('/master/options'); });
 </script>
 
@@ -101,10 +117,11 @@ onMounted(async () => { options.value = await get('/master/options'); });
         <template #default="{ row }">{{ row.created_by_name || '-' }}</template>
       </el-table-column>
       <el-table-column prop="remark" :label="$t('备注')" min-width="180" />
-      <el-table-column :label="$t('操作')" width="90" fixed="right">
+      <el-table-column :label="$t('操作')" width="150" fixed="right">
         <template #default="{ row }">
           <el-button v-if="!row.masked" size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
-          <span v-else class="muted">{{ $t('仅本人可编辑') }}</span>
+          <el-button v-if="auth.isAdmin" size="small" text type="danger" @click="removeCustomer(row)">{{ $t('删除客户') }}</el-button>
+          <span v-if="row.masked && !auth.isAdmin" class="muted">{{ $t('仅本人可编辑') }}</span>
         </template>
       </el-table-column>
     </ScrollTable>

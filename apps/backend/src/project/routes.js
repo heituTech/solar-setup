@@ -63,6 +63,10 @@ async function updateCustomer(ctx) {
   ctx.body = await projectService.updateCustomer(ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user);
 }
 
+async function deleteCustomer(ctx) {
+  ctx.body = await projectService.deleteCustomer(ctx.app.db, Number(ctx.params.id), ctx.state.user);
+}
+
 async function listCustomers(ctx) {
   ctx.body = await projectService.listCustomers(ctx.app.db, ctx.query, ctx.state.user);
 }
@@ -197,6 +201,7 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/customers', app.auth, storeTeam, listCustomers);
   router.post('/pv/api/erp/project/customers', app.auth, storeTeam, createCustomer);
   router.patch('/pv/api/erp/project/customers/:id', app.auth, storeTeam, updateCustomer);
+  router.delete('/pv/api/erp/project/customers/:id', app.auth, roles('admin'), deleteCustomer);
 
   router.get('/pv/api/erp/project/projects', app.auth, listProjects);
   router.get('/pv/api/erp/project/dashboard', app.auth, dashboard);

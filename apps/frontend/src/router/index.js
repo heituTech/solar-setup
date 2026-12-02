@@ -49,4 +49,15 @@ router.beforeEach(async (to) => {
   return true;
 });
 
+// 发版后旧页面仍持有旧 chunk 哈希时，动态导入会失败；自动整页刷新一次取回新入口
+let reloadedAt = 0;
+router.onError((error) => {
+  const message = String(error && error.message ? error.message : '');
+  if (!/dynamically imported module|module script failed/i.test(message)) return;
+  const now = Date.now();
+  if (now - reloadedAt < 10000) return;
+  reloadedAt = now;
+  window.location.reload();
+});
+
 export default router;

@@ -92,6 +92,13 @@ async function listProducts(db, query = {}) {
   const where = [];
   const params = [];
   if (query.product_type) { where.push('p.product_type = ?'); params.push(query.product_type); }
+  else if (query.types) {
+    const types = String(query.types).split(',').map((item) => item.trim()).filter(Boolean);
+    if (!types.length) badRequest('invalid_product_type');
+    for (const type of types) if (!PRODUCT_TYPES.includes(type)) badRequest('invalid_product_type');
+    where.push(`p.product_type IN (${types.map(() => '?').join(',')})`);
+    params.push(...types);
+  }
   else if (query.exclude_package === '1') where.push("p.product_type NOT IN ('package','combination')");
   if (query.category) { where.push('p.category = ?'); params.push(query.category); }
   if (query.status) { where.push('p.status = ?'); params.push(query.status); }

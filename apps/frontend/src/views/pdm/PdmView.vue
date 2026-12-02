@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, put } from '@/api/client';
 import { money } from '@/utils/format';
@@ -336,10 +336,6 @@ const comboEditingId = ref(null);
 const comboForm = ref({});
 const comboLines = ref([]);
 
-const comboProducts = computed(() => (options.value.products || [])
-  .filter((item) => !['package', 'combination'].includes(item.product_type)));
-const packageComponentProducts = computed(() => (options.value.products || [])
-  .filter((item) => item.product_type !== 'package'));
 const comboCost = computed(() => Math.round(comboLines.value.reduce((sum, line) => {
   const product = componentMap.value.get(Number(line.component_product_id));
   return sum + (product ? Number(product.cost_price) * Number(line.qty || 0) : 0);
@@ -404,23 +400,65 @@ async function toggleCombo(row) {
   await loadCombos();
 }
 
-// ---------------- 组件选择器（弹窗 + 关键字筛选） ----------------
+// ---------------- 组件选择器（弹窗 + 分类筛选 + 分页查询） ----------------
 const pickerVisible = ref(false);
 const pickerKeyword = ref('');
 const pickerMode = ref('package');
 const pickerGroup = ref('product');
+const pickerCategory = ref('');
 const pickerIndex = ref(-1);
+const pickerRows = ref([]);
+const pickerTotal = ref(0);
+const pickerPage = ref(1);
+const pickerPageSize = 10;
+const pickerLoading = ref(false);
+let pickerTimer = null;
 
-const pickerList = computed(() => {
-  if (pickerMode.value === 'package') {
-    return packageComponentProducts.value.filter((item) => groupOfProduct(item) === pickerGroup.value);
+const materialCategories = computed(() => (options.value.product_categories || [])
+  .filter((item) => !['package', 'combination'].includes(item.value)));
+const pickerCategoryOptions = computed(() => {
+  const base = materialCategories.value;
+  if (pickerMode.value === 'package' && pickerGroup.value === 'combination') {
+    return [{ value: 'combination', label: '产品组合' }, ...base];
   }
-  return comboProducts.value;
+  return base;
 });
-const pickerRows = computed(() => {
-  const keyword = pickerKeyword.value.trim().toLowerCase();
-  if (!keyword) return pickerList.value;
-  return pickerList.value.filter((item) => `${item.code} ${item.name}`.toLowerCase().includes(keyword));
+
+function pickerTypes() {
+  if (pickerMode.value === 'combo') return ['material', 'service'];
+  if (pickerGroup.value === 'service') return ['service'];
+  if (pickerGroup.value === 'combination') return ['combination'];
+  return ['material'];
+}
+
+async function fetchPicker() {
+  pickerLoading.value = true;
+  try {
+    const query = new URLSearchParams({
+      page: pickerPage.value,
+      page_size: pickerPageSize,
+      types: pickerTypes().join(','),
+    });
+    if (pickerKeyword.value.trim()) query.set('keyword', pickerKeyword.value.trim());
+    if (pickerCategory.value) query.set('category', pickerCategory.value);
+    const data = await get(`/pdm/products?${query.toString()}`);
+    pickerRows.value = data.items || [];
+    pickerTotal.value = Number(data.total || 0);
+  } catch (error) {
+    pickerRows.value = [];
+    pickerTotal.value = 0;
+  } finally {
+    pickerLoading.value = false;
+  }
+}
+
+function reloadPicker() {
+  pickerPage.value = 1;
+  fetchPicker();
+}
+watch(pickerKeyword, () => {
+  clearTimeout(pickerTimer);
+  pickerTimer = setTimeout(reloadPicker, 300);
 });
 
 function componentLabel(id) {
@@ -433,8 +471,10 @@ function openPicker(mode, index) {
   pickerMode.value = mode;
   pickerIndex.value = index;
   pickerKeyword.value = '';
+  pickerCategory.value = '';
   pickerGroup.value = (mode === 'package' && packageLines.value[index]?.group) || 'product';
   pickerVisible.value = true;
+  reloadPicker();
 }
 function choosePicker(row) {
   const lines = pickerMode.value === 'package' ? packageLines.value : comboLines.value;
@@ -631,10 +671,14 @@ onMounted(loadOptions);
     </el-dialog>
 
     <!-- 组件选择器 -->
-    <el-dialog v-model="pickerVisible" :title="$t('选择组件')" width="760px">
-      <el-input v-model="pickerKeyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable
-        style="width:260px;margin-bottom:10px" />
-      <el-table :data="pickerRows" height="380" highlight-current-row @row-click="choosePicker">
+    <el-dialog v-model="pickerVisible" :title="$t('选择组件')" width="820px">
+      <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+        <el-input v-model="pickerKeyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:260px" />
+        <el-select v-model="pickerCategory" :placeholder="$t('分类')" clearable style="width:160px" @change="reloadPicker">
+          <el-option v-for="item in pickerCategoryOptions" :key="item.value" :value="item.value" :label="$t(item.label)" />
+        </el-select>
+      </div>
+      <el-table v-loading="pickerLoading" :data="pickerRows" height="340" highlight-current-row @row-click="choosePicker">
         <el-table-column prop="code" :label="$t('编码')" width="110" />
         <el-table-column prop="name" :label="$t('产品名称')" min-width="220" />
         <el-table-column :label="$t('分类')" width="120">
@@ -645,6 +689,16 @@ onMounted(loadOptions);
           <template #default="{ row }">{{ money(row.cost_price) }}</template>
         </el-table-column>
       </el-table>
+      <div style="display:flex;justify-content:flex-end;margin-top:10px">
+        <el-pagination
+          v-model:current-page="pickerPage"
+          :page-size="pickerPageSize"
+          :total="pickerTotal"
+          layout="total, prev, pager, next"
+          small
+          @current-change="fetchPicker"
+        />
+      </div>
     </el-dialog>
 
     <!-- 产品物料编辑 -->

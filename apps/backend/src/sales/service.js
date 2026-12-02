@@ -115,15 +115,25 @@ async function createOrder(db, payload, user) {
       if (!customers.length) badRequest('customer_not_found');
       customerSnapshot = customers[0];
     } else {
-      customerSnapshot = await projectService.createCustomer(conn, {
-        store_id: storeId,
-        name: payload.customer_name,
-        phone: payload.customer_phone,
-        email: payload.customer_email,
-        address: payload.customer_address,
-        source: 'store',
-      }, { id: user.id, name: user.name, store_id: storeId, role: user.role });
-      customerId = customerSnapshot.id;
+      // 零售订单可不选客户档案：填写姓名则自动建档，姓名/电话均可留空
+      const manualName = str(payload.customer_name, { max: 120 });
+      if (manualName) {
+        customerSnapshot = await projectService.createCustomer(conn, {
+          store_id: storeId,
+          name: manualName,
+          phone: payload.customer_phone,
+          email: payload.customer_email,
+          address: payload.customer_address,
+          source: 'store',
+        }, { id: user.id, name: user.name, store_id: storeId, role: user.role });
+        customerId = customerSnapshot.id;
+      } else {
+        customerSnapshot = {
+          name: '',
+          phone: str(payload.customer_phone, { max: 40 }) || null,
+          address: str(payload.customer_address, { max: 255 }) || null,
+        };
+      }
     }
 
     const orderNo = await nextCode(conn, 'sales_order', 'SO', { period: dayPeriod(), separator: '-', width: 4 });

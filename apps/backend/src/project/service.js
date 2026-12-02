@@ -124,6 +124,25 @@ async function updateCustomer(db, id, payload, user) {
   return afterRows[0];
 }
 
+/** 客户档案详情：基础信息 + 订单记录（店员查看他人档案同样脱敏）。 */
+async function getCustomerOrders(db, id, user) {
+  const [rows] = await db.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) notFound('customer_not_found');
+  const customer = rows[0];
+  const filter = storeFilter(user, 'store_id');
+  if (filter.sql && Number(customer.store_id) !== Number(filter.params[0])) fail('store_forbidden', 403);
+  const [orders] = await db.query(
+    `SELECT o.id, o.order_no, o.status, o.total_amount, o.deposit_amount, o.paid_amount,
+            o.created_at, p.project_no, p.status AS project_status
+     FROM sales_orders o
+     LEFT JOIN projects p ON p.sales_order_id = o.id
+     WHERE o.customer_id = ?
+     ORDER BY o.id DESC`,
+    [id]
+  );
+  return { customer: maskCustomerForClerk(customer, user), orders };
+}
+
 /** 管理员硬删除客户档案（历史项目/订单保留当时的客户快照）。 */
 async function deleteCustomer(db, id, user) {
   const [rows] = await db.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [id]);
@@ -757,7 +776,7 @@ async function statusSummary(db, user) {
 
 module.exports = {
   STATUS,
-  listCustomers, createCustomer, updateCustomer, deleteCustomer,
+  listCustomers, createCustomer, updateCustomer, deleteCustomer, getCustomerOrders,
   listProjects, getProjectRaw, getProject, getProjectByNo, getProjectBundle, createFromOrder,
   createOpportunity, updateProjectBasics,
   saveSurvey, submitSurvey,

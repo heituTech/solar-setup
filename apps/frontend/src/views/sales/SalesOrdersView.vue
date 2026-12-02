@@ -6,6 +6,7 @@ import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
 import { money, ORDER_STATUS } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
+import PhoneInput from '@/components/PhoneInput.vue';
 
 const auth = useAuthStore();
 const tableRef = ref(null);
@@ -63,6 +64,10 @@ async function openCreate() {
   }
 }
 function onCustomerChange(id) {
+  if (!id) {
+    Object.assign(form, { customer_name: '', customer_phone: '', customer_address: '' });
+    return;
+  }
   const customer = customers.value.find((item) => item.id === id);
   if (!customer) return;
   form.customer_name = customer.name || '';
@@ -104,7 +109,6 @@ async function confirmPackage() {
 }
 
 async function submit() {
-  if (!form.customer_id) return ElMessage.warning(t('请选择客户'));
   const items = form.items.filter((item) => item.product_id && Number(item.qty) > 0)
     .map((item) => ({ product_id: item.product_id, qty: item.qty, unit_price: item.unit_price }));
   if (!items.length) return ElMessage.warning(t('请至少添加一项产品'));
@@ -195,16 +199,26 @@ onMounted(async () => { await loadOptions(); });
             <el-option v-for="store in options.stores" :key="store.id" :value="store.id" :label="store.name" />
           </el-select>
         </el-form-item>
-        <el-form-item :label="$t('客户')" required>
-          <el-select v-model="form.customer_id" filterable style="width:100%" @change="onCustomerChange"
-            :placeholder="$t('请选择客户')">
+        <el-form-item :label="$t('客户档案')">
+          <el-select v-model="form.customer_id" filterable clearable style="width:100%" @change="onCustomerChange"
+            :placeholder="$t('选择已有客户档案（也可留空手动填写）')">
             <el-option v-for="customer in customers" :key="customer.id" :value="customer.id"
               :label="`${customer.code} ${customer.name}${customer.phone ? `（${customer.phone}）` : ''}`" />
           </el-select>
         </el-form-item>
         <el-row :gutter="12">
-          <el-col :span="8"><el-form-item :label="$t('客户姓名')"><el-input :model-value="form.customer_name" readonly /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item :label="$t('联系电话')"><el-input :model-value="form.customer_phone" readonly /></el-form-item></el-col>
+          <el-col :span="8">
+            <el-form-item :label="$t('客户姓名')">
+              <el-input v-if="form.customer_id" :model-value="form.customer_name" readonly />
+              <el-input v-else v-model="form.customer_name" :placeholder="$t('选填')" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item :label="$t('联系电话')">
+              <el-input v-if="form.customer_id" :model-value="form.customer_phone" readonly />
+              <PhoneInput v-else v-model="form.customer_phone" :placeholder="$t('选填')" />
+            </el-form-item>
+          </el-col>
           <el-col :span="8"><el-form-item :label="$t('装机容量')"><el-input-number v-model="form.capacity_kw" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
         </el-row>
         <el-form-item :label="$t('安装地址')"><el-input v-model="form.customer_address" /></el-form-item>
@@ -226,7 +240,7 @@ onMounted(async () => { await loadOptions(); });
                 <el-button text type="danger" @click="removeLine(index)">{{ $t('删除') }}</el-button>
               </div>
               <div v-if="line.is_package" class="muted" style="margin-top:4px">
-                {{ $t('包含组件') }}：{{ (line.components || []).map((c) => `${c.product_name}×${Math.round(Number(c.qty) * Number(line.qty) * 1000) / 1000}`).join(' / ') }}
+                {{ $t('包含组件') }}：{{ (line.components || []).map((c) => `${c.product_name}×${Math.round(Number(c.qty) * Number(line.qty))}`).join(' / ') }}
               </div>
             </div>
             <el-button text type="primary" @click="addLine">+ {{ $t('添加一行') }}</el-button>

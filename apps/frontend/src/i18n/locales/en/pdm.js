@@ -165,4 +165,6 @@ export default {
     'Sync the sale price to {price}? (cost ÷ 0.7, 30% gross margin)',
   同步售价: 'Sync Sale Price',
   保持原价: 'Keep Current Price',
+  '已存在相同供应商、品牌和型号的产品': 'A product with the same supplier, brand and model already exists',
+  '已存在相同供应商、品牌和型号的产品：{code}': 'A product with the same supplier, brand and model already exists: {code}',
 };

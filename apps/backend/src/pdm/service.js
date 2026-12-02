@@ -4,7 +4,7 @@ const { withTransaction } = require('../common/db');
 const { nextCode } = require('../common/codes');
 const { record } = require('../common/audit');
 const {
-  badRequest, notFound, str, money, pageParams, paged,
+  fail, badRequest, notFound, str, money, pageParams, paged,
 } = require('../common/http');
 
 const PRODUCT_TYPES = ['material', 'package', 'service', 'combination'];
@@ -149,9 +149,25 @@ async function getProduct(db, id) {
   };
 }
 
+/** 产品查重：同一供应商 + 品牌 + Model 视为重复（Model 为空不校验）。 */
+async function assertProductUnique(db, { supplier_id: supplierId, brand, model }) {
+  const brandKey = String(brand || '').trim().toLowerCase();
+  const modelKey = String(model || '').trim().toLowerCase();
+  if (!modelKey) return;
+  const params = [brandKey, modelKey];
+  let sql = `SELECT id, code FROM products
+             WHERE LOWER(TRIM(COALESCE(brand, ''))) = ?
+               AND LOWER(TRIM(COALESCE(model, ''))) = ?`;
+  if (supplierId === null || supplierId === undefined) sql += ' AND supplier_id IS NULL';
+  else { sql += ' AND supplier_id = ?'; params.push(Number(supplierId)); }
+  const [rows] = await db.query(`${sql} LIMIT 1`, params);
+  if (rows.length) fail('product_duplicate', 409, { code: rows[0].code });
+}
+
 async function createProduct(db, body, actor) {
   const payload = buildPayload(body, { partial: false });
   const id = await withTransaction(db, async (conn) => {
+    await assertProductUnique(conn, payload);
     payload.code = await nextCode(conn, 'product', 'PRD', { width: 4 });
     const columns = Object.keys(payload);
     const [inserted] = await conn.query(

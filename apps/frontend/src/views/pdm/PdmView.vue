@@ -227,7 +227,16 @@ async function saveProduct() {
     productDialog.value = false;
     await loadProducts();
     await loadOptions();
-  } catch (error) { ElMessage.error(error.message || t('保存失败')); }
+  } catch (error) {
+    if (error.code === 'product_duplicate') {
+      const code = error.details && error.details.code;
+      ElMessage.error(code
+        ? t('已存在相同供应商、品牌和型号的产品：{code}', { code })
+        : t('已存在相同供应商、品牌和型号的产品'));
+    } else {
+      ElMessage.error(error.message || t('保存失败'));
+    }
+  }
 }
 
 async function toggleProduct(row) {

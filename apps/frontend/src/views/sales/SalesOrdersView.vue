@@ -181,7 +181,7 @@ onMounted(async () => { await loadOptions(); });
       <el-table-column prop="project_no" :label="$t('项目工单')" width="160" />
       <el-table-column prop="store_name" :label="$t('门店')" width="130" />
       <el-table-column prop="created_by_name" :label="$t('开单人')" width="100" />
-      <el-table-column :label="$t('操作')" width="220" fixed="right">
+      <el-table-column :label="$t('操作')" min-width="60" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <div class="row-actions">
             <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('详情') }}</el-button>

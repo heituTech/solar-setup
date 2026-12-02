@@ -138,7 +138,7 @@ onMounted(async () => { options.value = await get('/master/options'); });
         <template #default="{ row }">{{ row.created_by_name || '-' }}</template>
       </el-table-column>
       <el-table-column prop="remark" :label="$t('备注')" min-width="180" />
-      <el-table-column :label="$t('操作')" width="190" fixed="right">
+      <el-table-column :label="$t('操作')" width="190" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('查看') }}</el-button>
           <el-button v-if="!row.masked" size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>

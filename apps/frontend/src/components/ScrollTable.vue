@@ -1,5 +1,5 @@
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 
 defineOptions({ inheritAttrs: false });
@@ -24,6 +24,128 @@ let page = 0;
 let seq = 0;
 let wrap = null;
 let destroyed = false;
+let fitTimer = null;
+let fitting = false;
+let resizeHandler = null;
+let observer = null;
+let isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
+let openActionCell = null;
+let backdropEl = null;
+const measureCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+
+function measureText(text, el) {
+  if (!measureCanvas || !text) return 0;
+  const style = getComputedStyle(el);
+  const ctx = measureCanvas.getContext('2d');
+  ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  return ctx.measureText(text).width;
+}
+
+// 计算操作列单元格内按钮/文字的实际内容宽度（含内边距）
+function actionCellWidth(cell) {
+  const style = getComputedStyle(cell);
+  const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+  const wrapper = cell.querySelector('.row-actions');
+  const container = wrapper || cell;
+  const children = Array.from(container.children).filter((el) => el.getClientRects().length);
+  if (!children.length) {
+    const text = (cell.textContent || '').trim();
+    return text ? measureText(text, cell) + padding : 0;
+  }
+  const gap = wrapper ? (parseFloat(getComputedStyle(wrapper).columnGap) || 0) : 0;
+  const content = children.reduce((sum, el, index) => {
+    const cs = getComputedStyle(el);
+    const margin = (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0);
+    return sum + el.getBoundingClientRect().width + margin + (index ? gap : 0);
+  }, 0);
+  return content + padding;
+}
+
+// 操作列宽度自适应内容；手机端折叠为 ⋯，固定窄宽度
+function fitActionColumns() {
+  const table = tableRef.value;
+  const columns = table?.store?.states?.columns?.value;
+  if (!table || !Array.isArray(columns)) return;
+  const targets = columns.filter((column) => String(column.className || '').split(/\s+/).includes('col-actions'));
+  if (!targets.length) return;
+  const root = table.$el;
+  if (!root) return;
+  let width;
+  if (isMobile) {
+    // 手机端操作列折叠只显示 ⋯，宽度固定
+    width = 56;
+  } else {
+    let maxWidth = 0;
+    root.querySelectorAll('td.col-actions .cell').forEach((cell) => {
+      maxWidth = Math.max(maxWidth, actionCellWidth(cell));
+    });
+    const headerCell = root.querySelector('th.col-actions .cell');
+    if (headerCell) {
+      const style = getComputedStyle(headerCell);
+      const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      maxWidth = Math.max(maxWidth, measureText((headerCell.textContent || '').trim(), headerCell) + padding);
+    }
+    if (!maxWidth) return;
+    width = Math.max(40, Math.ceil(maxWidth) + 2);
+  }
+  let changed = false;
+  targets.forEach((column) => {
+    if (Math.abs((Number(column.width) || 0) - width) > 2) {
+      column.width = width;
+      changed = true;
+    }
+  });
+  if (changed) table.doLayout();
+}
+
+function scheduleFit() {
+  if (fitTimer) clearTimeout(fitTimer);
+  fitTimer = setTimeout(() => {
+    fitTimer = null;
+    if (fitting) return;
+    fitting = true;
+    try {
+      fitActionColumns();
+    } finally {
+      requestAnimationFrame(() => { fitting = false; });
+    }
+  }, 80);
+}
+
+// 手机端操作列：点击单元格弹出底部操作面板
+function closeActionSheet() {
+  if (openActionCell) {
+    openActionCell.classList.remove('action-open');
+    openActionCell = null;
+  }
+  if (backdropEl && backdropEl.parentNode) backdropEl.parentNode.removeChild(backdropEl);
+}
+
+function openActionSheet(cell) {
+  closeActionSheet();
+  cell.classList.add('action-open');
+  openActionCell = cell;
+  if (!backdropEl) {
+    backdropEl = document.createElement('div');
+    backdropEl.className = 'col-actions-backdrop';
+    backdropEl.addEventListener('click', closeActionSheet);
+  }
+  document.body.appendChild(backdropEl);
+}
+
+function onTableClick(event) {
+  if (!isMobile) return;
+  const cell = event.target.closest('td.col-actions');
+  if (!cell) return;
+  // 点了面板里的操作按钮后自动收起
+  if (event.target.closest('.el-button')) {
+    setTimeout(closeActionSheet, 0);
+    return;
+  }
+  // 正在展开的面板内部点击不切换，避免点空白处误关
+  if (cell === openActionCell) return;
+  openActionSheet(cell);
+}
 
 async function loadMore() {
   if (loading.value || finished.value) return;
@@ -47,7 +169,7 @@ async function loadMore() {
     if (current === seq) {
       loading.value = false;
       initialLoading.value = false;
-      nextTick(measure);
+      nextTick(() => { measure(); scheduleFit(); });
     }
   }
 }
@@ -65,6 +187,7 @@ async function reload() {
 
 function onScroll() {
   if (!wrap) return;
+  if (openActionCell) closeActionSheet();
   const { scrollTop, scrollHeight, clientHeight } = wrap;
   if (scrollHeight - scrollTop - clientHeight < 150) loadMore();
 }
@@ -81,7 +204,25 @@ function bindScroll() {
     || el?.querySelector('.el-table__body-wrapper');
   if (wrap) wrap.addEventListener('scroll', onScroll, { passive: true });
   measure();
+  scheduleFit();
+  if (el) {
+    resizeHandler = () => {
+      const nowMobile = window.innerWidth <= 768;
+      if (nowMobile !== isMobile) {
+        closeActionSheet();
+        isMobile = nowMobile;
+      }
+      scheduleFit();
+    };
+    window.addEventListener('resize', resizeHandler);
+    el.addEventListener('click', onTableClick);
+    observer = new MutationObserver(() => scheduleFit());
+    observer.observe(el, { childList: true, subtree: true, characterData: true });
+  }
 }
+
+// 数据变更后强制再校准一次列宽（含权限差异导致的按钮增删）
+watch(rows, () => { scheduleFit(); });
 
 onMounted(() => {
   nextTick(() => {
@@ -93,6 +234,12 @@ onMounted(() => {
 onBeforeUnmount(() => {
   destroyed = true;
   if (wrap) wrap.removeEventListener('scroll', onScroll);
+  if (resizeHandler) window.removeEventListener('resize', resizeHandler);
+  const el = tableRef.value?.$el;
+  if (el) el.removeEventListener('click', onTableClick);
+  if (observer) observer.disconnect();
+  if (fitTimer) clearTimeout(fitTimer);
+  closeActionSheet();
 });
 
 defineExpose({ reload, rows, total });

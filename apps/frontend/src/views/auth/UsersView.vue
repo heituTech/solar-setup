@@ -145,7 +145,7 @@ onMounted(async () => { options.value = await get('/master/options'); });
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column :label="$t('操作')" width="280" fixed="right">
+      <el-table-column :label="$t('操作')" width="280" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
           <el-button v-if="row.status !== 'active'" size="small" text type="success" @click="enable(row)">{{ $t('启用') }}</el-button>

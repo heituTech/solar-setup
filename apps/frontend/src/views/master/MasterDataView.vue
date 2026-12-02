@@ -157,7 +157,7 @@ onMounted(async () => { await loadOptions(); });
         :width="column.width" :min-width="column.minWidth">
         <template #default="{ row }">{{ cellText(row, column.prop) }}</template>
       </el-table-column>
-      <el-table-column :label="$t('操作')" width="170" fixed="right">
+      <el-table-column :label="$t('操作')" width="170" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
           <el-button size="small" text type="danger" @click="remove(row)">{{ $t('停用') }}</el-button>

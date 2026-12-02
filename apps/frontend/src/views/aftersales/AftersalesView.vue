@@ -225,7 +225,7 @@ onMounted(async () => { await loadEngineers(); await loadSummary(); });
           <el-table-column prop="assigned_to_name" :label="$t('处理人')" width="100" />
           <el-table-column :label="$t('状态')" width="100"><template #default="{ row }">{{ $t(REQUEST_STATUS[row.status] || row.status) }}</template></el-table-column>
           <el-table-column prop="created_at" :label="$t('创建时间')" width="170" />
-          <el-table-column :label="$t('操作')" width="110" fixed="right">
+          <el-table-column :label="$t('操作')" width="110" class-name="col-actions" fixed="right">
             <template #default="{ row }">
               <el-button v-if="isManager && ['pending','assigned'].includes(row.status)" link type="primary" @click="openAssign(row)">{{ $t('派工') }}</el-button>
             </template>
@@ -251,7 +251,7 @@ onMounted(async () => { await loadEngineers(); await loadSummary(); });
           <el-table-column :label="$t('状态')" width="100"><template #default="{ row }">{{ $t(ORDER_STATUS[row.status] || row.status) }}</template></el-table-column>
           <el-table-column :label="$t('成本')" width="100"><template #default="{ row }">{{ money(row.total_cost) }}</template></el-table-column>
           <el-table-column prop="created_at" :label="$t('创建时间')" width="170" />
-          <el-table-column :label="$t('操作')" width="230" fixed="right">
+          <el-table-column :label="$t('操作')" width="230" class-name="col-actions" fixed="right">
             <template #default="{ row }">
               <el-button v-if="isField && ['created','dispatched'].includes(row.status)" link type="primary" @click="startOrder(row)">{{ $t('开始上门') }}</el-button>
               <el-button v-if="isField && ['on_site','dispatched'].includes(row.status)" link type="success" @click="openComplete(row)">{{ $t('完成') }}</el-button>
@@ -281,7 +281,7 @@ onMounted(async () => { await loadEngineers(); await loadSummary(); });
           <el-table-column :label="$t('核准金额')" width="110"><template #default="{ row }">{{ money(row.approved_amount) }}</template></el-table-column>
           <el-table-column :label="$t('状态')" width="100"><template #default="{ row }">{{ $t(CLAIM_STATUS[row.status] || row.status) }}</template></el-table-column>
           <el-table-column prop="created_at" :label="$t('提交时间')" width="170" />
-          <el-table-column :label="$t('操作')" width="100" fixed="right">
+          <el-table-column :label="$t('操作')" width="100" class-name="col-actions" fixed="right">
             <template #default="{ row }">
               <el-button v-if="isManager && ['submitted','reviewing'].includes(row.status)" link type="primary" @click="openReview(row)">{{ $t('审核') }}</el-button>
             </template>

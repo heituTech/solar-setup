@@ -593,7 +593,7 @@ onMounted(loadOptions);
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column :label="$t('操作')" width="160" fixed="right">
+        <el-table-column :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="openProductEdit(row)">{{ $t('编辑') }}</el-button>
             <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="toggleProduct(row)">
@@ -636,7 +636,7 @@ onMounted(loadOptions);
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column :label="$t('操作')" width="160" fixed="right">
+        <el-table-column :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="openPackageEdit(row)">{{ $t('编辑') }}</el-button>
             <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="togglePackage(row)">
@@ -673,7 +673,7 @@ onMounted(loadOptions);
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column :label="$t('操作')" width="160" fixed="right">
+        <el-table-column :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="openComboEdit(row)">{{ $t('编辑') }}</el-button>
             <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="toggleCombo(row)">

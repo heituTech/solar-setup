@@ -94,7 +94,7 @@ async function submitOpportunity() {
         <template #default="{ row }">{{ money(row.contract_amount) }}</template>
       </el-table-column>
       <el-table-column prop="store_name" :label="$t('门店')" width="130" />
-      <el-table-column :label="$t('操作')" width="90" fixed="right">
+      <el-table-column :label="$t('操作')" width="90" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click.stop="router.push(`/projects/${row.id}`)">{{ $t('详情') }}</el-button>
         </template>

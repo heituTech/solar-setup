@@ -33,6 +33,84 @@ body {
   .page-header { flex-direction: column; align-items: stretch; gap: 8px; }
   .page-title { font-size: 16px; }
   .row-actions .el-button { margin-left: 0; }
+  /* 手机端操作列折叠：默认只显示 ⋯，点击整格弹出底部操作面板 */
+  td.col-actions .cell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    padding: 4px 0 !important;
+  }
+  /* 折叠态隐藏单元格内所有操作内容（兼容直接放按钮和 .row-actions 包裹两种结构） */
+  td.col-actions .cell > * {
+    display: none !important;
+  }
+  td.col-actions .cell::after {
+    content: '⋯';
+    font-size: 20px;
+    line-height: 1;
+    letter-spacing: 1px;
+    color: var(--el-text-color-secondary);
+  }
+  /* 展开态：整个单元格变为底部操作面板 */
+  td.col-actions.action-open .cell {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    z-index: 3000;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 0;
+    min-height: 0;
+    padding: 6px !important;
+    background: #fff;
+    border-radius: 14px;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, .2);
+    max-height: 70vh;
+    overflow-y: auto;
+    animation: col-actions-sheet-in .16s ease-out;
+  }
+  td.col-actions.action-open .cell::after {
+    content: '';
+  }
+  td.col-actions.action-open .cell > * {
+    display: flex !important;
+  }
+  td.col-actions.action-open .cell > .row-actions {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 0;
+    width: 100%;
+  }
+  td.col-actions.action-open .cell .el-button {
+    width: 100%;
+    justify-content: center;
+    margin-left: 0 !important;
+    padding: 12px 0;
+    font-size: 15px;
+    border-radius: 8px;
+  }
+  td.col-actions.action-open .cell .el-button + .el-button {
+    border-top: 1px solid var(--el-border-color-lighter);
+  }
+  .col-actions-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 2999;
+    background: rgba(0, 0, 0, .28);
+    animation: col-actions-fade-in .16s ease-out;
+  }
+  @keyframes col-actions-sheet-in {
+    from { opacity: 0; transform: translateY(16px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes col-actions-fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .card-value { font-size: 20px; }
   .filters { gap: 6px; }

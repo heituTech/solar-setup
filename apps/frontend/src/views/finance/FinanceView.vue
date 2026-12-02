@@ -79,7 +79,7 @@ onMounted(async () => {
           <el-table-column :label="$t('状态')" width="100">
             <template #default="{ row }"><el-tag size="small" :type="row.status === 'paid' ? 'success' : row.status === 'partial' ? 'warning' : 'info'">{{ $t(PAY_STATUS[row.status]) }}</el-tag></template>
           </el-table-column>
-          <el-table-column :label="$t('操作')" width="120" fixed="right">
+          <el-table-column :label="$t('操作')" width="120" class-name="col-actions" fixed="right">
             <template #default="{ row }">
               <el-button v-if="row.status !== 'paid'" size="small" text type="primary" @click="openReceive(row)">{{ $t('收款核销') }}</el-button>
             </template>

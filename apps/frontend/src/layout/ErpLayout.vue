@@ -9,6 +9,7 @@ import {
 import { useAuthStore } from '@/stores/auth';
 import { get, post } from '@/api/client';
 import { LANGS, state, setLocale, t } from '@/i18n';
+import solarhubLogo from '@/assets/solarhub-logo.svg';
 
 const route = useRoute();
 const router = useRouter();
@@ -122,7 +123,10 @@ onBeforeUnmount(() => {
     <div v-if="isMobile && sidebarOpened" class="app-mask" @click="sidebarOpened = false" />
 
     <aside class="sidebar-container">
-      <div class="sidebar-logo">{{ collapsed ? 'PV' : $t('光伏工程 ERP') }}</div>
+      <div class="sidebar-logo">
+        <img v-if="!collapsed" :src="solarhubLogo" alt="SOLARHUB" class="sidebar-logo-img" />
+        <span v-else class="sidebar-logo-mark">S</span>
+      </div>
       <el-scrollbar class="sidebar-scrollbar">
         <el-menu :default-active="activeMenu" :collapse="collapsed" :collapse-transition="false" router
           @select="onMenuSelect">
@@ -265,12 +269,27 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 0 14px;
   background: #002140;
   color: #fff;
-  font-size: 15px;
-  font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
+}
+
+.sidebar-logo-img {
+  display: block;
+  width: 100%;
+  max-width: 168px;
+  height: 28px;
+  object-fit: contain;
+}
+
+.sidebar-logo-mark {
+  color: #d96b21;
+  font-family: 'Arial Black', 'Segoe UI Black', Arial, sans-serif;
+  font-size: 22px;
+  font-weight: 900;
+  line-height: 1;
 }
 
 .sidebar-scrollbar {

@@ -183,9 +183,9 @@ onMounted(async () => {
             <el-radio value="set">{{ $t('盘点（设为）') }}</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item :label="$t('数量')"><el-input-number v-model="adjustForm.qty" :min="0.001" :precision="3" style="width:100%" /></el-form-item>
+        <el-form-item :label="$t('数量')"><el-input-number v-model="adjustForm.qty" :min="1" :precision="0" :step="1" style="width:100%" /></el-form-item>
         <el-form-item :label="$t('单位成本')"><el-input-number v-model="adjustForm.cost_price" :min="0" :precision="2" style="width:100%" /></el-form-item>
-        <el-form-item :label="$t('安全库存')"><el-input-number v-model="adjustForm.safety_qty" :min="0" :precision="3" style="width:100%" /></el-form-item>
+        <el-form-item :label="$t('安全库存')"><el-input-number v-model="adjustForm.safety_qty" :min="0" :precision="0" :step="1" style="width:100%" /></el-form-item>
         <el-form-item :label="$t('备注')"><el-input v-model="adjustForm.remark" /></el-form-item>
       </el-form>
       <template #footer>

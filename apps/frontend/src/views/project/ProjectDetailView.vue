@@ -731,7 +731,7 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
                 <el-input :model-value="quoteItemLabel(item)" readonly :placeholder="$t('选择报价产品')" style="flex:1" />
                 <el-button @click="openItemPicker(index)">{{ $t('选择') }}</el-button>
               </div>
-              <el-input-number v-model="item.qty" :min="0.001" :precision="3" style="width:130px" />
+              <el-input-number v-model="item.qty" :min="1" :precision="0" :step="1" style="width:130px" />
               <span style="width:110px;text-align:right">{{ money(item.sale_price) }}</span>
               <span style="width:120px;text-align:right">{{ money(lineAmount(item)) }}</span>
               <el-button text type="danger" style="width:44px" @click="quoteForm.items.splice(index, 1)">{{ $t('删除') }}</el-button>
@@ -819,7 +819,7 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
         <el-select v-model="line.product_id" :placeholder="$t('选择产品')" style="flex:1">
           <el-option v-for="product in materialProducts" :key="product.id" :value="product.id" :label="`${product.code} ${product.name}（${product.unit}）`" />
         </el-select>
-        <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:130px" />
+        <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:130px" />
         <el-button text type="danger" @click="issueForm.items.splice(index, 1)">{{ $t('删除') }}</el-button>
       </div>
       <el-button text type="primary" @click="issueForm.items.push({ product_id: null, qty: 1 })">+ {{ $t('添加产品') }}</el-button>
@@ -836,7 +836,7 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
       <div v-for="line in returnForm.items" :key="line.product_id" style="display:flex;gap:10px;align-items:center;margin-bottom:8px">
         <span style="flex:1">{{ line.product_name }}</span>
         <span class="muted">{{ $t('已领') }} {{ line.max }}</span>
-        <el-input-number v-model="line.qty" :min="0" :max="line.max" :precision="3" style="width:130px" />
+        <el-input-number v-model="line.qty" :min="0" :max="Math.floor(Number(line.max) || 0)" :precision="0" :step="1" style="width:130px" />
       </div>
       <el-form label-width="70px"><el-form-item :label="$t('备注')"><el-input v-model="returnForm.remark" /></el-form-item></el-form>
       <template #footer>

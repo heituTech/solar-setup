@@ -220,7 +220,7 @@ onMounted(async () => { await loadOptions(); });
                   <el-option v-for="product in materialProducts" :key="product.id" :value="product.id"
                     :label="`${product.code} ${product.name}（${product.unit}）`" />
                 </el-select>
-                <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:120px" />
+                <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:120px" />
                 <span style="width:140px;text-align:right">{{ money(line.unit_price) }}</span>
                 <span style="width:110px;text-align:right">{{ money(Number(line.qty) * Number(line.unit_price)) }}</span>
                 <el-button text type="danger" @click="removeLine(index)">{{ $t('删除') }}</el-button>

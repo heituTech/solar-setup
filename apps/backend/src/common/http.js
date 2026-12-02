@@ -42,7 +42,9 @@ function money(value, fallback = 0) {
 function qty(value) {
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) badRequest('invalid_quantity');
-  return Math.round(num * 1000) / 1000;
+  // 产品数量一律为整数（支架按整米计）
+  if (!Number.isInteger(num)) badRequest('quantity_must_be_integer');
+  return num;
 }
 
 function positiveInt(value, fallback = null) {

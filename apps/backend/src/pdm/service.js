@@ -207,9 +207,10 @@ async function saveBomLines(db, parentId, items, actor, { parentType, bomType, r
     seen.add(componentId);
     const qty = Number(item.qty);
     if (!Number.isFinite(qty) || qty <= 0) badRequest('invalid_quantity');
+    if (!Number.isInteger(qty)) badRequest('quantity_must_be_integer');
     normalized.push({
       componentId,
-      qty: Math.round(qty * 1000) / 1000,
+      qty,
       unit: str(item.unit, { max: 20 }),
       remark: str(item.remark, { max: 255 }),
       sortOrder: Number.isFinite(Number(item.sort_order)) ? Number(item.sort_order) : normalized.length,

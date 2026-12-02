@@ -678,7 +678,7 @@ onMounted(loadOptions);
                 @click="openPicker('combo', index)">
                 {{ line.component_product_id ? componentLabel(line.component_product_id) : $t('选择组件') }}
               </el-button>
-              <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:130px" />
+              <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:130px" />
               <span style="width:110px;text-align:right" class="muted">
                 {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
               </span>
@@ -814,7 +814,7 @@ onMounted(loadOptions);
                   @click="openPicker('package', index)">
                   {{ line.component_product_id ? componentLabel(line.component_product_id) : $t('选择组件') }}
                 </el-button>
-                <el-input-number v-model="line.qty" :min="0.001" :precision="3" style="width:130px" />
+                <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:130px" />
                 <span style="width:110px;text-align:right" class="muted">
                   {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
                 </span>

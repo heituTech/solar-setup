@@ -16,9 +16,36 @@ body {
 .mt12 { margin-top: 12px; }
 .mt8 { margin-top: 8px; }
 .req { color: #f56c6c; margin-left: 2px; }
-.login-page { min-height: 100%; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, #e8f4ff, #f5f7fa 60%); padding: 24px; }
-.login-card { width: 360px; max-width: 100%; background: #fff; border-radius: 12px; padding: 28px; box-shadow: 0 12px 32px rgba(0, 0, 0, .08); }
-.brand { font-size: 20px; font-weight: 700; color: #1677ff; }
+.login-page {
+  /* 登录页主题色取自 SOLARHUB logo：橙 #D96B21 / 薄荷绿 #AEE4DB / 深蓝 #002140 */
+  --el-color-primary: #d96b21;
+  --el-color-primary-light-3: #e49764;
+  --el-color-primary-light-5: #ecb590;
+  --el-color-primary-light-7: #f4d3bc;
+  --el-color-primary-light-8: #f7e1d3;
+  --el-color-primary-light-9: #fbf0e9;
+  --el-color-primary-dark-2: #ae561a;
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #fdf3ec 0%, #eaf7f4 58%, #f5f7fa 100%);
+  padding: 24px;
+}
+.login-card {
+  width: 360px;
+  max-width: 100%;
+  background: #fff;
+  border-radius: 12px;
+  border-top: 4px solid #d96b21;
+  padding: 28px;
+  box-shadow: 0 12px 32px rgba(0, 33, 64, .12);
+}
+.brand { font-size: 20px; font-weight: 700; color: #d96b21; }
+/* 登录页语言下拉（挂载在 body 上，需单独指定 popper 主题） */
+.login-select-popper .el-select-dropdown__item.is-hovering,
+.login-select-popper .el-select-dropdown__item:hover { background-color: #fbf0e9; }
+.login-select-popper .el-select-dropdown__item.is-selected { color: #d96b21; font-weight: 600; }
 .chat-box { display: flex; flex-direction: column; height: calc(100vh - 150px); background: #fff; border-radius: 8px; padding: 12px; }
 .chat-list { flex: 1; overflow-y: auto; }
 .bubble { max-width: 80%; padding: 10px 12px; border-radius: 8px; margin: 8px 0; white-space: pre-wrap; line-height: 1.6; font-size: 13px; }

@@ -90,7 +90,7 @@ onMounted(async () => {
   <div class="login-page">
     <div class="login-card">
       <div style="display:flex;justify-content:flex-end;margin-bottom:6px">
-        <el-select v-model="lang" size="small" style="width:120px">
+        <el-select v-model="lang" size="small" style="width:120px" popper-class="login-select-popper">
           <el-option v-for="l in LANGS" :key="l.value" :label="l.label" :value="l.value" />
         </el-select>
       </div>

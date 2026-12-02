@@ -688,17 +688,17 @@ onMounted(loadOptions);
     <el-dialog v-model="comboDialog" :title="$t(`${comboEditingId ? '编辑' : '新增'}产品组合`)" width="820px">
       <el-form label-width="110px">
         <el-row :gutter="12">
-          <el-col :span="12"><el-form-item :label="$t('组合名称')" required><el-input v-model="comboForm.name" /></el-form-item></el-col>
-          <el-col :span="12"><el-form-item :label="$t('英文名称')"><el-input v-model="comboForm.name_en" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('组合名称')" required><el-input v-model="comboForm.name" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="comboForm.name_en" /></el-form-item></el-col>
         </el-row>
         <el-row :gutter="12">
-          <el-col :span="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="comboForm.name_km" /></el-form-item></el-col>
-          <el-col :span="12"><el-form-item :label="$t('组合成本')"><b>{{ money(comboCost) }}</b></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="comboForm.name_km" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('组合成本')"><b>{{ money(comboCost) }}</b></el-form-item></el-col>
         </el-row>
         <el-form-item :label="$t('说明')"><el-input v-model="comboForm.spec" /></el-form-item>
         <el-form-item :label="$t('组合成员')">
           <div style="width:100%">
-            <div v-for="(line, index) in comboLines" :key="index" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
+            <div v-for="(line, index) in comboLines" :key="index" class="line-row" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
               <el-button class="picker-btn" :class="{ 'is-empty': !line.component_product_id }"
                 @click="openPicker('combo', index)">
                 {{ line.component_product_id ? componentLabel(line.component_product_id) : $t('选择组件') }}
@@ -772,8 +772,8 @@ onMounted(loadOptions);
     <el-dialog v-model="productDialog" :title="$t(`${productEditingId ? '编辑' : '新增'}产品物料`)" width="760px">
       <el-form label-width="120px">
         <el-row :gutter="12">
-          <el-col :span="12"><el-form-item :label="$t('产品名称')" required><el-input v-model="productForm.name" /></el-form-item></el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('产品名称')" required><el-input v-model="productForm.name" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12">
             <el-form-item :label="$t('产品类型')">
               <el-select v-model="productForm.product_type" style="width:100%">
                 <el-option :label="$t('物料')" value="material" />
@@ -783,11 +783,11 @@ onMounted(loadOptions);
           </el-col>
         </el-row>
         <el-row :gutter="12">
-          <el-col :span="12"><el-form-item :label="$t('英文名称')"><el-input v-model="productForm.name_en" /></el-form-item></el-col>
-          <el-col :span="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="productForm.name_km" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="productForm.name_en" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="productForm.name_km" /></el-form-item></el-col>
         </el-row>
         <el-row :gutter="12">
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item :label="$t('分类')">
               <el-select v-model="productForm.category" style="width:100%">
                 <el-option v-for="item in options.product_categories.filter((c) => c.value !== 'package')" :key="item.value"
@@ -795,25 +795,25 @@ onMounted(loadOptions);
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="12"><el-form-item :label="$t('供应商')">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('供应商')">
             <el-select v-model="productForm.supplier_id" clearable filterable style="width:100%">
               <el-option v-for="item in options.suppliers" :key="item.id" :label="item.name" :value="item.id" />
             </el-select>
           </el-form-item></el-col>
         </el-row>
         <el-row :gutter="12">
-          <el-col :span="8"><el-form-item :label="$t('品牌')"><el-input v-model="productForm.brand" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item :label="$t('型号')"><el-input v-model="productForm.model" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item :label="$t('单位')"><el-input v-model="productForm.unit" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('品牌')"><el-input v-model="productForm.brand" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('型号')"><el-input v-model="productForm.model" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('单位')"><el-input v-model="productForm.unit" /></el-form-item></el-col>
         </el-row>
         <el-form-item :label="$t('规格')"><el-input v-model="productForm.spec" /></el-form-item>
         <el-row :gutter="12">
-          <el-col :span="12"><el-form-item :label="$t('销售价')"><el-input-number v-model="productForm.sale_price" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
-          <el-col :span="12"><el-form-item :label="$t('成本价')"><el-input-number v-model="productForm.cost_price" :min="0" :precision="2" style="width:100%" @change="onCostPriceChange" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('销售价')"><el-input-number v-model="productForm.sale_price" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('成本价')"><el-input-number v-model="productForm.cost_price" :min="0" :precision="2" style="width:100%" @change="onCostPriceChange" /></el-form-item></el-col>
         </el-row>
         <el-form-item v-if="specFields.length" :label="$t('规格参数')">
           <el-row :gutter="12" style="width:100%;max-height:320px;overflow:auto">
-            <el-col v-for="field in specFields" :key="field.key" :span="8">
+            <el-col v-for="field in specFields" :key="field.key" :xs="24" :sm="12" :lg="8">
               <div class="muted" style="margin-bottom:4px">{{ $t(field.label) }}</div>
               <el-input v-if="field.type === 'text'" v-model="specForm[field.key]" />
               <el-input-number v-else v-model="specForm[field.key]" :min="0" :precision="2" style="width:100%" />
@@ -831,21 +831,21 @@ onMounted(loadOptions);
     <el-dialog v-model="packageDialog" :title="$t(`${packageEditingId ? '编辑' : '新增'}套餐`)" width="820px">
       <el-form label-width="110px">
         <el-row :gutter="12">
-          <el-col :span="12"><el-form-item :label="$t('套餐名称')" required><el-input v-model="packageForm.name" /></el-form-item></el-col>
-          <el-col :span="12"><el-form-item :label="$t('套餐售价')">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('套餐名称')" required><el-input v-model="packageForm.name" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('套餐售价')">
             <el-input-number v-model="packageForm.sale_price" :min="0" :precision="2" style="width:100%" />
           </el-form-item></el-col>
         </el-row>
         <el-row :gutter="12">
-          <el-col :span="12"><el-form-item :label="$t('英文名称')"><el-input v-model="packageForm.name_en" /></el-form-item></el-col>
-          <el-col :span="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="packageForm.name_km" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="packageForm.name_en" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="packageForm.name_km" /></el-form-item></el-col>
         </el-row>
         <el-form-item :label="$t('说明')"><el-input v-model="packageForm.spec" /></el-form-item>
         <el-form-item :label="$t('组件清单')">
           <div style="width:100%">
             <div v-for="group in PACKAGE_GROUPS" :key="group.key" class="pkg-group">
               <div class="pkg-group-title">{{ $t(group.label) }}</div>
-              <div v-for="{ line, index } in packageGroupLines(group.key)" :key="index"
+              <div v-for="{ line, index } in packageGroupLines(group.key)" :key="index" class="line-row"
                 style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
                 <el-button class="picker-btn" :class="{ 'is-empty': !line.component_product_id }"
                   @click="openPicker('package', index)">
@@ -862,9 +862,9 @@ onMounted(loadOptions);
           </div>
         </el-form-item>
         <el-row :gutter="12">
-          <el-col :span="8"><el-form-item :label="$t('套餐成本')"><b>{{ money(bomCost) }}</b></el-form-item></el-col>
-          <el-col :span="8"><el-form-item :label="$t('套餐售价')"><b>{{ money(packageForm.sale_price) }}</b></el-form-item></el-col>
-          <el-col :span="8"><el-form-item :label="$t('毛利率')"><b>{{ packageMargin }}%</b></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('套餐成本')"><b>{{ money(bomCost) }}</b></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('套餐售价')"><b>{{ money(packageForm.sale_price) }}</b></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('毛利率')"><b>{{ packageMargin }}%</b></el-form-item></el-col>
         </el-row>
         <div class="muted" style="margin-left:110px">{{ $t('按组件成本自动计算') }}</div>
       </el-form>

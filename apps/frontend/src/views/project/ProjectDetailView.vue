@@ -388,14 +388,14 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
         <template #header>{{ $t('商机信息') }}</template>
         <el-form label-position="top">
           <el-row :gutter="12">
-            <el-col :span="6"><el-form-item :label="$t('项目号')"><el-input :model-value="project.project_no" readonly /></el-form-item></el-col>
-            <el-col :span="6"><el-form-item :label="$t('客户')"><el-input :model-value="project.customer_name" readonly /></el-form-item></el-col>
-            <el-col :span="6"><el-form-item :label="$t('电话')"><el-input :model-value="project.customer_phone" readonly /></el-form-item></el-col>
-            <el-col :span="6"><el-form-item :label="$t('装机容量')"><el-input-number v-model="opportunityForm.capacity_kw" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+            <el-col :xs="24" :sm="12" :lg="6"><el-form-item :label="$t('项目号')"><el-input :model-value="project.project_no" readonly /></el-form-item></el-col>
+            <el-col :xs="24" :sm="12" :lg="6"><el-form-item :label="$t('客户')"><el-input :model-value="project.customer_name" readonly /></el-form-item></el-col>
+            <el-col :xs="24" :sm="12" :lg="6"><el-form-item :label="$t('电话')"><el-input :model-value="project.customer_phone" readonly /></el-form-item></el-col>
+            <el-col :xs="24" :sm="12" :lg="6"><el-form-item :label="$t('装机容量')"><el-input-number v-model="opportunityForm.capacity_kw" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
           </el-row>
           <el-row :gutter="12">
-            <el-col :span="12"><el-form-item :label="$t('安装地址')"><el-input v-model="opportunityForm.customer_address" /></el-form-item></el-col>
-            <el-col :span="12"><el-form-item :label="$t('系统类型')"><el-input v-model="opportunityForm.system_type" /></el-form-item></el-col>
+            <el-col :xs="24" :sm="12"><el-form-item :label="$t('安装地址')"><el-input v-model="opportunityForm.customer_address" /></el-form-item></el-col>
+            <el-col :xs="24" :sm="12"><el-form-item :label="$t('系统类型')"><el-input v-model="opportunityForm.system_type" /></el-form-item></el-col>
           </el-row>
           <el-form-item :label="$t('客户需求')"><el-input v-model="opportunityForm.requirements" type="textarea" :rows="3" /></el-form-item>
           <el-form-item><el-button type="primary" @click="saveOpportunity">{{ $t('保存') }}</el-button></el-form-item>
@@ -436,7 +436,7 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
             :title="$t('工程师录入现场勘测信息并上传照片，提交后进入方案报价环节。')" />
           <el-form label-width="110px" style="max-width:720px">
             <el-row :gutter="12">
-              <el-col :span="12">
+              <el-col :xs="24" :sm="12">
                 <el-form-item :label="$t('勘测工程师')">
                   <el-select v-model="surveyForm.engineer_id" style="width:100%" :disabled="auth.role !== 'admin' && auth.role !== 'store_manager' && auth.role !== 'store_clerk'">
                     <el-option v-for="engineer in options.engineers" :key="engineer.id" :value="engineer.id"
@@ -444,11 +444,11 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
                   </el-select>
                 </el-form-item>
               </el-col>
-              <el-col :span="12"><el-form-item :label="$t('勘测日期')"><el-input v-model="surveyForm.survey_date" placeholder="2026-11-26" /></el-form-item></el-col>
-              <el-col :span="12"><el-form-item :label="$t('屋顶类型')"><el-input v-model="surveyForm.roof_type" /></el-form-item></el-col>
-              <el-col :span="12"><el-form-item :label="$t('屋顶面积㎡')"><el-input-number v-model="surveyForm.roof_area" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
-              <el-col :span="12"><el-form-item :label="$t('并网相数')"><el-input v-model="surveyForm.grid_phase" /></el-form-item></el-col>
-              <el-col :span="12"><el-form-item :label="$t('电表编号')"><el-input v-model="surveyForm.meter_no" /></el-form-item></el-col>
+              <el-col :xs="24" :sm="12"><el-form-item :label="$t('勘测日期')"><el-input v-model="surveyForm.survey_date" placeholder="2026-11-26" /></el-form-item></el-col>
+              <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶类型')"><el-input v-model="surveyForm.roof_type" /></el-form-item></el-col>
+              <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶面积㎡')"><el-input-number v-model="surveyForm.roof_area" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+              <el-col :xs="24" :sm="12"><el-form-item :label="$t('并网相数')"><el-input v-model="surveyForm.grid_phase" /></el-form-item></el-col>
+              <el-col :xs="24" :sm="12"><el-form-item :label="$t('电表编号')"><el-input v-model="surveyForm.meter_no" /></el-form-item></el-col>
             </el-row>
             <el-form-item :label="$t('屋顶状况')"><el-input v-model="surveyForm.roof_condition" /></el-form-item>
             <el-form-item :label="$t('备注')"><el-input v-model="surveyForm.remarks" type="textarea" :rows="2" /></el-form-item>
@@ -643,8 +643,8 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
               <el-form v-if="canConstruct" label-width="90px">
                 <el-form-item :label="$t('施工日志')"><el-input v-model="logForm.content" type="textarea" :rows="2" /></el-form-item>
                 <el-row :gutter="12">
-                  <el-col :span="10"><el-form-item :label="$t('进度%')"><el-input-number v-model="logForm.progress" :min="0" :max="100" style="width:100%" /></el-form-item></el-col>
-                  <el-col :span="14"><el-form-item :label="$t('日期')"><el-input v-model="logForm.log_date" placeholder="2026-11-26" /></el-form-item></el-col>
+                  <el-col :xs="24" :sm="10"><el-form-item :label="$t('进度%')"><el-input-number v-model="logForm.progress" :min="0" :max="100" style="width:100%" /></el-form-item></el-col>
+                  <el-col :xs="24" :sm="14"><el-form-item :label="$t('日期')"><el-input v-model="logForm.log_date" placeholder="2026-11-26" /></el-form-item></el-col>
                 </el-row>
                 <el-form-item>
                   <el-button type="primary" @click="addLog">{{ $t('提交日志') }}</el-button>
@@ -719,14 +719,14 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
       <el-form label-position="top">
         <el-form-item :label="$t('报价明细')">
           <div style="width:100%">
-            <div style="display:flex;gap:8px;margin-bottom:6px;font-size:12px;color:var(--el-text-color-secondary)">
+            <div class="line-head" style="display:flex;gap:8px;margin-bottom:6px;font-size:12px;color:var(--el-text-color-secondary)">
               <span style="flex:1">{{ $t('产品') }}</span>
               <span style="width:130px">{{ $t('数量') }}</span>
               <span style="width:110px;text-align:right">{{ $t('单价') }}</span>
               <span style="width:120px;text-align:right">{{ $t('金额') }}</span>
               <span style="width:44px"></span>
             </div>
-            <div v-for="(item, index) in quoteForm.items" :key="index" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
+            <div v-for="(item, index) in quoteForm.items" :key="index" class="line-row" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
               <div style="flex:1;display:flex;gap:6px">
                 <el-input :model-value="quoteItemLabel(item)" readonly :placeholder="$t('选择报价产品')" style="flex:1" />
                 <el-button @click="openItemPicker(index)">{{ $t('选择') }}</el-button>
@@ -762,14 +762,14 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
         </el-form-item>
 
         <el-row :gutter="12">
-          <el-col :span="6"><el-form-item :label="$t('首付比例%')"><el-input-number v-model="quoteForm.down_ratio" :min="0" :max="100" style="width:100%" /></el-form-item></el-col>
-          <el-col :span="6"><el-form-item :label="$t('分期期数')"><el-input-number v-model="quoteForm.terms" :min="1" :max="60" style="width:100%" /></el-form-item></el-col>
-          <el-col :span="6"><el-form-item :label="$t('首付金额')"><div style="line-height:32px"><b>{{ money(quoteDownAmount) }}</b></div></el-form-item></el-col>
-          <el-col :span="6"><el-form-item :label="$t('每期金额')"><div style="line-height:32px"><b>{{ money(quotePerPeriod) }}</b></div></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="6"><el-form-item :label="$t('首付比例%')"><el-input-number v-model="quoteForm.down_ratio" :min="0" :max="100" style="width:100%" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="6"><el-form-item :label="$t('分期期数')"><el-input-number v-model="quoteForm.terms" :min="1" :max="60" style="width:100%" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="6"><el-form-item :label="$t('首付金额')"><div style="line-height:32px"><b>{{ money(quoteDownAmount) }}</b></div></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="6"><el-form-item :label="$t('每期金额')"><div style="line-height:32px"><b>{{ money(quotePerPeriod) }}</b></div></el-form-item></el-col>
         </el-row>
         <el-row :gutter="12">
-          <el-col :span="8"><el-form-item :label="$t('优惠金额')"><el-input-number v-model="quoteForm.discount_amount" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
-          <el-col :span="16"><el-form-item :label="$t('报价备注')"><el-input v-model="quoteForm.remark" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('优惠金额')"><el-input-number v-model="quoteForm.discount_amount" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="16"><el-form-item :label="$t('报价备注')"><el-input v-model="quoteForm.remark" /></el-form-item></el-col>
         </el-row>
         <el-form-item :label="$t('报价合计')"><b>{{ money(quoteFinalAmount) }}</b></el-form-item>
       </el-form>
@@ -815,7 +815,7 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
     </el-dialog>
 
     <el-dialog v-model="issueDialog" :title="$t('新建领料单')" width="680px">
-      <div v-for="(line, index) in issueForm.items" :key="index" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
+      <div v-for="(line, index) in issueForm.items" :key="index" class="line-row" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
         <el-select v-model="line.product_id" :placeholder="$t('选择产品')" style="flex:1">
           <el-option v-for="product in materialProducts" :key="product.id" :value="product.id" :label="`${product.code} ${product.name}（${product.unit}）`" />
         </el-select>
@@ -833,7 +833,7 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
     </el-dialog>
 
     <el-dialog v-model="returnDialog" :title="$t('余料退回')" width="560px">
-      <div v-for="line in returnForm.items" :key="line.product_id" style="display:flex;gap:10px;align-items:center;margin-bottom:8px">
+      <div v-for="line in returnForm.items" :key="line.product_id" class="line-row" style="display:flex;gap:10px;align-items:center;margin-bottom:8px">
         <span style="flex:1">{{ line.product_name }}</span>
         <span class="muted">{{ $t('已领') }} {{ line.max }}</span>
         <el-input-number v-model="line.qty" :min="0" :max="Math.floor(Number(line.max) || 0)" :precision="0" :step="1" style="width:130px" />

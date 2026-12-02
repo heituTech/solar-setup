@@ -26,3 +26,40 @@ body {
 .bubble.bot { background: #f2f3f5; }
 .detail-head { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 12px; }
 .flow-steps { margin-top: 12px; }
+
+/* 手机端（Element Plus xs 断点以下）自适应 */
+@media (max-width: 768px) {
+  .page { padding: 12px; }
+  .page-header { flex-direction: column; align-items: stretch; gap: 8px; }
+  .page-title { font-size: 16px; }
+  .row-actions .el-button { margin-left: 0; }
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .card-value { font-size: 20px; }
+  .filters { gap: 6px; }
+  .filters > .el-input,
+  .filters > .el-select,
+  .filters > .el-date-editor,
+  .filters > .el-input-number { width: 100% !important; flex: 1 1 100%; }
+  .filters > .el-button { margin-left: 0; }
+  .detail-head { padding: 12px; }
+  .chat-box { height: calc(100vh - 200px); }
+  .login-page { padding: 16px; align-items: flex-start; padding-top: 32px; }
+  .login-card { padding: 20px; }
+  .el-dialog { max-width: calc(100vw - 24px); }
+  .el-message-box { max-width: calc(100vw - 32px); }
+  /* 单据明细行：手机端自动换行，避免横向溢出 */
+  .line-row { flex-wrap: wrap; }
+  .line-row > .el-input-number { width: 96px !important; }
+  .line-row > span { width: auto !important; text-align: left !important; }
+  .line-head { display: none !important; }
+  /* 左右布局的表单在手机端改为上下布局，避免输入框被挤压 */
+  .el-form-item--label-right { display: block; }
+  .el-form-item--label-right .el-form-item__label {
+    display: block;
+    width: auto !important;
+    float: none;
+    padding: 0 0 4px;
+    text-align: left;
+  }
+  .el-form-item--label-right .el-form-item__content { margin-left: 0 !important; }
+}

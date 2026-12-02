@@ -1,7 +1,11 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
+import {
+  ArrowDown, Bell, Box, Expand, Fold, Goods, Grid, Key, Lock,
+  MagicStick, Odometer, Shop, SwitchButton, Tickets, Tools, User, UserFilled, Wallet,
+} from '@element-plus/icons-vue';
 import { useAuthStore } from '@/stores/auth';
 import { get, post } from '@/api/client';
 import { LANGS, state, setLocale, t } from '@/i18n';
@@ -10,11 +14,20 @@ const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const unread = ref(0);
-const collapsed = ref(false);
+const sidebarOpened = ref(window.innerWidth > 990);
+const isMobile = ref(window.innerWidth <= 768);
 const pwdDialog = ref(false);
 const pwdSaving = ref(false);
 const pwdForm = reactive({ old_password: '', new_password: '', confirm_password: '' });
-const lang = computed({ get: () => state.locale, set: (value) => setLocale(value) });
+
+const currentLang = computed(() => LANGS.find((l) => l.value === state.locale) || LANGS[0]);
+const userInitial = computed(() => (auth.user?.name || auth.user?.username || '?').slice(0, 1).toUpperCase());
+const collapsed = computed(() => !sidebarOpened.value && !isMobile.value);
+const wrapperClass = computed(() => ({
+  'hide-sidebar': !sidebarOpened.value && !isMobile.value,
+  'open-sidebar': sidebarOpened.value,
+  mobile: isMobile.value,
+}));
 
 const ROLE_LABEL = {
   admin: '管理员', store_manager: '店长', store_clerk: '门店店员',
@@ -22,19 +35,19 @@ const ROLE_LABEL = {
 };
 
 const MENUS = [
-  { path: '/dashboard', label: '概览', perm: 'page:dashboard' },
-  { path: '/customers', label: '客户档案', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customers' },
-  { path: '/sales', label: '门店销售', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
-  { path: '/projects', label: '项目工单', perm: 'page:projects' },
-  { path: '/aftersales', label: '售后服务', perm: 'page:aftersales' },
-  { path: '/inventory', label: '库存领料', perm: 'page:inventory' },
-  { path: '/finance', label: '财务应收', roles: ['admin', 'store_manager'], perm: 'page:finance' },
-  { path: '/master', label: '主数据', roles: ['admin'], perm: 'page:master' },
-  { path: '/pdm', label: '产品数据', roles: ['admin'], perm: 'page:pdm' },
-  { path: '/users', label: '账号管理', roles: ['admin'], perm: 'page:users' },
-  { path: '/roles', label: '权限管理', roles: ['admin'], perm: 'page:roles' },
-  { path: '/agent', label: 'AI 助手', perm: 'page:agent' },
-  { path: '/notifications', label: '消息中心', perm: 'page:notifications' },
+  { path: '/dashboard', label: '概览', icon: Odometer, perm: 'page:dashboard' },
+  { path: '/customers', label: '客户档案', icon: User, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customers' },
+  { path: '/sales', label: '门店销售', icon: Shop, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
+  { path: '/projects', label: '项目工单', icon: Tickets, perm: 'page:projects' },
+  { path: '/aftersales', label: '售后服务', icon: Tools, perm: 'page:aftersales' },
+  { path: '/inventory', label: '库存领料', icon: Box, perm: 'page:inventory' },
+  { path: '/finance', label: '财务应收', icon: Wallet, roles: ['admin', 'store_manager'], perm: 'page:finance' },
+  { path: '/master', label: '主数据', icon: Grid, roles: ['admin'], perm: 'page:master' },
+  { path: '/pdm', label: '产品数据', icon: Goods, roles: ['admin'], perm: 'page:pdm' },
+  { path: '/users', label: '账号管理', icon: UserFilled, roles: ['admin'], perm: 'page:users' },
+  { path: '/roles', label: '权限管理', icon: Lock, roles: ['admin'], perm: 'page:roles' },
+  { path: '/agent', label: 'AI 助手', icon: MagicStick, perm: 'page:agent' },
+  { path: '/notifications', label: '消息中心', icon: Bell, perm: 'page:notifications' },
 ];
 
 const menus = computed(() => MENUS.filter((menu) => (!menu.roles || menu.roles.includes(auth.role))
@@ -44,12 +57,33 @@ const activeMenu = computed(() => {
   return route.path;
 });
 
+let unreadTimer = null;
 async function loadUnread() {
   try { unread.value = (await get('/notifications/unread-count')).unread; } catch { /* ignore */ }
 }
 function logout() {
   auth.logout();
 }
+
+function toggleSidebar() {
+  sidebarOpened.value = !sidebarOpened.value;
+}
+function onMenuSelect() {
+  if (isMobile.value) sidebarOpened.value = false;
+}
+function syncViewport() {
+  const width = window.innerWidth;
+  if (width <= 768) {
+    isMobile.value = true;
+    sidebarOpened.value = false;
+  } else {
+    isMobile.value = false;
+    sidebarOpened.value = width > 990;
+  }
+}
+watch(() => route.path, () => {
+  if (isMobile.value) sidebarOpened.value = false;
+});
 
 function openPasswordDialog() {
   Object.assign(pwdForm, { old_password: '', new_password: '', confirm_password: '' });
@@ -70,51 +104,103 @@ async function savePassword() {
     pwdSaving.value = false;
   }
 }
+
 onMounted(() => {
   loadUnread();
-  setInterval(loadUnread, 60000);
+  unreadTimer = setInterval(loadUnread, 60000);
+  window.addEventListener('resize', syncViewport);
+  syncViewport();
+});
+onBeforeUnmount(() => {
+  clearInterval(unreadTimer);
+  window.removeEventListener('resize', syncViewport);
 });
 </script>
 
 <template>
-  <el-container style="height: 100%">
-    <el-aside :width="collapsed ? '64px' : '200px'" style="background:#001529;transition:width .2s">
-      <div style="height:56px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:15px">
-        {{ collapsed ? 'PV' : $t('光伏工程 ERP') }}
-      </div>
-      <el-menu :default-active="activeMenu" :collapse="collapsed" router
-        background-color="#001529" text-color="#c9d1d9" active-text-color="#fff">
-        <el-menu-item v-for="menu in menus" :key="menu.path" :index="menu.path">{{ $t(menu.label) }}</el-menu-item>
-      </el-menu>
-    </el-aside>
-    <el-container>
-      <el-header style="background:#fff;display:flex;align-items:center;gap:12px;border-bottom:1px solid #ebeef5">
-        <el-button text @click="collapsed = !collapsed">☰</el-button>
-        <span style="font-weight:600">{{ $t(route.meta.title || '概览') }}</span>
-        <div style="flex:1"></div>
-        <el-select v-model="lang" size="small" style="width:110px">
-          <el-option v-for="l in LANGS" :key="l.value" :label="l.label" :value="l.value" />
-        </el-select>
-        <el-badge :value="unread" :hidden="!unread">
-          <el-button text @click="router.push('/notifications')">{{ $t('消息') }}</el-button>
-        </el-badge>
-        <el-dropdown>
-          <span style="cursor:pointer">
-            {{ auth.user?.name }}（{{ $t(ROLE_LABEL[auth.role] || auth.role) }}）
-          </span>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item disabled>{{ auth.user?.username }}</el-dropdown-item>
-              <el-dropdown-item divided @click="openPasswordDialog">{{ $t('修改密码') }}</el-dropdown-item>
-              <el-dropdown-item divided @click="logout">{{ $t('退出登录') }}</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </el-header>
-      <el-main style="padding:0;overflow-y:auto">
+  <div class="app-wrapper" :class="wrapperClass">
+    <div v-if="isMobile && sidebarOpened" class="app-mask" @click="sidebarOpened = false" />
+
+    <aside class="sidebar-container">
+      <div class="sidebar-logo">{{ collapsed ? 'PV' : $t('光伏工程 ERP') }}</div>
+      <el-scrollbar class="sidebar-scrollbar">
+        <el-menu :default-active="activeMenu" :collapse="collapsed" :collapse-transition="false" router
+          @select="onMenuSelect">
+          <el-menu-item v-for="menu in menus" :key="menu.path" :index="menu.path">
+            <el-icon><component :is="menu.icon" /></el-icon>
+            <template #title>{{ $t(menu.label) }}</template>
+          </el-menu-item>
+        </el-menu>
+      </el-scrollbar>
+    </aside>
+
+    <div class="main-container">
+      <header class="navbar">
+        <div class="hamburger-container" @click="toggleSidebar">
+          <el-icon :size="18">
+            <Expand v-if="collapsed || (isMobile && !sidebarOpened)" />
+            <Fold v-else />
+          </el-icon>
+        </div>
+        <el-breadcrumb separator="/" class="breadcrumb-container">
+          <el-breadcrumb-item :to="{ path: '/dashboard' }">{{ $t('首页') }}</el-breadcrumb-item>
+          <el-breadcrumb-item>{{ $t(route.meta.title || '概览') }}</el-breadcrumb-item>
+        </el-breadcrumb>
+
+        <div class="navbar-right">
+          <el-dropdown trigger="click" @command="setLocale">
+            <div class="navbar-icon">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z" />
+              </svg>
+              <span class="lang-label">{{ currentLang.label }}</span>
+            </div>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="l in LANGS" :key="l.value" :command="l.value"
+                  :disabled="l.value === state.locale">{{ l.label }}</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+
+          <el-badge :value="unread" :hidden="!unread" class="notice-badge">
+            <div class="navbar-icon" @click="router.push('/notifications')">
+              <el-icon :size="18"><Bell /></el-icon>
+              <span class="icon-label">{{ $t('消息') }}</span>
+            </div>
+          </el-badge>
+
+          <el-dropdown trigger="click">
+            <div class="navbar-user">
+              <span class="navbar-avatar">{{ userInitial }}</span>
+              <span class="navbar-username">{{ auth.user?.name }}</span>
+              <el-icon :size="12"><ArrowDown /></el-icon>
+            </div>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item disabled>
+                  {{ auth.user?.username }}（{{ $t(ROLE_LABEL[auth.role] || auth.role) }}）
+                </el-dropdown-item>
+                <el-dropdown-item v-if="isMobile" divided @click="router.push('/notifications')">
+                  <el-icon><Bell /></el-icon>{{ $t('消息中心') }}{{ unread ? ` (${unread})` : '' }}
+                </el-dropdown-item>
+                <el-dropdown-item divided @click="openPasswordDialog">
+                  <el-icon><Key /></el-icon>{{ $t('修改密码') }}
+                </el-dropdown-item>
+                <el-dropdown-item divided @click="logout">
+                  <el-icon><SwitchButton /></el-icon>{{ $t('退出登录') }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
+      </header>
+
+      <main class="app-main">
         <router-view />
-      </el-main>
-    </el-container>
+      </main>
+    </div>
 
     <el-dialog v-model="pwdDialog" :title="$t('修改密码')" width="420px">
       <el-form label-width="100px" @submit.prevent="savePassword">
@@ -133,5 +219,253 @@ onMounted(() => {
         <el-button type="primary" :loading="pwdSaving" @click="savePassword">{{ $t('保存') }}</el-button>
       </template>
     </el-dialog>
-  </el-container>
+  </div>
 </template>
+
+<style scoped>
+.app-wrapper {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  background: #f0f2f5;
+}
+
+.sidebar-container {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1001;
+  display: flex;
+  flex-direction: column;
+  width: 210px;
+  overflow: hidden;
+  background: #001529;
+  transition: width 0.28s, transform 0.28s;
+}
+
+.app-wrapper.hide-sidebar .sidebar-container {
+  width: 64px;
+}
+
+.app-wrapper.mobile .sidebar-container {
+  width: 210px !important;
+  transform: translateX(-100%);
+}
+
+.app-wrapper.mobile.open-sidebar .sidebar-container {
+  transform: translateX(0);
+  box-shadow: 2px 0 8px rgba(0, 0, 0, 0.15);
+}
+
+.sidebar-logo {
+  flex: none;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #002140;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.sidebar-scrollbar {
+  flex: 1;
+  min-height: 0;
+}
+
+.sidebar-scrollbar :deep(.el-menu) {
+  --el-menu-bg-color: transparent;
+  --el-menu-text-color: #bfcbd9;
+  --el-menu-hover-bg-color: rgba(255, 255, 255, 0.08);
+  --el-menu-active-color: #ffffff;
+  border-right: none;
+}
+
+.sidebar-scrollbar :deep(.el-menu-item) {
+  height: 48px;
+  line-height: 48px;
+  margin: 4px 8px;
+  border-radius: 6px;
+}
+
+.sidebar-scrollbar :deep(.el-menu-item:hover) {
+  color: #fff;
+}
+
+.sidebar-scrollbar :deep(.el-menu-item.is-active) {
+  background: var(--el-color-primary);
+  color: #fff;
+}
+
+.sidebar-scrollbar :deep(.el-menu--collapse) {
+  width: 100%;
+}
+
+.sidebar-scrollbar :deep(.el-menu--collapse .el-menu-item) {
+  padding: 0;
+  justify-content: center;
+}
+
+.main-container {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  margin-left: 210px;
+  background: #f0f2f5;
+  transition: margin-left 0.28s;
+}
+
+.app-wrapper.hide-sidebar .main-container {
+  margin-left: 64px;
+}
+
+.app-wrapper.mobile .main-container {
+  margin-left: 0;
+}
+
+.navbar {
+  position: relative;
+  z-index: 999;
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 48px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 21, 41, 0.08);
+}
+
+.hamburger-container {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  color: #303133;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.hamburger-container:hover,
+.navbar-icon:hover,
+.navbar-user:hover {
+  background: #f6f6f6;
+}
+
+.breadcrumb-container {
+  min-width: 0;
+  margin-left: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.navbar-right {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  margin-left: auto;
+  color: #303133;
+}
+
+.navbar-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 48px;
+  min-width: 40px;
+  padding: 0 10px;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.icon-label {
+  white-space: nowrap;
+}
+
+.navbar-user {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 12px 0 8px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.navbar-avatar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--el-color-primary);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.navbar-username {
+  max-width: 140px;
+  overflow: hidden;
+  font-size: 14px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.notice-badge {
+  display: flex;
+  align-items: center;
+}
+
+.notice-badge :deep(.el-badge__content.is-fixed) {
+  top: 10px;
+  right: 10px;
+}
+
+.app-main {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.app-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.3);
+}
+
+@media (max-width: 768px) {
+  .breadcrumb-container {
+    display: none;
+  }
+
+  .navbar-username {
+    display: none;
+  }
+
+  .icon-label {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .lang-label {
+    display: none;
+  }
+}
+</style>

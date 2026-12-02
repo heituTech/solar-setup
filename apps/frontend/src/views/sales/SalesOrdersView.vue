@@ -207,25 +207,25 @@ onMounted(async () => { await loadOptions(); });
           </el-select>
         </el-form-item>
         <el-row :gutter="12">
-          <el-col :span="8">
+          <el-col :xs="24" :sm="12" :lg="8">
             <el-form-item :label="$t('客户姓名')">
               <el-input v-if="form.customer_id" :model-value="form.customer_name" readonly />
               <el-input v-else v-model="form.customer_name" :placeholder="$t('选填')" />
             </el-form-item>
           </el-col>
-          <el-col :span="8">
+          <el-col :xs="24" :sm="12" :lg="8">
             <el-form-item :label="$t('联系电话')">
               <el-input v-if="form.customer_id" :model-value="form.customer_phone" readonly />
               <PhoneInput v-else v-model="form.customer_phone" :placeholder="$t('选填')" />
             </el-form-item>
           </el-col>
-          <el-col :span="8"><el-form-item :label="$t('装机容量')"><el-input-number v-model="form.capacity_kw" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('装机容量')"><el-input-number v-model="form.capacity_kw" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
         </el-row>
         <el-form-item :label="$t('安装地址')"><el-input v-model="form.customer_address" /></el-form-item>
         <el-form-item :label="$t('产品明细')">
           <div style="width:100%">
             <div v-for="(line, index) in form.items" :key="index" style="margin-bottom:8px">
-              <div style="display:flex;gap:8px;align-items:center">
+              <div class="line-row" style="display:flex;gap:8px;align-items:center">
                 <template v-if="line.is_package">
                   <el-tag size="small" type="warning" style="flex:none">{{ $t('套餐') }}</el-tag>
                   <span style="flex:1">{{ line.package_name }}</span>
@@ -248,15 +248,15 @@ onMounted(async () => { await loadOptions(); });
           </div>
         </el-form-item>
         <el-row :gutter="12">
-          <el-col :span="8"><el-form-item :label="$t('定金')"><el-input-number v-model="form.deposit_amount" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
-          <el-col :span="8">
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('定金')"><el-input-number v-model="form.deposit_amount" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8">
             <el-form-item :label="$t('收款方式')">
               <el-select v-model="form.deposit_method" style="width:100%">
                 <el-option v-for="item in PAYMENT_METHODS" :key="item.value" :label="$t(item.label)" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="8"><el-form-item :label="$t('订单合计')"><b>{{ money(orderTotal) }}</b></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('订单合计')"><b>{{ money(orderTotal) }}</b></el-form-item></el-col>
         </el-row>
         <el-form-item :label="$t('备注')"><el-input v-model="form.remark" type="textarea" :rows="2" /></el-form-item>
       </el-form>

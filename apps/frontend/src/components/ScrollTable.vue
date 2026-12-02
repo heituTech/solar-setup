@@ -31,6 +31,7 @@ let observer = null;
 let isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
 let openActionCell = null;
 let backdropEl = null;
+let sheetEl = null;
 const measureCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
 
 function measureText(text, el) {
@@ -113,18 +114,51 @@ function scheduleFit() {
 }
 
 // 手机端操作列：点击单元格弹出底部操作面板
+// 面板挂到 body 上，避免被表格祖先的定位上下文限制
 function closeActionSheet() {
   if (openActionCell) {
     openActionCell.classList.remove('action-open');
     openActionCell = null;
   }
+  if (sheetEl && sheetEl.parentNode) sheetEl.parentNode.removeChild(sheetEl);
+  sheetEl = null;
   if (backdropEl && backdropEl.parentNode) backdropEl.parentNode.removeChild(backdropEl);
+}
+
+// 克隆操作按钮到面板，点击时回点原按钮，保留原有事件逻辑
+function buildActionSheet(cell) {
+  const wrapper = cell.querySelector('.row-actions');
+  const container = wrapper || cell;
+  const sheet = document.createElement('div');
+  sheet.className = 'col-actions-sheet';
+  Array.from(container.children).forEach((source) => {
+    if (source.classList.contains('el-button')) {
+      const clone = source.cloneNode(true);
+      clone.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        closeActionSheet();
+        source.click();
+      });
+      sheet.appendChild(clone);
+    } else {
+      const text = (source.textContent || '').trim();
+      if (!text) return;
+      const row = document.createElement('div');
+      row.className = 'col-actions-sheet__text';
+      row.textContent = text;
+      sheet.appendChild(row);
+    }
+  });
+  return sheet;
 }
 
 function openActionSheet(cell) {
   closeActionSheet();
   cell.classList.add('action-open');
   openActionCell = cell;
+  sheetEl = buildActionSheet(cell);
+  document.body.appendChild(sheetEl);
   if (!backdropEl) {
     backdropEl = document.createElement('div');
     backdropEl.className = 'col-actions-backdrop';

@@ -52,8 +52,11 @@ body {
     letter-spacing: 1px;
     color: var(--el-text-color-secondary);
   }
-  /* 展开态：整个单元格变为底部操作面板 */
-  td.col-actions.action-open .cell {
+  td.col-actions.action-open .cell::after {
+    content: '';
+  }
+  /* 底部操作面板挂在 body 上，按视口定位，避免被表格祖先定位影响 */
+  .col-actions-sheet {
     position: fixed;
     left: 12px;
     right: 12px;
@@ -62,10 +65,8 @@ body {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    justify-content: flex-start;
     gap: 0;
-    min-height: 0;
-    padding: 6px !important;
+    padding: 6px;
     background: #fff;
     border-radius: 14px;
     box-shadow: 0 10px 40px rgba(0, 0, 0, .2);
@@ -73,19 +74,7 @@ body {
     overflow-y: auto;
     animation: col-actions-sheet-in .16s ease-out;
   }
-  td.col-actions.action-open .cell::after {
-    content: '';
-  }
-  td.col-actions.action-open .cell > * {
-    display: flex !important;
-  }
-  td.col-actions.action-open .cell > .row-actions {
-    flex-direction: column;
-    flex-wrap: nowrap;
-    gap: 0;
-    width: 100%;
-  }
-  td.col-actions.action-open .cell .el-button {
+  .col-actions-sheet .el-button {
     width: 100%;
     justify-content: center;
     margin-left: 0 !important;
@@ -93,8 +82,14 @@ body {
     font-size: 15px;
     border-radius: 8px;
   }
-  td.col-actions.action-open .cell .el-button + .el-button {
+  .col-actions-sheet .el-button + .el-button {
     border-top: 1px solid var(--el-border-color-lighter);
+  }
+  .col-actions-sheet__text {
+    padding: 10px 12px;
+    color: var(--el-text-color-secondary);
+    font-size: 13px;
+    text-align: center;
   }
   .col-actions-backdrop {
     position: fixed;

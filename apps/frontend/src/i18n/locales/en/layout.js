@@ -1,0 +1,17 @@
+export default {
+  首页: 'Home',
+  消息: 'Messages',
+  退出登录: 'Sign Out',
+  '光伏工程 ERP': 'Solar ERP',
+  修改密码: 'Change Password',
+  原密码: 'Current Password',
+  新密码: 'New Password',
+  确认新密码: 'Confirm New Password',
+  '至少 6 位': 'At least 6 characters',
+  请输入原密码和新密码: 'Enter your current and new password',
+  '新密码至少 6 位': 'New password must be at least 6 characters',
+  两次输入的密码不一致: 'Passwords do not match',
+  密码修改成功: 'Password changed',
+  原密码错误: 'Current password is incorrect',
+  修改失败: 'Failed to change password',
+};

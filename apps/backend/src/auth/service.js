@@ -1,0 +1,423 @@
+'use strict';
+
+const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
+const { badRequest, conflict, fail, notFound, str, pageParams, paged } = require('../common/http');
+const { sendMail } = require('../common/mailer');
+
+const ROLES = ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain'];
+const STORE_ROLES = ['store_manager', 'store_clerk'];
+// 自助注册账号的占位角色：待管理员分配真实角色后方可启用
+const PENDING_ROLE = 'applicant';
+
+function publicUser(row) {
+  if (!row) return null;
+  const { password_hash, ...rest } = row;
+  return rest;
+}
+
+function assertRole(role) {
+  if (!ROLES.includes(role)) badRequest('invalid_role');
+}
+
+async function findByUsername(db, username) {
+  const [rows] = await db.query('SELECT * FROM users WHERE username = ? LIMIT 1', [username]);
+  return rows[0] || null;
+}
+
+async function findByAccount(db, account) {
+  const key = String(account || '').trim();
+  if (!key) return null;
+  const [rows] = await db.query(
+    'SELECT * FROM users WHERE username = ? OR phone = ? OR email = ? ORDER BY id LIMIT 1',
+    [key, key, key]
+  );
+  return rows[0] || null;
+}
+
+async function list(db, query = {}) {
+  const { page, pageSize, offset } = pageParams(query);
+  const where = [];
+  const params = [];
+  if (query.role) { where.push('role = ?'); params.push(query.role); }
+  if (query.status) { where.push('status = ?'); params.push(query.status); }
+  if (query.keyword) {
+    where.push('(username LIKE ? OR name LIKE ? OR phone LIKE ?)');
+    const like = `%${query.keyword}%`;
+    params.push(like, like, like);
+  }
+  const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM users ${clause}`, params);
+  const [items] = await db.query(
+    `SELECT id, username, name, role, store_id, phone, email, status, last_login_at, created_at
+     FROM users ${clause} ORDER BY id DESC LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+  return paged(items, total, page, pageSize);
+}
+
+async function create(db, payload, actor) {
+  const username = str(payload.username, { required: true, max: 60, field: 'username' });
+  if (!/^[a-zA-Z0-9_.-]{3,60}$/.test(username)) badRequest('invalid_username');
+  const name = str(payload.name, { required: true, max: 80, field: 'name' });
+  const role = str(payload.role, { required: true, max: 40, field: 'role' });
+  assertRole(role);
+  const password = String(payload.password || '');
+  if (password.length < 6) badRequest('password_too_short');
+
+  let storeId = payload.store_id ? Number(payload.store_id) : null;
+  if (STORE_ROLES.includes(role)) {
+    if (!storeId) badRequest('store_required');
+    const [stores] = await db.query('SELECT id FROM stores WHERE id = ? AND status = ? LIMIT 1', [storeId, 'active']);
+    if (!stores.length) badRequest('store_not_found');
+  } else {
+    storeId = null;
+  }
+
+  const [exists] = await db.query('SELECT id FROM users WHERE username = ? LIMIT 1', [username]);
+  if (exists.length) conflict('username_exists');
+
+  const [inserted] = await db.query(
+    `INSERT INTO users (username, password_hash, name, role, store_id, phone, email, status)
+     VALUES (?,?,?,?,?,?,?,?)`,
+    [username, bcrypt.hashSync(password, 10), name, role, storeId,
+      str(payload.phone, { max: 40 }), str(payload.email, { max: 120 }), 'active']
+  );
+  const [rows] = await db.query('SELECT * FROM users WHERE id = ?', [inserted.insertId]);
+  const user = publicUser(rows[0]);
+  const { record } = require('../common/audit');
+  await record(db, { module: 'auth', entity: 'user', entityId: user.id, action: 'create', actor, after: user });
+  return user;
+}
+
+async function update(db, id, payload, actor) {
+  const [rows] = await db.query('SELECT * FROM users WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) notFound('user_not_found');
+  const before = publicUser(rows[0]);
+
+  const sets = [];
+  const params = [];
+  if (payload.name !== undefined) {
+    const name = str(payload.name, { required: true, max: 80, field: 'name' });
+    sets.push('name = ?'); params.push(name);
+  }
+  if (payload.role !== undefined) {
+    const role = str(payload.role, { required: true, max: 40, field: 'role' });
+    assertRole(role);
+    sets.push('role = ?'); params.push(role);
+  }
+  if (payload.store_id !== undefined || payload.role !== undefined) {
+    const role = payload.role ? String(payload.role) : before.role;
+    let storeId = payload.store_id !== undefined ? Number(payload.store_id) || null : before.store_id;
+    if (STORE_ROLES.includes(role)) {
+      if (!storeId) badRequest('store_required');
+      const [stores] = await db.query('SELECT id FROM stores WHERE id = ? AND status = ? LIMIT 1', [storeId, 'active']);
+      if (!stores.length) badRequest('store_not_found');
+    } else {
+      storeId = null;
+    }
+    sets.push('store_id = ?'); params.push(storeId);
+  }
+  if (payload.phone !== undefined) { sets.push('phone = ?'); params.push(str(payload.phone, { max: 40 })); }
+  if (payload.email !== undefined) { sets.push('email = ?'); params.push(str(payload.email, { max: 120 })); }
+  if (payload.status !== undefined) {
+    const status = ['active', 'disabled'].includes(payload.status) ? payload.status : 'active';
+    const finalRole = payload.role !== undefined ? String(payload.role) : before.role;
+    if (status === 'active' && finalRole === PENDING_ROLE) badRequest('role_required');
+    sets.push('status = ?'); params.push(status);
+  }
+  if (payload.password) {
+    if (String(payload.password).length < 6) badRequest('password_too_short');
+    sets.push('password_hash = ?'); params.push(bcrypt.hashSync(String(payload.password), 10));
+  }
+  if (!sets.length) badRequest('nothing_to_update');
+  params.push(id);
+  await db.query(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params);
+
+  const [afterRows] = await db.query('SELECT * FROM users WHERE id = ?', [id]);
+  const after = publicUser(afterRows[0]);
+  const { record } = require('../common/audit');
+  await record(db, { module: 'auth', entity: 'user', entityId: id, action: 'update', actor, before, after });
+  return after;
+}
+
+async function disable(db, id, actor) {
+  const [rows] = await db.query('SELECT * FROM users WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) notFound('user_not_found');
+  await db.query("UPDATE users SET status = 'disabled' WHERE id = ?", [id]);
+  const { record } = require('../common/audit');
+  await record(db, {
+    module: 'auth', entity: 'user', entityId: id, action: 'disable', actor,
+    before: publicUser(rows[0]), after: { status: 'disabled' },
+  });
+  return { id: Number(id), status: 'disabled' };
+}
+
+async function changePassword(db, userId, payload, actor) {
+  const oldPassword = String(payload.old_password || '');
+  const newPassword = String(payload.new_password || '');
+  if (!oldPassword || !newPassword) badRequest('password_required');
+
+  const [rows] = await db.query('SELECT * FROM users WHERE id = ? LIMIT 1', [userId]);
+  const user = rows[0];
+  if (!user) notFound('user_not_found');
+  if (!bcrypt.compareSync(oldPassword, user.password_hash)) badRequest('old_password_invalid');
+  if (newPassword.length < 6) badRequest('password_too_short');
+  if (newPassword === oldPassword) badRequest('password_unchanged');
+
+  await db.query('UPDATE users SET password_hash = ? WHERE id = ?', [bcrypt.hashSync(newPassword, 10), userId]);
+  const { record } = require('../common/audit');
+  await record(db, {
+    module: 'auth', entity: 'user', entityId: userId, action: 'change_password', actor,
+    after: { changed: true },
+  });
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// 邮箱验证码登录
+// ---------------------------------------------------------------------------
+const LOGIN_CODE_TTL_MS = 10 * 60 * 1000;
+const LOGIN_CODE_COOLDOWN_MS = 60 * 1000;
+const LOGIN_CODE_MAX_ATTEMPTS = 5;
+
+async function requestLoginCode(db, account) {
+  const key = String(account || '').trim();
+  if (!key) badRequest('account_required');
+  // 账号不存在或未绑定邮箱时同样返回成功，避免账号枚举
+  const user = await findByAccount(db, key);
+  if (!user || user.status !== 'active' || !user.email) return { sent: true };
+
+  const [[last]] = await db.query(
+    'SELECT created_at FROM login_codes WHERE user_id = ? ORDER BY id DESC LIMIT 1', [user.id]
+  );
+  if (last && Date.now() - new Date(last.created_at).getTime() < LOGIN_CODE_COOLDOWN_MS) {
+    fail('code_too_frequent', 429);
+  }
+  await db.query('UPDATE login_codes SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL', [user.id]);
+  const code = String(crypto.randomInt(100000, 1000000));
+  await db.query(
+    'INSERT INTO login_codes (user_id, code_hash, expires_at) VALUES (?,?,?)',
+    [user.id, bcrypt.hashSync(code, 8), new Date(Date.now() + LOGIN_CODE_TTL_MS)]
+  );
+  await sendMail({
+    to: user.email,
+    subject: '【Solar ERP】登录验证码',
+    text: `您的登录验证码：${code}，10 分钟内有效。如非本人操作请忽略本邮件。`,
+  });
+  const dev = String(process.env.MAIL_DEV_MODE || '').toLowerCase() === 'true';
+  return {
+    sent: true,
+    email: maskEmail(user.email),
+    expires_in: Math.floor(LOGIN_CODE_TTL_MS / 1000),
+    ...(dev ? { dev_code: code } : {}),
+  };
+}
+
+async function verifyLoginCode(db, account, code) {
+  const key = String(account || '').trim();
+  const input = String(code || '').trim();
+  if (!key) badRequest('account_required');
+  if (!/^\d{6}$/.test(input)) badRequest('code_required');
+
+  const user = await findByAccount(db, key);
+  if (!user || user.status !== 'active') badRequest('code_invalid');
+
+  const [rows] = await db.query(
+    'SELECT * FROM login_codes WHERE user_id = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1', [user.id]
+  );
+  const item = rows[0];
+  if (!item) badRequest('code_not_requested');
+  if (new Date(item.expires_at).getTime() < Date.now()) badRequest('code_expired');
+  if (Number(item.attempts) >= LOGIN_CODE_MAX_ATTEMPTS) badRequest('code_locked');
+  if (!bcrypt.compareSync(input, item.code_hash)) {
+    await db.query('UPDATE login_codes SET attempts = attempts + 1 WHERE id = ?', [item.id]);
+    badRequest('code_invalid');
+  }
+  await db.query('UPDATE login_codes SET used_at = NOW() WHERE id = ?', [item.id]);
+  await db.query('UPDATE users SET last_login_at = NOW() WHERE id = ?', [user.id]);
+  return user;
+}
+
+// ---------------------------------------------------------------------------
+// 自助注册：邮箱验证码 + 待审核账号
+// ---------------------------------------------------------------------------
+const REGISTER_CODE_TTL_MS = 10 * 60 * 1000;
+const REGISTER_CODE_COOLDOWN_MS = 60 * 1000;
+const REGISTER_CODE_MAX_ATTEMPTS = 5;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+async function requestRegisterCode(db, email) {
+  const address = String(str(email, { required: true, max: 120, field: 'email' })).toLowerCase();
+  if (!EMAIL_RE.test(address)) badRequest('invalid_email');
+
+  // 注册场景需要明确提示，否则用户无法完成注册
+  const [exists] = await db.query('SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1', [address]);
+  if (exists.length) conflict('email_exists');
+
+  const [[last]] = await db.query(
+    'SELECT created_at FROM register_codes WHERE email = ? ORDER BY id DESC LIMIT 1', [address]
+  );
+  if (last && Date.now() - new Date(last.created_at).getTime() < REGISTER_CODE_COOLDOWN_MS) {
+    fail('code_too_frequent', 429);
+  }
+  await db.query('UPDATE register_codes SET used_at = NOW() WHERE email = ? AND used_at IS NULL', [address]);
+  const code = String(crypto.randomInt(100000, 1000000));
+  await db.query(
+    'INSERT INTO register_codes (email, code_hash, expires_at) VALUES (?,?,?)',
+    [address, bcrypt.hashSync(code, 8), new Date(Date.now() + REGISTER_CODE_TTL_MS)]
+  );
+  await sendMail({
+    to: address,
+    subject: '【Solar ERP】注册验证码',
+    text: `您的注册验证码：${code}，10 分钟内有效。如非本人操作请忽略本邮件。`,
+  });
+  const dev = String(process.env.MAIL_DEV_MODE || '').toLowerCase() === 'true';
+  return {
+    sent: true,
+    email: maskEmail(address),
+    expires_in: Math.floor(REGISTER_CODE_TTL_MS / 1000),
+    ...(dev ? { dev_code: code } : {}),
+  };
+}
+
+async function register(db, payload) {
+  const username = str(payload.username, { required: true, max: 60, field: 'username' });
+  if (!/^[a-zA-Z0-9_.-]{3,60}$/.test(username)) badRequest('invalid_username');
+  const name = str(payload.name, { required: true, max: 80, field: 'name' });
+  const password = String(payload.password || '');
+  if (password.length < 6) badRequest('password_too_short');
+  const email = String(str(payload.email, { required: true, max: 120, field: 'email' })).toLowerCase();
+  if (!EMAIL_RE.test(email)) badRequest('invalid_email');
+  const phone = str(payload.phone, { max: 40 });
+  const input = String(payload.code || '').trim();
+  if (!/^\d{6}$/.test(input)) badRequest('code_required');
+
+  const [dupUsername] = await db.query('SELECT id FROM users WHERE username = ? LIMIT 1', [username]);
+  if (dupUsername.length) conflict('username_exists');
+  const [dupEmail] = await db.query('SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1', [email]);
+  if (dupEmail.length) conflict('email_exists');
+  if (phone) {
+    const [dupPhone] = await db.query('SELECT id FROM users WHERE phone = ? LIMIT 1', [phone]);
+    if (dupPhone.length) conflict('phone_exists');
+  }
+
+  const [rows] = await db.query(
+    'SELECT * FROM register_codes WHERE email = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1', [email]
+  );
+  const item = rows[0];
+  if (!item) badRequest('code_not_requested');
+  if (new Date(item.expires_at).getTime() < Date.now()) badRequest('code_expired');
+  if (Number(item.attempts) >= REGISTER_CODE_MAX_ATTEMPTS) badRequest('code_locked');
+  if (!bcrypt.compareSync(input, item.code_hash)) {
+    await db.query('UPDATE register_codes SET attempts = attempts + 1 WHERE id = ?', [item.id]);
+    badRequest('code_invalid');
+  }
+  await db.query('UPDATE register_codes SET used_at = NOW() WHERE id = ?', [item.id]);
+
+  const [inserted] = await db.query(
+    `INSERT INTO users (username, password_hash, name, role, store_id, phone, email, status)
+     VALUES (?,?,?,?,?,?,?,?)`,
+    [username, bcrypt.hashSync(password, 10), name, PENDING_ROLE, null, phone, email, 'pending']
+  );
+  const [created] = await db.query('SELECT * FROM users WHERE id = ?', [inserted.insertId]);
+  const user = publicUser(created[0]);
+  const { record } = require('../common/audit');
+  await record(db, {
+    module: 'auth', entity: 'user', entityId: user.id, action: 'register',
+    actor: { id: null, name: 'self_register' }, after: user,
+  });
+  await db.query('DELETE FROM register_codes WHERE email = ?', [email]);
+  return { id: user.id, username: user.username, name: user.name, status: user.status };
+}
+
+// ---------------------------------------------------------------------------
+// 账号硬删除：邮箱验证码确认
+// ---------------------------------------------------------------------------
+const DELETE_CODE_TTL_MS = 10 * 60 * 1000;
+const DELETE_CODE_COOLDOWN_MS = 60 * 1000;
+
+function deleteVerifyEmail() {
+  return process.env.DELETE_VERIFY_EMAIL || 'mincanzhang@gmail.com';
+}
+
+function maskEmail(email) {
+  const [name, domain] = String(email).split('@');
+  if (!domain) return String(email);
+  const head = name.slice(0, 2);
+  return `${head}${'*'.repeat(Math.max(1, Math.min(6, name.length - head.length)))}@${domain}`;
+}
+
+async function assertDeletable(db, id, actor) {
+  const [rows] = await db.query('SELECT * FROM users WHERE id = ? LIMIT 1', [id]);
+  const target = rows[0];
+  if (!target) notFound('user_not_found');
+  if (Number(id) === Number(actor.id)) badRequest('cannot_delete_self');
+  if (target.role === 'admin') {
+    const [[{ total }]] = await db.query(
+      "SELECT COUNT(*) AS total FROM users WHERE role = 'admin' AND status = 'active' AND id <> ?", [id]
+    );
+    if (Number(total) === 0) badRequest('cannot_delete_last_admin');
+  }
+  return target;
+}
+
+async function requestDeleteCode(db, id, actor) {
+  const target = await assertDeletable(db, id, actor);
+  const [[last]] = await db.query(
+    'SELECT created_at FROM user_delete_codes WHERE user_id = ? ORDER BY id DESC LIMIT 1', [id]
+  );
+  if (last && Date.now() - new Date(last.created_at).getTime() < DELETE_CODE_COOLDOWN_MS) {
+    fail('code_too_frequent', 429);
+  }
+  await db.query('UPDATE user_delete_codes SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL', [id]);
+  const code = String(crypto.randomInt(100000, 1000000));
+  await db.query(
+    'INSERT INTO user_delete_codes (user_id, code_hash, expires_at, requested_by) VALUES (?,?,?,?)',
+    [id, bcrypt.hashSync(code, 8), new Date(Date.now() + DELETE_CODE_TTL_MS), actor.id]
+  );
+  const to = deleteVerifyEmail();
+  await sendMail({
+    to,
+    subject: '【Solar ERP】删除账号验证码',
+    text: `账号 ${target.username}（${target.name}）即将被永久删除，验证码：${code}，10 分钟内有效。如非本人操作请忽略本邮件。`,
+  });
+  const dev = String(process.env.MAIL_DEV_MODE || '').toLowerCase() === 'true';
+  return {
+    sent: true,
+    email: maskEmail(to),
+    expires_in: Math.floor(DELETE_CODE_TTL_MS / 1000),
+    ...(dev ? { dev_code: code } : {}),
+  };
+}
+
+async function hardDelete(db, id, code, actor) {
+  const target = await assertDeletable(db, id, actor);
+  const input = String(code || '').trim();
+  if (!/^\d{6}$/.test(input)) badRequest('code_required');
+
+  const [rows] = await db.query(
+    'SELECT * FROM user_delete_codes WHERE user_id = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1', [id]
+  );
+  const item = rows[0];
+  if (!item) badRequest('code_not_requested');
+  if (new Date(item.expires_at).getTime() < Date.now()) badRequest('code_expired');
+  if (!bcrypt.compareSync(input, item.code_hash)) badRequest('code_invalid');
+  await db.query('UPDATE user_delete_codes SET used_at = NOW() WHERE id = ?', [item.id]);
+
+  const { record } = require('../common/audit');
+  await record(db, {
+    module: 'auth', entity: 'user', entityId: id, action: 'hard_delete', actor,
+    before: publicUser(target), after: { deleted: true },
+  });
+  await db.query('DELETE FROM notifications WHERE user_id = ?', [id]);
+  await db.query('DELETE FROM users WHERE id = ?', [id]);
+  await db.query('DELETE FROM user_delete_codes WHERE user_id = ?', [id]);
+  return { id: Number(id), deleted: true };
+}
+
+module.exports = {
+  ROLES, STORE_ROLES, PENDING_ROLE, publicUser, findByUsername, findByAccount, list, create, update, disable,
+  changePassword, requestLoginCode, verifyLoginCode, requestRegisterCode, register,
+  requestDeleteCode, hardDelete,
+};

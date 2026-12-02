@@ -1,0 +1,215 @@
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { get, post, patch, del, api } from '@/api/client';
+import { ROLE_LABEL } from '@/utils/format';
+import { t } from '@/i18n';
+import ScrollTable from '@/components/ScrollTable.vue';
+import PhoneInput from '@/components/PhoneInput.vue';
+
+const tableRef = ref(null);
+const options = ref({ stores: [] });
+const filters = reactive({ keyword: '', role: '' });
+const dialog = ref(false);
+const editingId = ref(null);
+const deleteDialog = ref(false);
+const deleteTarget = ref(null);
+const deleteEmail = ref('');
+const deleteCode = ref('');
+const codeSending = ref(false);
+const deleting = ref(false);
+const form = reactive({ username: '', password: '', name: '', role: 'store_clerk', store_id: null, phone: '', email: '', status: 'active' });
+const ROLES = computed(() => Object.entries(ROLE_LABEL)
+  .filter(([value]) => value !== 'applicant')
+  .map(([value, label]) => ({ value, label: t(label) })));
+const needStore = (role) => ['store_manager', 'store_clerk'].includes(role);
+
+function fetchPage({ page, page_size }) {
+  return get(`/auth/users?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(filters.keyword)}&role=${filters.role}`);
+}
+
+function load() { tableRef.value?.reload(); }
+function openCreate() {
+  Object.assign(form, { username: '', password: '', name: '', role: 'store_clerk', store_id: options.value.stores[0]?.id || null, phone: '', email: '', status: 'active' });
+  editingId.value = null;
+  dialog.value = true;
+}
+function openEdit(row) {
+  Object.assign(form, {
+    username: row.username, password: '', name: row.name,
+    role: row.role === 'applicant' ? '' : row.role,
+    store_id: row.store_id, phone: row.phone, email: row.email,
+    status: row.status === 'disabled' ? 'disabled' : 'active',
+  });
+  editingId.value = row.id;
+  dialog.value = true;
+}
+async function save() {
+  if (!form.role) return ElMessage.warning(t('请选择角色'));
+  try {
+    const payload = { ...form };
+    if (editingId.value) {
+      if (!payload.password) delete payload.password;
+      delete payload.username;
+      await patch(`/auth/users/${editingId.value}`, payload);
+    } else {
+      delete payload.status;
+      await post('/auth/users', payload);
+    }
+    ElMessage.success(t('已保存'));
+    dialog.value = false;
+    await load();
+  } catch (error) {
+    const map = { role_required: t('请选择角色'), store_required: t('请选择门店'), store_not_found: t('请选择门店') };
+    ElMessage.error(map[error.code] || error.message || t('保存失败'));
+  }
+}
+async function enable(row) {
+  if (row.role === 'applicant') {
+    openEdit(row);
+    ElMessage.info(t('请选择角色并保存后启用'));
+    return;
+  }
+  try {
+    await patch(`/auth/users/${row.id}`, { status: 'active' });
+    ElMessage.success(t('已启用'));
+    await load();
+  } catch (error) { ElMessage.error(error.message || t('保存失败')); }
+}
+async function disable(row) {
+  try {
+    await ElMessageBox.confirm(t('确认停用账号「{name}」？', { name: row.username }), t('提示'), {
+      confirmButtonText: t('确认停用'), cancelButtonText: t('取消'), type: 'warning',
+    });
+    await del(`/auth/users/${row.id}`);
+    ElMessage.success(t('已停用'));
+    await load();
+  } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
+}
+
+function openDelete(row) {
+  deleteTarget.value = row;
+  deleteEmail.value = '';
+  deleteCode.value = '';
+  deleteDialog.value = true;
+}
+async function sendDeleteCode() {
+  if (!deleteTarget.value) return;
+  codeSending.value = true;
+  try {
+    const data = await post(`/auth/users/${deleteTarget.value.id}/delete-code`);
+    deleteEmail.value = data.email || '';
+    ElMessage.success(t('验证码已发送至 {email}', { email: data.email }));
+  } catch (error) { ElMessage.error(error.message); } finally { codeSending.value = false; }
+}
+async function confirmDelete() {
+  if (!/^\d{6}$/.test(deleteCode.value)) return ElMessage.warning(t('请输入 6 位验证码'));
+  deleting.value = true;
+  try {
+    await api(`/auth/users/${deleteTarget.value.id}/hard`, { method: 'DELETE', body: { code: deleteCode.value } });
+    ElMessage.success(t('账号已永久删除'));
+    deleteDialog.value = false;
+    await load();
+  } catch (error) { ElMessage.error(error.message); } finally { deleting.value = false; }
+}
+
+onMounted(async () => { options.value = await get('/master/options'); });
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-header">
+      <div class="page-title">{{ $t('账号管理') }}</div>
+      <el-button type="primary" @click="openCreate">+ {{ $t('新增账号') }}</el-button>
+    </div>
+    <div class="filters">
+      <el-input v-model="filters.keyword" :placeholder="$t('账号 / 姓名 / 电话')" clearable style="width:220px" @keyup.enter="load" />
+      <el-select v-model="filters.role" :placeholder="$t('角色')" clearable style="width:160px" @change="load">
+        <el-option v-for="role in ROLES" :key="role.value" :value="role.value" :label="role.label" />
+      </el-select>
+      <el-button @click="load">{{ $t('查询') }}</el-button>
+    </div>
+    <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)">
+      <el-table-column prop="username" :label="$t('账号')" width="130" />
+      <el-table-column prop="name" :label="$t('姓名')" width="120" />
+      <el-table-column :label="$t('角色')" width="120"><template #default="{ row }">{{ $t(ROLE_LABEL[row.role] || row.role) }}</template></el-table-column>
+      <el-table-column :label="$t('门店')" width="140">
+        <template #default="{ row }">{{ (options.stores.find((store) => store.id === row.store_id) || {}).name || '-' }}</template>
+      </el-table-column>
+      <el-table-column prop="phone" :label="$t('电话')" width="140" />
+      <el-table-column prop="email" :label="$t('邮箱')" min-width="180" />
+      <el-table-column :label="$t('状态')" width="90">
+        <template #default="{ row }">
+          <el-tag size="small" :type="row.status === 'active' ? 'success' : row.status === 'pending' ? 'warning' : 'danger'">
+            {{ row.status === 'active' ? $t('启用') : row.status === 'pending' ? $t('待审核') : $t('停用') }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column :label="$t('操作')" width="280" fixed="right">
+        <template #default="{ row }">
+          <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
+          <el-button v-if="row.status !== 'active'" size="small" text type="success" @click="enable(row)">{{ $t('启用') }}</el-button>
+          <el-button v-if="row.status === 'active'" size="small" text type="warning" @click="disable(row)">{{ $t('停用') }}</el-button>
+          <el-button size="small" text type="danger" @click="openDelete(row)">{{ $t('删除') }}</el-button>
+        </template>
+      </el-table-column>
+    </ScrollTable>
+
+    <el-dialog v-model="dialog" :title="editingId ? $t('编辑账号') : $t('新增账号')" width="520px">
+      <el-form label-width="90px">
+        <el-form-item :label="$t('账号')" required><el-input v-model="form.username" :disabled="Boolean(editingId)" /></el-form-item>
+        <el-form-item :label="$t('密码')" :required="!editingId">
+          <el-input v-model="form.password" type="password" show-password :placeholder="editingId ? $t('留空表示不修改') : $t('至少 6 位')" />
+        </el-form-item>
+        <el-form-item :label="$t('姓名')" required><el-input v-model="form.name" /></el-form-item>
+        <el-form-item :label="$t('角色')">
+          <el-select v-model="form.role" :placeholder="$t('请选择角色')" style="width:100%">
+            <el-option v-for="role in ROLES" :key="role.value" :value="role.value" :label="role.label" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="needStore(form.role)" :label="$t('所属门店')" required>
+          <el-select v-model="form.store_id" :placeholder="$t('请选择门店')" style="width:100%">
+            <el-option v-for="store in options.stores" :key="store.id" :value="store.id" :label="store.name" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="editingId" :label="$t('状态')">
+          <el-switch v-model="form.status" active-value="active" inactive-value="disabled" />
+          <span class="muted" style="margin-left:8px">{{ form.status === 'active' ? $t('启用') : $t('停用') }}</span>
+        </el-form-item>
+        <el-form-item :label="$t('电话')">
+          <PhoneInput :key="editingId || 'new'" v-model="form.phone" :placeholder="$t('请输入手机号')" />
+        </el-form-item>
+        <el-form-item :label="$t('邮箱')"><el-input v-model="form.email" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" @click="save">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="deleteDialog" :title="$t('永久删除账号')" width="520px">
+      <el-alert type="error" :closable="false" show-icon
+        :title="$t('删除后不可恢复，相关历史记录中的账号信息将无法显示')" />
+      <p class="mt12">
+        {{ $t('即将永久删除账号：{name}', { name: deleteTarget ? `${deleteTarget.username}（${deleteTarget.name}）` : '' }) }}
+      </p>
+      <el-form label-width="90px" class="mt12">
+        <el-form-item :label="$t('验证邮箱')">
+          <div style="display:flex;gap:8px;width:100%">
+            <el-input :model-value="deleteEmail || 'mincanzhang@gmail.com'" disabled />
+            <el-button :loading="codeSending" @click="sendDeleteCode">{{ $t('发送验证码') }}</el-button>
+          </div>
+        </el-form-item>
+        <el-form-item :label="$t('验证码')">
+          <el-input v-model="deleteCode" maxlength="6" :placeholder="$t('请输入 6 位验证码')" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="deleteDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="danger" :loading="deleting" :disabled="deleteCode.length !== 6" @click="confirmDelete">
+          {{ $t('确认永久删除') }}
+        </el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>

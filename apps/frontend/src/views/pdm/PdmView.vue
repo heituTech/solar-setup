@@ -1,0 +1,886 @@
+<script setup>
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { get, post, patch, put } from '@/api/client';
+import { money } from '@/utils/format';
+import { askSyncSalePrice } from '@/utils/pricing';
+import { t } from '@/i18n';
+import ScrollTable from '@/components/ScrollTable.vue';
+
+const active = ref('products');
+const options = ref({ suppliers: [], product_categories: [], products: [] });
+
+const productTableRef = ref(null);
+const packageTableRef = ref(null);
+const productState = reactive({ keyword: '', category: '', product_type: '', status: '' });
+const packageState = reactive({ keyword: '', status: '' });
+
+// 按产品分类展示不同的结构化规格字段，落到 products.spec_json
+const SPEC_SCHEMA = {
+  module: [
+    { key: 'power_w', label: '功率(W)', type: 'number' },
+    { key: 'efficiency', label: '效率(%)', type: 'number' },
+    { key: 'width_mm', label: '宽度(mm)', type: 'number' },
+    { key: 'height_mm', label: '高度(mm)', type: 'number' },
+    { key: 'weight_kg', label: '重量(kg)', type: 'number' },
+    { key: 'thickness_mm', label: '厚度(mm)', type: 'number' },
+    { key: 'cell_type', label: '电池片类型', type: 'text' },
+    { key: 'cells', label: '电池片数', type: 'number' },
+    { key: 'vmp_v', label: '工作电压 Vmp(V)', type: 'number' },
+    { key: 'imp_a', label: '工作电流 Imp(A)', type: 'number' },
+    { key: 'voc_v', label: '开路电压 Voc(V)', type: 'number' },
+    { key: 'isc_a', label: '短路电流 Isc(A)', type: 'number' },
+    { key: 'noct_power_w', label: 'NOCT 最大功率(W)', type: 'number' },
+    { key: 'noct_vmp_v', label: 'NOCT 工作电压(V)', type: 'number' },
+    { key: 'noct_imp_a', label: 'NOCT 工作电流(A)', type: 'number' },
+    { key: 'noct_voc_v', label: 'NOCT 开路电压(V)', type: 'number' },
+    { key: 'noct_isc_a', label: 'NOCT 短路电流(A)', type: 'number' },
+    { key: 'max_system_voltage', label: '最大系统电压', type: 'text' },
+    { key: 'max_series_fuse', label: '最大串联熔丝', type: 'text' },
+    { key: 'operating_temp', label: '工作温度', type: 'text' },
+    { key: 'bifacial_power_w', label: '双面增益功率(W)', type: 'number' },
+    { key: 'bifacial_vmp_v', label: '双面工作电压(V)', type: 'number' },
+    { key: 'bifacial_imp_a', label: '双面工作电流(A)', type: 'number' },
+    { key: 'bifacial_voc_v', label: '双面开路电压(V)', type: 'number' },
+    { key: 'bifacial_isc_a', label: '双面短路电流(A)', type: 'number' },
+    { key: 'bifaciality', label: '双面率', type: 'text' },
+    { key: 'front_glass', label: '前板玻璃', type: 'text' },
+    { key: 'back_glass', label: '背板玻璃', type: 'text' },
+    { key: 'frame', label: '边框', type: 'text' },
+    { key: 'junction_box', label: '接线盒', type: 'text' },
+    { key: 'cable', label: '线缆', type: 'text' },
+    { key: 'bypass_diodes', label: '旁路二极管', type: 'number' },
+    { key: 'wind_snow_load', label: '风/雪载荷', type: 'text' },
+    { key: 'connector', label: '连接器', type: 'text' },
+    { key: 'packing', label: '包装', type: 'text' },
+    { key: 'warranty_years', label: '质保(年)', type: 'number' },
+  ],
+  inverter: [
+    { key: 'rated_kw', label: '额定功率(kW)', type: 'number' },
+    { key: 'phases', label: '相数', type: 'text' },
+    { key: 'mppt', label: 'MPPT 路数', type: 'number' },
+    { key: 'topology', label: '输入制式', type: 'text' },
+    { key: 'rated_input_voltage', label: '额定输入电压', type: 'text' },
+    { key: 'input_voltage_range', label: '输入电压范围', type: 'text' },
+    { key: 'input_freq_range', label: '输入频率范围', type: 'text' },
+    { key: 'rated_power_battery_w', label: '电池逆变功率(W)', type: 'number' },
+    { key: 'rated_power_pv_w', label: '光伏逆变功率(W)', type: 'number' },
+    { key: 'output_voltage', label: '输出电压', type: 'text' },
+    { key: 'output_freq', label: '输出频率', type: 'text' },
+    { key: 'waveform', label: '波形', type: 'text' },
+    { key: 'transfer_time', label: '切换时间', type: 'text' },
+    { key: 'peak_power_va', label: '峰值功率(VA)', type: 'number' },
+    { key: 'overload', label: '过载能力', type: 'text' },
+    { key: 'grid_output_voltage', label: '并网输出电压', type: 'text' },
+    { key: 'grid_voltage_range', label: '馈入电网电压范围', type: 'text' },
+    { key: 'grid_freq_range', label: '馈入电网频率范围', type: 'text' },
+    { key: 'rated_output_current', label: '标称输出电流', type: 'text' },
+    { key: 'power_factor', label: '功率因数', type: 'text' },
+    { key: 'max_efficiency', label: '最大转换效率(%)', type: 'number' },
+    { key: 'battery_voltage', label: '电池额定电压', type: 'text' },
+    { key: 'bulk_charge_voltage', label: '恒压充电电压', type: 'text' },
+    { key: 'float_charge_voltage', label: '浮充充电电压', type: 'text' },
+    { key: 'pv_charge_mode', label: 'PV 充电方式', type: 'text' },
+    { key: 'pv_max_input_power', label: 'PV 最大输入功率', type: 'text' },
+    { key: 'mppt_voltage_range', label: 'MPPT 输入电压范围', type: 'text' },
+    { key: 'mppt_best_voltage_range', label: '最佳 Vmp 工作范围', type: 'text' },
+    { key: 'pv_max_input_voltage', label: '最大 PV 输入电压', type: 'text' },
+    { key: 'pv_max_input_current', label: '最大 PV 输入电流', type: 'text' },
+    { key: 'pv_max_charge_current', label: '最大 PV 充电电流', type: 'text' },
+    { key: 'grid_max_charge_current', label: '最大市电充电电流', type: 'text' },
+    { key: 'max_charge_current', label: '最大充电电流', type: 'text' },
+    { key: 'lcd', label: 'LCD 显示', type: 'text' },
+    { key: 'rs232', label: 'RS232', type: 'text' },
+    { key: 'comm_slot', label: '扩展插槽通讯接口', type: 'text' },
+    { key: 'parallel', label: '并机接口', type: 'text' },
+    { key: 'operating_temp', label: '运行环境温度', type: 'text' },
+    { key: 'operating_humidity', label: '运行环境湿度', type: 'text' },
+    { key: 'storage_temp', label: '储存温度', type: 'text' },
+    { key: 'altitude', label: '海拔', type: 'text' },
+    { key: 'noise', label: '噪音', type: 'text' },
+    { key: 'certification', label: '标准认证', type: 'text' },
+  ],
+  battery: [
+    { key: 'capacity_kwh', label: '容量(kWh)', type: 'number' },
+    { key: 'voltage', label: '电压(V)', type: 'number' },
+    { key: 'cycles', label: '循环次数', type: 'number' },
+    { key: 'battery_type', label: '电池类型', type: 'text' },
+    { key: 'operating_voltage', label: '工作电压', type: 'text' },
+    { key: 'max_current_a', label: '最大充放电电流(A)', type: 'number' },
+    { key: 'peak_current_a', label: '峰值电流(15s)(A)', type: 'number' },
+    { key: 'max_power_w', label: '最大充放电功率(W)', type: 'number' },
+    { key: 'dod', label: '放电深度(DOD)', type: 'text' },
+    { key: 'scalability', label: '可扩展性', type: 'text' },
+    { key: 'communication', label: '通讯接口', type: 'text' },
+    { key: 'protection_level', label: '防护等级', type: 'text' },
+    { key: 'charge_temp', label: '充电温度', type: 'text' },
+    { key: 'discharge_temp', label: '放电温度', type: 'text' },
+    { key: 'display', label: '显示', type: 'text' },
+    { key: 'installation', label: '安装方式', type: 'text' },
+    { key: 'protection', label: '保护功能', type: 'text' },
+    { key: 'warranty_years', label: '质保(年)', type: 'number' },
+    { key: 'net_weight_kg', label: '净重(kg)', type: 'number' },
+    { key: 'gross_weight_kg', label: '毛重(kg)', type: 'number' },
+    { key: 'dimensions', label: '产品尺寸', type: 'text' },
+    { key: 'package_dimension', label: '包装尺寸', type: 'text' },
+    { key: 'charge_voltage', label: '最大充电电压', type: 'text' },
+    { key: 'float_voltage', label: '浮充电压', type: 'text' },
+    { key: 'cut_off_voltage', label: '截止电压', type: 'text' },
+  ],
+  bracket: [
+    { key: 'material', label: '材质', type: 'text' },
+    { key: 'thickness_mm', label: '厚度(mm)', type: 'number' },
+  ],
+  cable: [
+    { key: 'section_mm2', label: '截面积(mm²)', type: 'number' },
+    { key: 'voltage', label: '耐压(V)', type: 'number' },
+  ],
+  distribution_box: [
+    { key: 'rated_kw', label: '额定功率(kW)', type: 'number' },
+    { key: 'ip', label: '防护等级', type: 'text' },
+  ],
+  other: [],
+  package: [],
+};
+
+const categoryLabel = (value) => (options.value.product_categories.find((item) => item.value === value) || {}).label || value;
+const componentProducts = computed(() => (options.value.products || []).filter((item) => item.product_type !== 'package'));
+const supplierName = (id) => (options.value.suppliers.find((item) => item.id === id) || {}).name || '-';
+
+async function loadOptions() { options.value = await get('/master/options'); }
+
+function fetchProducts({ page, page_size }) {
+  const query = new URLSearchParams({ page, page_size });
+  query.set('exclude_package', '1');
+  if (productState.keyword) query.set('keyword', productState.keyword);
+  if (productState.category) query.set('category', productState.category);
+  if (productState.product_type) query.set('product_type', productState.product_type);
+  if (productState.status) query.set('status', productState.status);
+  return get(`/pdm/products?${query.toString()}`);
+}
+
+function fetchPackages({ page, page_size }) {
+  const query = new URLSearchParams({ page, page_size });
+  if (packageState.keyword) query.set('keyword', packageState.keyword);
+  if (packageState.status) query.set('status', packageState.status);
+  return get(`/pdm/packages?${query.toString()}`);
+}
+
+function loadProducts() { productTableRef.value?.reload(); }
+function loadPackages() { packageTableRef.value?.reload(); }
+
+// ---------------- 产品物料 ----------------
+const productDialog = ref(false);
+const productEditingId = ref(null);
+const productForm = ref({});
+const lastCostPrice = ref(null);
+const specForm = ref({});
+const specFields = computed(() => SPEC_SCHEMA[productForm.value.category] || []);
+
+function blankProduct() {
+  return {
+    product_type: 'material', name: '', name_en: '', name_km: '', category: 'module',
+    brand: '', model: '', spec: '', unit: 'pcs', sale_price: 0, cost_price: 0, supplier_id: null,
+  };
+}
+
+function openProductCreate() {
+  productForm.value = blankProduct();
+  specForm.value = {};
+  productEditingId.value = null;
+  lastCostPrice.value = 0;
+  productDialog.value = true;
+}
+
+async function openProductEdit(row) {
+  const detail = await get(`/pdm/products/${row.id}`);
+  productForm.value = {
+    product_type: detail.product_type === 'service' ? 'service' : 'material',
+    name: detail.name || '', name_en: detail.name_en || '', name_km: detail.name_km || '',
+    category: detail.category || 'other', brand: detail.brand || '', model: detail.model || '',
+    spec: detail.spec || '', unit: detail.unit || 'pcs',
+    sale_price: Number(detail.sale_price || 0), cost_price: Number(detail.cost_price || 0),
+    supplier_id: detail.supplier_id || null,
+  };
+  specForm.value = detail.spec_json || {};
+  productEditingId.value = row.id;
+  lastCostPrice.value = Number(detail.cost_price || 0);
+  productDialog.value = true;
+}
+
+/** 成本价变更后询问是否按 30% 毛利率同步售价；手动改售价不触发。 */
+async function onCostPriceChange(value) {
+  const cost = Number(value) || 0;
+  if (cost === Number(lastCostPrice.value || 0)) return;
+  lastCostPrice.value = cost;
+  const suggested = await askSyncSalePrice(cost);
+  if (suggested !== null) productForm.value.sale_price = suggested;
+}
+
+async function saveProduct() {
+  if (!productForm.value.name) return ElMessage.warning(t('请填写产品名称'));
+  const payload = { ...productForm.value, spec_json: specForm.value };
+  try {
+    if (productEditingId.value) await patch(`/pdm/products/${productEditingId.value}`, payload);
+    else await post('/pdm/products', payload);
+    ElMessage.success(t('已保存'));
+    productDialog.value = false;
+    await loadProducts();
+    await loadOptions();
+  } catch (error) {
+    if (error.code === 'product_duplicate') {
+      const code = error.details && error.details.code;
+      ElMessage.error(code
+        ? t('已存在相同供应商、品牌和型号的产品：{code}', { code })
+        : t('已存在相同供应商、品牌和型号的产品'));
+    } else {
+      ElMessage.error(error.message || t('保存失败'));
+    }
+  }
+}
+
+async function toggleProduct(row) {
+  const next = row.status === 'active' ? 'inactive' : 'active';
+  try {
+    if (next === 'inactive') {
+      await ElMessageBox.confirm(t('确认停用「{name}」？', { name: row.name }), t('提示'), {
+        confirmButtonText: t('确认停用'), cancelButtonText: t('取消'), type: 'warning',
+      });
+    }
+    await post(`/pdm/products/${row.id}/status`, { status: next });
+    ElMessage.success(next === 'active' ? t('启用') : t('已停用'));
+    await loadProducts();
+    await loadOptions();
+  } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
+}
+
+// ---------------- 套餐 ----------------
+const PACKAGE_GROUPS = [
+  { key: 'product', label: '产品' },
+  { key: 'service', label: '服务' },
+  { key: 'combination', label: '产品组合' },
+];
+const packageDialog = ref(false);
+const packageEditingId = ref(null);
+const packageForm = ref({});
+const packageLines = ref([]);
+
+function groupOfProduct(product) {
+  if (!product) return null;
+  if (product.product_type === 'combination') return 'combination';
+  if (product.product_type === 'service') return 'service';
+  return 'product';
+}
+const packageGroupLines = (group) => packageLines.value
+  .map((line, index) => ({ line, index }))
+  .filter(({ line }) => line.group === group);
+
+const pickedProducts = ref(new Map());
+const componentMap = computed(() => {
+  const map = new Map((options.value.products || []).map((item) => [Number(item.id), item]));
+  for (const [id, product] of pickedProducts.value) if (!map.has(Number(id))) map.set(Number(id), product);
+  return map;
+});
+const bomCost = computed(() => Math.round(packageLines.value.reduce((sum, line) => {
+  const product = componentMap.value.get(Number(line.component_product_id));
+  return sum + (product ? Number(product.cost_price) * Number(line.qty || 0) : 0);
+}, 0) * 100) / 100);
+const packageMargin = computed(() => {
+  const price = Number(packageForm.value.sale_price || 0);
+  if (!price) return 0;
+  return Math.round((price - bomCost.value) / price * 10000) / 100;
+});
+
+function blankPackage() {
+  return { name: '', name_en: '', name_km: '', spec: '', sale_price: 0 };
+}
+
+function openPackageCreate() {
+  packageForm.value = blankPackage();
+  packageLines.value = [];
+  packageEditingId.value = null;
+  packageDialog.value = true;
+}
+
+async function openPackageEdit(row) {
+  const detail = await get(`/pdm/products/${row.id}`);
+  packageForm.value = {
+    name: detail.name || '', name_en: detail.name_en || '', name_km: detail.name_km || '',
+    spec: detail.spec || '', sale_price: Number(detail.sale_price || 0),
+  };
+  packageLines.value = (detail.components || []).map((line) => ({
+    component_product_id: line.component_product_id,
+    qty: Number(line.qty || 1),
+    group: groupOfProduct({ product_type: line.component_product_type }),
+  }));
+  packageEditingId.value = row.id;
+  packageDialog.value = true;
+}
+
+function addComponent(group) { packageLines.value.push({ component_product_id: null, qty: 1, group }); }
+function removeComponent(index) { packageLines.value.splice(index, 1); }
+
+async function savePackage() {
+  if (!packageForm.value.name) return ElMessage.warning(t('请填写产品名称'));
+  if (!packageLines.value.length) return ElMessage.warning(t('至少添加一个组件'));
+  if (packageLines.value.some((line) => !line.component_product_id)) return ElMessage.warning(t('请选择所有组件'));
+  const lines = packageLines.value.filter((line) => line.component_product_id && Number(line.qty) > 0);
+  if (!lines.length) return ElMessage.warning(t('至少添加一个组件'));
+  const hasCombination = lines.some(
+    (line) => componentMap.value.get(Number(line.component_product_id))?.product_type === 'combination'
+  );
+  if (!hasCombination) return ElMessage.warning(t('套餐至少包含一个产品组合'));
+  const payload = {
+    ...packageForm.value, product_type: 'package', category: 'package', unit: 'set',
+    cost_price: bomCost.value,
+  };
+  try {
+    let id = packageEditingId.value;
+    if (id) await patch(`/pdm/products/${id}`, payload);
+    else id = (await post('/pdm/products', payload)).id;
+    await put(`/pdm/products/${id}/bom`, {
+      items: lines.map((line, index) => ({
+        component_product_id: line.component_product_id, qty: Number(line.qty), sort_order: index,
+      })),
+    });
+    ElMessage.success(t('已保存'));
+    packageDialog.value = false;
+    await loadPackages();
+    await loadOptions();
+  } catch (error) {
+    ElMessage.error(error.code === 'combination_required' ? t('套餐至少包含一个产品组合') : (error.message || t('保存失败')));
+  }
+}
+
+async function togglePackage(row) {
+  await toggleProduct(row);
+  await loadPackages();
+}
+
+// ---------------- 产品组合 ----------------
+const comboTableRef = ref(null);
+const comboState = reactive({ keyword: '', status: '' });
+const comboDialog = ref(false);
+const comboEditingId = ref(null);
+const comboForm = ref({});
+const comboLines = ref([]);
+
+const comboCost = computed(() => Math.round(comboLines.value.reduce((sum, line) => {
+  const product = componentMap.value.get(Number(line.component_product_id));
+  return sum + (product ? Number(product.cost_price) * Number(line.qty || 0) : 0);
+}, 0) * 100) / 100);
+
+function fetchCombos({ page, page_size }) {
+  const query = new URLSearchParams({ page, page_size });
+  if (comboState.keyword) query.set('keyword', comboState.keyword);
+  if (comboState.status) query.set('status', comboState.status);
+  return get(`/pdm/combinations?${query.toString()}`);
+}
+function loadCombos() { comboTableRef.value?.reload(); }
+
+function openComboCreate() {
+  comboForm.value = { name: '', name_en: '', name_km: '', spec: '' };
+  comboLines.value = [{ component_product_id: null, qty: 1 }];
+  comboEditingId.value = null;
+  comboDialog.value = true;
+}
+async function openComboEdit(row) {
+  const detail = await get(`/pdm/products/${row.id}`);
+  comboForm.value = {
+    name: detail.name || '', name_en: detail.name_en || '', name_km: detail.name_km || '',
+    spec: detail.spec || '',
+  };
+  comboLines.value = (detail.components || []).map((line) => ({
+    component_product_id: line.component_product_id, qty: Number(line.qty || 1),
+  }));
+  if (!comboLines.value.length) comboLines.value = [{ component_product_id: null, qty: 1 }];
+  comboEditingId.value = row.id;
+  comboDialog.value = true;
+}
+function addComboItem() { comboLines.value.push({ component_product_id: null, qty: 1 }); }
+function removeComboItem(index) { comboLines.value.splice(index, 1); }
+
+async function saveCombo() {
+  if (!comboForm.value.name) return ElMessage.warning(t('请填写产品名称'));
+  if (!comboLines.value.length) return ElMessage.warning(t('至少添加一个成员'));
+  if (comboLines.value.some((line) => !line.component_product_id)) return ElMessage.warning(t('请选择所有成员'));
+  const lines = comboLines.value.filter((line) => line.component_product_id && Number(line.qty) > 0);
+  if (!lines.length) return ElMessage.warning(t('至少添加一个成员'));
+  const payload = {
+    ...comboForm.value, product_type: 'combination', category: 'combination', unit: 'set',
+    cost_price: comboCost.value,
+  };
+  try {
+    let id = comboEditingId.value;
+    if (id) await patch(`/pdm/products/${id}`, payload);
+    else id = (await post('/pdm/products', payload)).id;
+    await put(`/pdm/products/${id}/combination`, {
+      items: lines.map((line, index) => ({
+        component_product_id: line.component_product_id, qty: Number(line.qty), sort_order: index,
+      })),
+    });
+    ElMessage.success(t('已保存'));
+    comboDialog.value = false;
+    await loadCombos();
+    await loadOptions();
+  } catch (error) { ElMessage.error(error.message || t('保存失败')); }
+}
+
+async function toggleCombo(row) {
+  await toggleProduct(row);
+  await loadCombos();
+}
+
+// ---------------- 组件选择器（弹窗 + 分类筛选 + 分页查询） ----------------
+const pickerVisible = ref(false);
+const pickerKeyword = ref('');
+const pickerMode = ref('package');
+const pickerGroup = ref('product');
+const pickerCategory = ref('');
+const pickerStatus = ref('active');
+const pickerIndex = ref(-1);
+const pickerSelectedId = ref(null);
+const pickerRows = ref([]);
+const pickerTotal = ref(0);
+const pickerPage = ref(1);
+const pickerPageSize = 10;
+const pickerLoading = ref(false);
+let pickerTimer = null;
+
+const materialCategories = computed(() => (options.value.product_categories || [])
+  .filter((item) => !['package', 'combination'].includes(item.value)));
+const pickerCategoryOptions = computed(() => {
+  const base = materialCategories.value;
+  if (pickerMode.value === 'package' && pickerGroup.value === 'combination') {
+    return [{ value: 'combination', label: '产品组合' }, ...base];
+  }
+  return base;
+});
+
+function pickerTypes() {
+  if (pickerMode.value === 'combo') return ['material', 'service'];
+  if (pickerGroup.value === 'service') return ['service'];
+  if (pickerGroup.value === 'combination') return ['combination'];
+  return ['material'];
+}
+
+async function fetchPicker() {
+  pickerLoading.value = true;
+  try {
+    const query = new URLSearchParams({
+      page: pickerPage.value,
+      page_size: pickerPageSize,
+      types: pickerTypes().join(','),
+    });
+    if (pickerKeyword.value.trim()) query.set('keyword', pickerKeyword.value.trim());
+    if (pickerCategory.value) query.set('category', pickerCategory.value);
+    if (pickerStatus.value) query.set('status', pickerStatus.value);
+    const data = await get(`/pdm/products?${query.toString()}`);
+    pickerRows.value = data.items || [];
+    pickerTotal.value = Number(data.total || 0);
+    pickerSelectedId.value = null;
+  } catch (error) {
+    pickerRows.value = [];
+    pickerTotal.value = 0;
+  } finally {
+    pickerLoading.value = false;
+  }
+}
+
+function reloadPicker() {
+  pickerPage.value = 1;
+  fetchPicker();
+}
+watch(pickerKeyword, () => {
+  clearTimeout(pickerTimer);
+  pickerTimer = setTimeout(reloadPicker, 300);
+});
+
+function componentLabel(id) {
+  const product = componentMap.value.get(Number(id));
+  if (!product) return '';
+  const prefix = product.product_type === 'combination' ? `【${t('产品组合')}】` : '';
+  return `${prefix}${product.code} ${product.name}（${product.unit}）`;
+}
+function openPicker(mode, index) {
+  pickerMode.value = mode;
+  pickerIndex.value = index;
+  pickerKeyword.value = '';
+  pickerCategory.value = '';
+  pickerStatus.value = 'active';
+  pickerSelectedId.value = null;
+  pickerGroup.value = (mode === 'package' && packageLines.value[index]?.group) || 'product';
+  pickerVisible.value = true;
+  reloadPicker();
+}
+function selectPickerRow(row) { pickerSelectedId.value = row.id; }
+function pickerRowClass({ row }) {
+  return row.id === pickerSelectedId.value ? 'picker-selected' : '';
+}
+function confirmPicker() {
+  const row = pickerRows.value.find((item) => item.id === pickerSelectedId.value);
+  if (!row) return ElMessage.warning(t('请选择组件'));
+  choosePicker(row);
+}
+function choosePicker(row) {
+  const lines = pickerMode.value === 'package' ? packageLines.value : comboLines.value;
+  if (lines[pickerIndex.value]) lines[pickerIndex.value].component_product_id = row.id;
+  const next = new Map(pickedProducts.value);
+  next.set(Number(row.id), row);
+  pickedProducts.value = next;
+  pickerVisible.value = false;
+}
+
+onMounted(loadOptions);
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-header">
+      <div class="page-title">{{ $t('产品数据（PDM）') }}</div>
+      <el-button v-if="active === 'products'" type="primary" @click="openProductCreate">+ {{ $t('新增产品/服务') }}</el-button>
+      <el-button v-else-if="active === 'packages'" type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>
+      <el-button v-else type="primary" @click="openComboCreate">+ {{ $t('新增产品组合') }}</el-button>
+    </div>
+
+    <el-tabs v-model="active" type="border-card">
+      <el-tab-pane :label="$t('产品物料')" name="products" />
+      <el-tab-pane :label="$t('产品组合')" name="combinations" />
+      <el-tab-pane :label="$t('套餐')" name="packages" />
+    </el-tabs>
+
+    <!-- 产品物料 -->
+    <template v-if="active === 'products'">
+      <div class="filters mt12">
+        <el-input v-model="productState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:220px"
+          @keyup.enter="loadProducts" />
+        <el-select v-model="productState.category" :placeholder="$t('分类')" clearable style="width:140px" @change="loadProducts">
+          <el-option v-for="item in options.product_categories.filter((c) => !['package', 'combination'].includes(c.value))"
+            :key="item.value" :label="$t(item.label)" :value="item.value" />
+        </el-select>
+        <el-select v-model="productState.product_type" :placeholder="$t('产品类型')" clearable style="width:130px" @change="loadProducts">
+          <el-option :label="$t('物料')" value="material" />
+          <el-option :label="$t('服务')" value="service" />
+        </el-select>
+        <el-select v-model="productState.status" :placeholder="$t('状态')" clearable style="width:110px" @change="loadProducts">
+          <el-option :label="$t('启用')" value="active" />
+          <el-option :label="$t('停用')" value="inactive" />
+        </el-select>
+        <el-button @click="loadProducts">{{ $t('查询') }}</el-button>
+      </div>
+      <ScrollTable ref="productTableRef" :loader="fetchProducts" height="calc(100vh - 360px)">
+        <el-table-column prop="code" :label="$t('编码')" width="100" />
+        <el-table-column prop="name" :label="$t('产品名称')" min-width="180" />
+        <el-table-column :label="$t('分类')" width="110">
+          <template #default="{ row }">{{ $t(categoryLabel(row.category)) }}</template>
+        </el-table-column>
+        <el-table-column :label="$t('产品类型')" width="100">
+          <template #default="{ row }">{{ row.product_type === 'service' ? $t('服务') : $t('物料') }}</template>
+        </el-table-column>
+        <el-table-column prop="brand" :label="$t('品牌')" width="110" />
+        <el-table-column prop="model" :label="$t('型号')" width="130" />
+        <el-table-column prop="unit" :label="$t('单位')" width="70" />
+        <el-table-column :label="$t('售价')" width="110" align="right">
+          <template #default="{ row }">{{ money(row.sale_price) }}</template>
+        </el-table-column>
+        <el-table-column :label="$t('成本')" width="110" align="right">
+          <template #default="{ row }">{{ money(row.cost_price) }}</template>
+        </el-table-column>
+        <el-table-column :label="$t('状态')" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
+              {{ row.status === 'active' ? $t('启用') : $t('停用') }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="$t('操作')" width="160" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" text type="primary" @click="openProductEdit(row)">{{ $t('编辑') }}</el-button>
+            <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="toggleProduct(row)">
+              {{ row.status === 'active' ? $t('停用') : $t('启用') }}
+            </el-button>
+          </template>
+        </el-table-column>
+      </ScrollTable>
+    </template>
+
+    <!-- 套餐 -->
+    <template v-else-if="active === 'packages'">
+      <div class="filters mt12">
+        <el-input v-model="packageState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:220px"
+          @keyup.enter="loadPackages" />
+        <el-select v-model="packageState.status" :placeholder="$t('状态')" clearable style="width:110px" @change="loadPackages">
+          <el-option :label="$t('启用')" value="active" />
+          <el-option :label="$t('停用')" value="inactive" />
+        </el-select>
+        <el-button @click="loadPackages">{{ $t('查询') }}</el-button>
+      </div>
+      <ScrollTable ref="packageTableRef" :loader="fetchPackages" height="calc(100vh - 360px)">
+        <el-table-column prop="code" :label="$t('编码')" width="100" />
+        <el-table-column prop="name" :label="$t('套餐名称')" min-width="200" />
+        <el-table-column prop="spec" :label="$t('包含组件')" min-width="260" show-overflow-tooltip />
+        <el-table-column prop="component_count" :label="$t('组件数')" width="90" align="center" />
+        <el-table-column :label="$t('套餐成本')" width="120" align="right">
+          <template #default="{ row }">{{ money(row.bom_cost) }}</template>
+        </el-table-column>
+        <el-table-column :label="$t('套餐售价')" width="120" align="right">
+          <template #default="{ row }">{{ money(row.sale_price) }}</template>
+        </el-table-column>
+        <el-table-column :label="$t('毛利率')" width="100" align="right">
+          <template #default="{ row }">{{ row.margin }}%</template>
+        </el-table-column>
+        <el-table-column :label="$t('状态')" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
+              {{ row.status === 'active' ? $t('启用') : $t('停用') }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="$t('操作')" width="160" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" text type="primary" @click="openPackageEdit(row)">{{ $t('编辑') }}</el-button>
+            <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="togglePackage(row)">
+              {{ row.status === 'active' ? $t('停用') : $t('启用') }}
+            </el-button>
+          </template>
+        </el-table-column>
+      </ScrollTable>
+    </template>
+
+    <!-- 产品组合 -->
+    <template v-else>
+      <div class="filters mt12">
+        <el-input v-model="comboState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:220px"
+          @keyup.enter="loadCombos" />
+        <el-select v-model="comboState.status" :placeholder="$t('状态')" clearable style="width:110px" @change="loadCombos">
+          <el-option :label="$t('启用')" value="active" />
+          <el-option :label="$t('停用')" value="inactive" />
+        </el-select>
+        <el-button @click="loadCombos">{{ $t('查询') }}</el-button>
+      </div>
+      <ScrollTable ref="comboTableRef" :loader="fetchCombos" height="calc(100vh - 360px)">
+        <el-table-column prop="code" :label="$t('编码')" width="100" />
+        <el-table-column prop="name" :label="$t('组合名称')" min-width="200" />
+        <el-table-column prop="spec" :label="$t('包含组件')" min-width="260" show-overflow-tooltip />
+        <el-table-column prop="component_count" :label="$t('成员数')" width="90" align="center" />
+        <el-table-column :label="$t('组合成本')" width="120" align="right">
+          <template #default="{ row }">{{ money(row.bom_cost) }}</template>
+        </el-table-column>
+        <el-table-column :label="$t('状态')" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
+              {{ row.status === 'active' ? $t('启用') : $t('停用') }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="$t('操作')" width="160" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" text type="primary" @click="openComboEdit(row)">{{ $t('编辑') }}</el-button>
+            <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="toggleCombo(row)">
+              {{ row.status === 'active' ? $t('停用') : $t('启用') }}
+            </el-button>
+          </template>
+        </el-table-column>
+      </ScrollTable>
+    </template>
+
+    <!-- 产品组合编辑 -->
+    <el-dialog v-model="comboDialog" :title="$t(`${comboEditingId ? '编辑' : '新增'}产品组合`)" width="820px">
+      <el-form label-width="110px">
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('组合名称')" required><el-input v-model="comboForm.name" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="comboForm.name_en" /></el-form-item></el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="comboForm.name_km" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('组合成本')"><b>{{ money(comboCost) }}</b></el-form-item></el-col>
+        </el-row>
+        <el-form-item :label="$t('说明')"><el-input v-model="comboForm.spec" /></el-form-item>
+        <el-form-item :label="$t('组合成员')">
+          <div style="width:100%">
+            <div v-for="(line, index) in comboLines" :key="index" class="line-row" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
+              <el-button class="picker-btn" :class="{ 'is-empty': !line.component_product_id }"
+                @click="openPicker('combo', index)">
+                {{ line.component_product_id ? componentLabel(line.component_product_id) : $t('选择组件') }}
+              </el-button>
+              <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:130px" />
+              <span style="width:110px;text-align:right" class="muted">
+                {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
+              </span>
+              <el-button text type="danger" @click="removeComboItem(index)">{{ $t('删除') }}</el-button>
+            </div>
+            <el-button text type="primary" @click="addComboItem">+ {{ $t('添加成员') }}</el-button>
+          </div>
+        </el-form-item>
+        <div class="muted" style="margin-left:110px">{{ $t('按组件成本自动计算') }}</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="comboDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" @click="saveCombo">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 组件选择器 -->
+    <el-dialog v-model="pickerVisible" :title="$t('选择组件')" width="820px">
+      <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+        <el-input v-model="pickerKeyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:260px" />
+        <el-select v-model="pickerCategory" :placeholder="$t('分类')" clearable style="width:160px" @change="reloadPicker">
+          <el-option v-for="item in pickerCategoryOptions" :key="item.value" :value="item.value" :label="$t(item.label)" />
+        </el-select>
+        <el-select v-model="pickerStatus" :placeholder="$t('状态')" style="width:130px" @change="reloadPicker">
+          <el-option :label="$t('启用')" value="active" />
+          <el-option :label="$t('停用')" value="inactive" />
+          <el-option :label="$t('全部')" value="" />
+        </el-select>
+      </div>
+      <el-table v-loading="pickerLoading" :data="pickerRows" height="340" highlight-current-row
+        :row-class-name="pickerRowClass" @row-click="selectPickerRow">
+        <el-table-column prop="code" :label="$t('编码')" width="110" />
+        <el-table-column prop="name" :label="$t('产品名称')" min-width="220" />
+        <el-table-column :label="$t('分类')" width="120">
+          <template #default="{ row }">{{ row.product_type === 'combination' ? $t('产品组合') : $t(categoryLabel(row.category)) }}</template>
+        </el-table-column>
+        <el-table-column prop="unit" :label="$t('单位')" width="80" />
+        <el-table-column :label="$t('状态')" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
+              {{ row.status === 'active' ? $t('启用') : $t('停用') }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="$t('成本')" width="110" align="right">
+          <template #default="{ row }">{{ money(row.cost_price) }}</template>
+        </el-table-column>
+      </el-table>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px">
+        <el-pagination
+          v-model:current-page="pickerPage"
+          :page-size="pickerPageSize"
+          :total="pickerTotal"
+          layout="total, prev, pager, next"
+          small
+          @current-change="fetchPicker"
+        />
+        <div>
+          <el-button @click="pickerVisible = false">{{ $t('取消') }}</el-button>
+          <el-button type="primary" :disabled="!pickerSelectedId" @click="confirmPicker">{{ $t('确认选择') }}</el-button>
+        </div>
+      </div>
+    </el-dialog>
+
+    <!-- 产品物料编辑 -->
+    <el-dialog v-model="productDialog" :title="$t(`${productEditingId ? '编辑' : '新增'}产品物料`)" width="760px">
+      <el-form label-width="120px">
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('产品名称')" required><el-input v-model="productForm.name" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item :label="$t('产品类型')">
+              <el-select v-model="productForm.product_type" style="width:100%">
+                <el-option :label="$t('物料')" value="material" />
+                <el-option :label="$t('服务')" value="service" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="productForm.name_en" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="productForm.name_km" /></el-form-item></el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12">
+            <el-form-item :label="$t('分类')">
+              <el-select v-model="productForm.category" style="width:100%">
+                <el-option v-for="item in options.product_categories.filter((c) => c.value !== 'package')" :key="item.value"
+                  :label="$t(item.label)" :value="item.value" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('供应商')">
+            <el-select v-model="productForm.supplier_id" clearable filterable style="width:100%">
+              <el-option v-for="item in options.suppliers" :key="item.id" :label="item.name" :value="item.id" />
+            </el-select>
+          </el-form-item></el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('品牌')"><el-input v-model="productForm.brand" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('型号')"><el-input v-model="productForm.model" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('单位')"><el-input v-model="productForm.unit" /></el-form-item></el-col>
+        </el-row>
+        <el-form-item :label="$t('规格')"><el-input v-model="productForm.spec" /></el-form-item>
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('销售价')"><el-input-number v-model="productForm.sale_price" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('成本价')"><el-input-number v-model="productForm.cost_price" :min="0" :precision="2" style="width:100%" @change="onCostPriceChange" /></el-form-item></el-col>
+        </el-row>
+        <el-form-item v-if="specFields.length" :label="$t('规格参数')">
+          <el-row :gutter="12" style="width:100%;max-height:320px;overflow:auto">
+            <el-col v-for="field in specFields" :key="field.key" :xs="24" :sm="12" :lg="8">
+              <div class="muted" style="margin-bottom:4px">{{ $t(field.label) }}</div>
+              <el-input v-if="field.type === 'text'" v-model="specForm[field.key]" />
+              <el-input-number v-else v-model="specForm[field.key]" :min="0" :precision="2" style="width:100%" />
+            </el-col>
+          </el-row>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="productDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" @click="saveProduct">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 套餐编辑 -->
+    <el-dialog v-model="packageDialog" :title="$t(`${packageEditingId ? '编辑' : '新增'}套餐`)" width="820px">
+      <el-form label-width="110px">
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('套餐名称')" required><el-input v-model="packageForm.name" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('套餐售价')">
+            <el-input-number v-model="packageForm.sale_price" :min="0" :precision="2" style="width:100%" />
+          </el-form-item></el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="packageForm.name_en" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="packageForm.name_km" /></el-form-item></el-col>
+        </el-row>
+        <el-form-item :label="$t('说明')"><el-input v-model="packageForm.spec" /></el-form-item>
+        <el-form-item :label="$t('组件清单')">
+          <div style="width:100%">
+            <div v-for="group in PACKAGE_GROUPS" :key="group.key" class="pkg-group">
+              <div class="pkg-group-title">{{ $t(group.label) }}</div>
+              <div v-for="{ line, index } in packageGroupLines(group.key)" :key="index" class="line-row"
+                style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
+                <el-button class="picker-btn" :class="{ 'is-empty': !line.component_product_id }"
+                  @click="openPicker('package', index)">
+                  {{ line.component_product_id ? componentLabel(line.component_product_id) : $t('选择组件') }}
+                </el-button>
+                <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:130px" />
+                <span style="width:110px;text-align:right" class="muted">
+                  {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
+                </span>
+                <el-button text type="danger" @click="removeComponent(index)">{{ $t('删除') }}</el-button>
+              </div>
+              <el-button text type="primary" @click="addComponent(group.key)">+ {{ $t(group.label) }}</el-button>
+            </div>
+          </div>
+        </el-form-item>
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('套餐成本')"><b>{{ money(bomCost) }}</b></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('套餐售价')"><b>{{ money(packageForm.sale_price) }}</b></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('毛利率')"><b>{{ packageMargin }}%</b></el-form-item></el-col>
+        </el-row>
+        <div class="muted" style="margin-left:110px">{{ $t('按组件成本自动计算') }}</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="packageDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" @click="savePackage">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.pkg-group { margin-bottom: 10px; }
+.pkg-group-title { font-weight: 600; font-size: 13px; color: #606266; margin-bottom: 6px; }
+.picker-btn { flex: 1; min-width: 0; justify-content: flex-start; }
+.picker-btn.is-empty { color: #a8abb2; }
+.picker-btn :deep(span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:deep(.el-table .picker-selected td) { background: var(--el-color-primary-light-9); }
+</style>

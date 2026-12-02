@@ -1,0 +1,63 @@
+import { createRouter, createWebHistory } from 'vue-router';
+import { useAuthStore } from '@/stores/auth';
+
+const routes = [
+  { path: '/login', component: () => import('@/views/LoginView.vue'), meta: { public: true } },
+  { path: '/register', component: () => import('@/views/auth/RegisterView.vue'), meta: { public: true } },
+  {
+    path: '/',
+    component: () => import('@/layout/ErpLayout.vue'),
+    redirect: '/dashboard',
+    children: [
+      { path: 'dashboard', component: () => import('@/views/DashboardView.vue'), meta: { title: '概览', perm: 'page:dashboard' } },
+      { path: 'sales', component: () => import('@/views/sales/SalesOrdersView.vue'), meta: { title: '门店销售', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' } },
+      { path: 'customers', name: 'customers', component: () => import('@/views/customers/CustomersView.vue'), meta: { title: '客户档案', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customers' } },
+      { path: 'projects', component: () => import('@/views/project/ProjectsView.vue'), meta: { title: '项目工单', perm: 'page:projects' } },
+      { path: 'projects/:id', component: () => import('@/views/project/ProjectDetailView.vue'), meta: { title: '项目详情', perm: 'page:projects' } },
+      { path: 'aftersales', component: () => import('@/views/aftersales/AftersalesView.vue'), meta: { title: '售后服务', perm: 'page:aftersales' } },
+      { path: 'inventory', component: () => import('@/views/inventory/InventoryView.vue'), meta: { title: '库存领料', perm: 'page:inventory' } },
+      { path: 'finance', component: () => import('@/views/finance/FinanceView.vue'), meta: { title: '财务应收', roles: ['admin', 'store_manager'], perm: 'page:finance' } },
+      { path: 'master', component: () => import('@/views/master/MasterDataView.vue'), meta: { title: '主数据', roles: ['admin'], perm: 'page:master' } },
+      { path: 'pdm', component: () => import('@/views/pdm/PdmView.vue'), meta: { title: '产品数据（PDM）', roles: ['admin'], perm: 'page:pdm' } },
+      { path: 'users', component: () => import('@/views/auth/UsersView.vue'), meta: { title: '账号管理', roles: ['admin'], perm: 'page:users' } },
+      { path: 'roles', name: 'roles', component: () => import('@/views/auth/RolesView.vue'), meta: { title: '权限管理', roles: ['admin'], perm: 'page:roles' } },
+      { path: 'agent', component: () => import('@/views/agent/AgentView.vue'), meta: { title: 'AI 助手', perm: 'page:agent' } },
+      { path: 'notifications', component: () => import('@/views/notification/NotificationsView.vue'), meta: { title: '消息中心', perm: 'page:notifications' } },
+    ],
+  },
+  { path: '/:pathMatch(.*)*', redirect: '/dashboard' },
+];
+
+const router = createRouter({
+  history: createWebHistory('/erp/'),
+  routes,
+});
+
+router.beforeEach(async (to) => {
+  if (to.meta.public) return true;
+  const auth = useAuthStore();
+  if (!auth.token) return { path: '/login', query: { redirect: to.fullPath } };
+  if (!auth.user) {
+    const okUser = await auth.refresh();
+    if (!okUser) return { path: '/login', query: { redirect: to.fullPath } };
+  }
+  if (!Array.isArray(auth.user?.permissions)) await auth.refresh();
+  if (to.meta.perm && !auth.hasPage(to.meta.perm)) {
+    return to.path === '/dashboard' ? false : { path: '/dashboard' };
+  }
+  if (!to.meta.perm && to.meta.roles && !to.meta.roles.includes(auth.role)) return { path: '/dashboard' };
+  return true;
+});
+
+// 发版后旧页面仍持有旧 chunk 哈希时，动态导入会失败；自动整页刷新一次取回新入口
+let reloadedAt = 0;
+router.onError((error) => {
+  const message = String(error && error.message ? error.message : '');
+  if (!/dynamically imported module|module script failed/i.test(message)) return;
+  const now = Date.now();
+  if (now - reloadedAt < 10000) return;
+  reloadedAt = now;
+  window.location.reload();
+});
+
+export default router;

@@ -1,20 +1,59 @@
-node_modules/
-.env
-.env.*
-!.env.example
-.backups/
+# ============ 运行时产物（所有应用通用） ============
+logs/
+run/
+storage/
 *.log
-.DS_Store
-data-cache/
-apps/web/dist/
-coverage/
-.playwright/
-test-results/
+*_timing_*.json
+*_config*.json
+*_config_meta*.json
+router.json
+
+# ============ 环境配置 ============
+.env
+.env.local
+.env.*.local
+
+# ============ 密钥与本地数据（绝不提交） ============
 keys/
-database/local/
-services/*/logs/
-services/*/run/
+.backups/
+data-cache/
 .trae/
-.trae-html-share-packages/
-.vscode/
+
+# ============ 后端（Egg.js / Node） ============
+apps/backend/run/
+apps/backend/storage/
+apps/backend/logs/
+apps/backend/.env
+
+# ============ 前端（Vite） ============
+apps/frontend/dist/
+apps/frontend/node_modules/.vite/
+apps/frontend/node_modules/.vite-temp/
+
+# ============ Node 通用 ============
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
 .DS_Store
+Thumbs.db
+
+# ============ 编辑器 ============
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# ============ 临时产物 ============
+.tmp/
+temp/
+*.bak
+*.tmp
+
+# ============ 测试/报告 ============
+coverage/
+.pytest_cache/
+.pm2/
+
+# ============ OS / 系统 ============
+$RECYCLE.BIN/

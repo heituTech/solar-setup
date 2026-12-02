@@ -415,6 +415,7 @@ const pickerKeyword = ref('');
 const pickerMode = ref('package');
 const pickerGroup = ref('product');
 const pickerCategory = ref('');
+const pickerStatus = ref('active');
 const pickerIndex = ref(-1);
 const pickerSelectedId = ref(null);
 const pickerRows = ref([]);
@@ -451,6 +452,7 @@ async function fetchPicker() {
     });
     if (pickerKeyword.value.trim()) query.set('keyword', pickerKeyword.value.trim());
     if (pickerCategory.value) query.set('category', pickerCategory.value);
+    if (pickerStatus.value) query.set('status', pickerStatus.value);
     const data = await get(`/pdm/products?${query.toString()}`);
     pickerRows.value = data.items || [];
     pickerTotal.value = Number(data.total || 0);
@@ -483,6 +485,7 @@ function openPicker(mode, index) {
   pickerIndex.value = index;
   pickerKeyword.value = '';
   pickerCategory.value = '';
+  pickerStatus.value = 'active';
   pickerSelectedId.value = null;
   pickerGroup.value = (mode === 'package' && packageLines.value[index]?.group) || 'product';
   pickerVisible.value = true;
@@ -702,6 +705,11 @@ onMounted(loadOptions);
         <el-select v-model="pickerCategory" :placeholder="$t('分类')" clearable style="width:160px" @change="reloadPicker">
           <el-option v-for="item in pickerCategoryOptions" :key="item.value" :value="item.value" :label="$t(item.label)" />
         </el-select>
+        <el-select v-model="pickerStatus" :placeholder="$t('状态')" style="width:130px" @change="reloadPicker">
+          <el-option :label="$t('启用')" value="active" />
+          <el-option :label="$t('停用')" value="inactive" />
+          <el-option :label="$t('全部')" value="" />
+        </el-select>
       </div>
       <el-table v-loading="pickerLoading" :data="pickerRows" height="340" highlight-current-row
         :row-class-name="pickerRowClass" @row-click="selectPickerRow">
@@ -711,6 +719,13 @@ onMounted(loadOptions);
           <template #default="{ row }">{{ row.product_type === 'combination' ? $t('产品组合') : $t(categoryLabel(row.category)) }}</template>
         </el-table-column>
         <el-table-column prop="unit" :label="$t('单位')" width="80" />
+        <el-table-column :label="$t('状态')" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
+              {{ row.status === 'active' ? $t('启用') : $t('停用') }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column :label="$t('成本')" width="110" align="right">
           <template #default="{ row }">{{ money(row.cost_price) }}</template>
         </el-table-column>

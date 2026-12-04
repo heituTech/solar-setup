@@ -6,7 +6,7 @@ export default {
   开单成功: 'Order Created',
   开单失败: 'Failed to create order',
   '确认作废该销售单？': 'Void this sales order?',
-  开单: 'New Order',
+  开零售单: 'New Retail Order',
   销售单号: 'Order No.',
   定金: 'Deposit',
   开单人: 'Created By',

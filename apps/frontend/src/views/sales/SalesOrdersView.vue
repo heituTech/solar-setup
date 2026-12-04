@@ -151,7 +151,7 @@ onMounted(async () => { await loadOptions(); });
   <div class="page">
     <div class="page-header">
       <div class="page-title">{{ $t('门店销售') }}</div>
-      <el-button type="primary" @click="openCreate">+ {{ $t('开单') }}</el-button>
+      <el-button type="primary" @click="openCreate">+ {{ $t('开零售单') }}</el-button>
     </div>
     <div class="filters">
       <el-input v-model="filters.keyword" :placeholder="$t('单号 / 客户 / 电话')" clearable style="width:220px" @keyup.enter="load" />

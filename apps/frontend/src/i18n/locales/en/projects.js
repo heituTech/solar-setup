@@ -27,6 +27,7 @@ export default {
   线上: 'Online',
   其他: 'Other',
   新增商机: 'New Opportunity',
+  新的工程项目: 'New Project',
   装机容量: 'System Capacity (kW)',
   系统类型: 'System Type',
   屋顶: 'Roof',

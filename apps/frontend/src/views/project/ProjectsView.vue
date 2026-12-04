@@ -71,14 +71,16 @@ async function submitOpportunity() {
 
 <template>
   <div class="page">
-    <div class="page-header"><div class="page-title">{{ $t('项目工单') }}</div></div>
+    <div class="page-header">
+      <div class="page-title">{{ $t('项目工单') }}</div>
+      <el-button type="primary" @click="openOpportunity">+ {{ $t('新的工程项目') }}</el-button>
+    </div>
     <div class="filters">
       <el-input v-model="filters.keyword" :placeholder="$t('项目编号 / 客户 / 电话')" clearable style="width:240px" @keyup.enter="load" />
       <el-select v-model="filters.status" :placeholder="$t('阶段')" clearable style="width:160px" @change="load">
         <el-option v-for="item in STAGES" :key="item.value" :label="item.label" :value="item.value" />
       </el-select>
       <el-button @click="load">{{ $t('查询') }}</el-button>
-      <el-button type="primary" @click="openOpportunity">+ {{ $t('新增商机') }}</el-button>
     </div>
 
     <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)" @row-click="(row) => router.push(`/projects/${row.id}`)">

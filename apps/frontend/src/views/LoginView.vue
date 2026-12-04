@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus';
 import { useAuthStore } from '@/stores/auth';
 import { get, post } from '@/api/client';
 import { LANGS, state, setLocale, t } from '@/i18n';
+import logoUrl from '@/assets/solarhub-logo.svg';
 
 const auth = useAuthStore();
 const route = useRoute();
@@ -94,8 +95,8 @@ onMounted(async () => {
           <el-option v-for="l in LANGS" :key="l.value" :label="l.label" :value="l.value" />
         </el-select>
       </div>
-      <div class="brand">{{ $t('光伏工程一体化 ERP') }}</div>
-      <div class="muted" style="margin:6px 0 20px">{{ $t('门店销售 · 项目工单 · 领料施工 · 财务质保') }}</div>
+      <img class="login-logo" :src="logoUrl" alt="SOLARHUB" />
+      <div class="login-subtitle">{{ $t('光伏工程一体化 ERP') }}</div>
 
       <el-radio-group v-model="mode" style="margin-bottom:16px">
         <el-radio-button value="password">{{ $t('密码登录') }}</el-radio-button>
@@ -134,5 +135,6 @@ onMounted(async () => {
         <el-button text type="primary" @click="router.push('/register')">{{ $t('注册账号') }}</el-button>
       </div>
     </div>
+    <div class="login-footnote">{{ $t('门店销售 · 项目工单 · 领料施工 · 财务质保') }}</div>
   </div>
 </template>

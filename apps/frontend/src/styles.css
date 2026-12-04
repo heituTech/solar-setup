@@ -27,9 +27,13 @@ body {
   --el-color-primary-dark-2: #ae561a;
   min-height: 100%;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, #fdf3ec 0%, #eaf7f4 58%, #f5f7fa 100%);
+  background:
+    radial-gradient(1100px 520px at 88% -8%, rgba(174, 228, 219, .22), transparent 62%),
+    radial-gradient(900px 460px at -8% 108%, rgba(174, 228, 219, .14), transparent 55%),
+    linear-gradient(135deg, #002140 0%, #013a5e 58%, #05526b 100%);
   padding: 24px;
 }
 .login-card {
@@ -39,8 +43,12 @@ body {
   border-radius: 12px;
   border-top: 4px solid #d96b21;
   padding: 28px;
-  box-shadow: 0 12px 32px rgba(0, 33, 64, .12);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .38);
 }
+/* 登录页：SOLARHUB logo（橙 SOLAR + 薄荷绿 HUB）+ 深蓝副标题 + 卡片外薄荷绿脚注 */
+.login-logo { display: block; width: 230px; max-width: 100%; margin: 6px auto 12px; }
+.login-subtitle { margin: 0 0 20px; text-align: center; color: #002140; font-size: 13px; font-weight: 600; letter-spacing: 1px; }
+.login-footnote { margin-top: 18px; text-align: center; color: #aee4db; font-size: 12px; letter-spacing: 2px; }
 .brand { font-size: 20px; font-weight: 700; color: #d96b21; }
 /* 登录页语言下拉（挂载在 body 上，需单独指定 popper 主题） */
 .login-select-popper .el-select-dropdown__item.is-hovering,

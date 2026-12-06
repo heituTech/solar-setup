@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post } from '@/api/client';
 import { t } from '@/i18n';
@@ -26,7 +26,42 @@ const form = reactive({
   customer_id: null, store_id: null, customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
   items: [], deposit_amount: 0, deposit_method: 'bank', remark: '',
 });
-const customers = ref([]);
+const selectedCustomer = ref(null);
+const customerDialog = ref(false);
+const customerTableRef = ref(null);
+const customerFilters = reactive({ keyword: '' });
+
+const selectedCustomerLabel = computed(() => {
+  const customer = selectedCustomer.value;
+  if (!customer) return '';
+  return `${customer.code || ''} ${customer.name || ''}${customer.phone ? `（${customer.phone}）` : ''}`.trim();
+});
+
+function fetchCustomers({ page, page_size }) {
+  return get(`/project/customers?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(customerFilters.keyword)}`);
+}
+
+function openCustomerPicker() {
+  customerDialog.value = true;
+  nextTick(() => customerTableRef.value?.reload());
+}
+
+function searchCustomers() { customerTableRef.value?.reload(); }
+
+function pickCustomer(row) {
+  selectedCustomer.value = row;
+  form.customer_id = row.id;
+  form.customer_name = row.name || '';
+  form.customer_phone = row.phone || '';
+  form.customer_address = row.address || '';
+  customerDialog.value = false;
+}
+
+function clearCustomer() {
+  selectedCustomer.value = null;
+  form.customer_id = null;
+  Object.assign(form, { customer_name: '', customer_phone: '', customer_address: '' });
+}
 
 const orderTotal = computed(() => form.items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unit_price || 0), 0));
 const materialProducts = computed(() => (options.value.products || []).filter((product) => product.product_type !== 'package'));
@@ -55,24 +90,8 @@ async function openCreate() {
     items: [{ product_id: null, qty: 1, unit_price: 0 }],
     deposit_amount: 0, deposit_method: 'bank', remark: '',
   });
+  selectedCustomer.value = null;
   dialog.value = true;
-  try {
-    const data = await get('/project/customers?page=1&page_size=200');
-    customers.value = data.items || [];
-  } catch (error) {
-    customers.value = [];
-  }
-}
-function onCustomerChange(id) {
-  if (!id) {
-    Object.assign(form, { customer_name: '', customer_phone: '', customer_address: '' });
-    return;
-  }
-  const customer = customers.value.find((item) => item.id === id);
-  if (!customer) return;
-  form.customer_name = customer.name || '';
-  form.customer_phone = customer.phone || '';
-  form.customer_address = customer.address || '';
 }
 
 function addLine() { form.items.push({ product_id: null, qty: 1, unit_price: 0 }); }
@@ -200,11 +219,12 @@ onMounted(async () => { await loadOptions(); });
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('客户档案')">
-          <el-select v-model="form.customer_id" filterable clearable style="width:100%" @change="onCustomerChange"
-            :placeholder="$t('选择已有客户档案（也可留空手动填写）')">
-            <el-option v-for="customer in customers" :key="customer.id" :value="customer.id"
-              :label="`${customer.code} ${customer.name}${customer.phone ? `（${customer.phone}）` : ''}`" />
-          </el-select>
+          <div style="display:flex;gap:8px;width:100%">
+            <el-input :model-value="selectedCustomerLabel" readonly
+              :placeholder="$t('选择已有客户档案（也可留空手动填写）')" />
+            <el-button @click="openCustomerPicker">{{ $t('选择客户') }}</el-button>
+            <el-button v-if="form.customer_id" @click="clearCustomer">{{ $t('清除') }}</el-button>
+          </div>
         </el-form-item>
         <el-row :gutter="12">
           <el-col :xs="24" :sm="12" :lg="8">
@@ -264,6 +284,27 @@ onMounted(async () => { await loadOptions(); });
         <el-button @click="dialog = false">{{ $t('取消') }}</el-button>
         <el-button type="primary" :loading="saving" @click="submit">{{ $t('提交并生成项目工单') }}</el-button>
       </template>
+    </el-dialog>
+
+    <!-- 选择客户档案：带筛选器的查询列表 -->
+    <el-dialog v-model="customerDialog" :title="$t('选择客户')" width="860px" append-to-body>
+      <div class="filters">
+        <el-input v-model="customerFilters.keyword" :placeholder="$t('姓名 / 电话 / 编码')" clearable
+          style="width:240px" @keyup.enter="searchCustomers" />
+        <el-button @click="searchCustomers">{{ $t('查询') }}</el-button>
+      </div>
+      <ScrollTable ref="customerTableRef" :loader="fetchCustomers" height="420px" @row-click="pickCustomer">
+        <el-table-column prop="code" :label="$t('编码')" width="110" />
+        <el-table-column prop="name" :label="$t('姓名')" min-width="120" />
+        <el-table-column prop="phone" :label="$t('电话')" width="150" />
+        <el-table-column prop="email" :label="$t('邮箱')" min-width="160" />
+        <el-table-column prop="address" :label="$t('地址')" min-width="200" show-overflow-tooltip />
+        <el-table-column :label="$t('操作')" width="90" class-name="col-actions" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" text type="primary" @click.stop="pickCustomer(row)">{{ $t('选择') }}</el-button>
+          </template>
+        </el-table-column>
+      </ScrollTable>
     </el-dialog>
 
     <el-dialog v-model="packageDialog" :title="$t('添加套餐')" width="520px">

@@ -27,8 +27,10 @@ const opportunityForm = reactive({
   system_type: 'roof', requirements: '', remark: '',
 });
 
-function fetchPage({ page, page_size }) {
-  return get(`/project/projects?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(filters.keyword)}&status=${filters.status}`);
+function fetchPage({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size, keyword: filters.keyword, status: filters.status });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/project/projects?${params.toString()}`);
 }
 
 function load() { tableRef.value?.reload(); }
@@ -84,18 +86,19 @@ async function submitOpportunity() {
     </div>
 
     <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)" @row-click="(row) => router.push(`/projects/${row.id}`)">
-      <el-table-column prop="project_no" :label="$t('项目编号')" width="160" />
-      <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" />
+      <el-table-column prop="project_no" :label="$t('项目编号')" min-width="160" sortable="custom" />
+      <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" sortable="custom" />
       <el-table-column prop="customer_address" :label="$t('安装地址')" min-width="180" show-overflow-tooltip />
-      <el-table-column :label="$t('阶段')" width="130">
+      <el-table-column prop="status" :label="$t('阶段')" width="130" sortable="custom">
         <template #default="{ row }"><el-tag size="small" :type="STAGE_TYPE[row.status]">{{ $t(STAGE_LABEL[row.status] || row.status) }}</el-tag></template>
       </el-table-column>
-      <el-table-column prop="surveyor_name" :label="$t('勘测工程师')" width="120" />
-      <el-table-column prop="captain_name" :label="$t('施工队长')" width="110" />
-      <el-table-column :label="$t('合同金额')" width="130" align="right">
+      <el-table-column prop="surveyor_name" :label="$t('勘测工程师')" min-width="120" sortable="custom" />
+      <el-table-column prop="captain_name" :label="$t('施工队长')" min-width="110" sortable="custom" />
+      <el-table-column prop="contract_amount" :label="$t('合同金额')" min-width="120" align="right" sortable="custom">
         <template #default="{ row }">{{ money(row.contract_amount) }}</template>
       </el-table-column>
-      <el-table-column prop="store_name" :label="$t('门店')" width="130" />
+      <el-table-column prop="store_name" :label="$t('门店')" min-width="120" sortable="custom" />
+      <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
       <el-table-column :label="$t('操作')" width="90" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click.stop="router.push(`/projects/${row.id}`)">{{ $t('详情') }}</el-button>

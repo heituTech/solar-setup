@@ -4,7 +4,7 @@ const { withTransaction } = require('../common/db');
 const { nextCode } = require('../common/codes');
 const { record } = require('../common/audit');
 const {
-  fail, badRequest, notFound, str, money, pageParams, paged,
+  fail, badRequest, notFound, str, money, pageParams, paged, sortClause,
 } = require('../common/http');
 
 const PRODUCT_TYPES = ['material', 'package', 'service', 'combination'];
@@ -108,9 +108,23 @@ async function listProducts(db, query = {}) {
     params.push(like, like, like, like, like);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'p.id',
+    code: 'p.code',
+    name: 'p.name',
+    category: 'p.category',
+    product_type: 'p.product_type',
+    brand: 'p.brand',
+    model: 'p.model',
+    unit: 'p.unit',
+    sale_price: 'p.sale_price',
+    cost_price: 'p.cost_price',
+    status: 'p.status',
+    created_at: 'p.created_at',
+  }, 'p.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM products p ${clause}`, params);
   const [rows] = await db.query(
-    `SELECT p.* FROM products p ${clause} ORDER BY p.id DESC LIMIT ? OFFSET ?`,
+    `SELECT p.* FROM products p ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   for (const row of rows) row.spec_json = parseJson(row.spec_json, null);
@@ -312,9 +326,18 @@ async function listPackages(db, query = {}) {
     params.push(like, like, like);
   }
   const clause = `WHERE ${where.join(' AND ')}`;
+  const order = sortClause(query, {
+    id: 'p.id',
+    code: 'p.code',
+    name: 'p.name',
+    spec: 'p.spec',
+    sale_price: 'p.sale_price',
+    status: 'p.status',
+    created_at: 'p.created_at',
+  }, 'p.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM products p ${clause}`, params);
   const [rows] = await db.query(
-    `SELECT p.* FROM products p ${clause} ORDER BY p.id DESC LIMIT ? OFFSET ?`,
+    `SELECT p.* FROM products p ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
 
@@ -355,9 +378,17 @@ async function listCombinations(db, query = {}) {
     params.push(like, like, like);
   }
   const clause = `WHERE ${where.join(' AND ')}`;
+  const order = sortClause(query, {
+    id: 'p.id',
+    code: 'p.code',
+    name: 'p.name',
+    spec: 'p.spec',
+    status: 'p.status',
+    created_at: 'p.created_at',
+  }, 'p.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM products p ${clause}`, params);
   const [rows] = await db.query(
-    `SELECT p.* FROM products p ${clause} ORDER BY p.id DESC LIMIT ? OFFSET ?`,
+    `SELECT p.* FROM products p ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   if (rows.length) {

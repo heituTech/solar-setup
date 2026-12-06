@@ -4,7 +4,7 @@ const { withTransaction, parseJson } = require('../common/db');
 const { nextCode, dayPeriod } = require('../common/codes');
 const { record } = require('../common/audit');
 const {
-  badRequest, notFound, fail, money, qty, str, pageParams, paged,
+  badRequest, notFound, fail, money, qty, str, pageParams, paged, sortClause,
 } = require('../common/http');
 const { storeFilter, assertStore, isAdmin } = require('../common/scope');
 const projectService = require('../project/service');
@@ -25,13 +25,27 @@ async function listOrders(db, query, user) {
     params.push(like, like, like);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'o.id',
+    order_no: 'o.order_no',
+    customer_name: 'o.customer_name',
+    customer_phone: 'o.customer_phone',
+    total_amount: 'o.total_amount',
+    deposit_amount: 'o.deposit_amount',
+    paid_amount: 'o.paid_amount',
+    status: 'o.status',
+    project_no: 'p.project_no',
+    store_name: 's.name',
+    created_by_name: 'o.created_by_name',
+    created_at: 'o.created_at',
+  }, 'o.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM sales_orders o ${clause}`, params);
   const [items] = await db.query(
     `SELECT o.*, s.name AS store_name, p.project_no, p.id AS project_id, p.status AS project_status
      FROM sales_orders o
      LEFT JOIN stores s ON s.id = o.store_id
      LEFT JOIN projects p ON p.sales_order_id = o.id
-     ${clause} ORDER BY o.id DESC LIMIT ? OFFSET ?`,
+     ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items, total, page, pageSize);

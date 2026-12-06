@@ -4,7 +4,7 @@ const { withTransaction } = require('../common/db');
 const { nextCode, dayPeriod, monthPeriod } = require('../common/codes');
 const { record } = require('../common/audit');
 const {
-  badRequest, notFound, fail, money, qty, str, pageParams, paged, today,
+  badRequest, notFound, fail, money, qty, str, pageParams, paged, today, sortClause,
 } = require('../common/http');
 const {
   storeFilter, projectFilter, assertProject, isAdmin, isEngineer, isCaptain,
@@ -62,11 +62,22 @@ async function listCustomers(db, query, user) {
     params.push(like, like, like);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'c.id',
+    code: 'c.code',
+    name: 'c.name',
+    phone: 'c.phone',
+    email: 'c.email',
+    address: 'c.address',
+    source: 'c.source',
+    created_by_name: 'c.created_by_name',
+    created_at: 'c.created_at',
+  }, 'c.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM customers c ${clause}`, params);
   const [items] = await db.query(
     `SELECT c.*, s.name AS store_name FROM customers c
      LEFT JOIN stores s ON s.id = c.store_id
-     ${clause} ORDER BY c.id DESC LIMIT ? OFFSET ?`,
+     ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items.map((item) => maskCustomerForClerk(item, user)), total, page, pageSize);
@@ -177,11 +188,24 @@ async function listProjects(db, query, user) {
     params.push(like, like, like);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'p.id',
+    project_no: 'p.project_no',
+    customer_name: 'p.customer_name',
+    customer_phone: 'p.customer_phone',
+    customer_address: 'p.customer_address',
+    status: 'p.status',
+    contract_amount: 'p.contract_amount',
+    store_name: 's.name',
+    surveyor_name: 'p.surveyor_name',
+    captain_name: 'p.captain_name',
+    created_at: 'p.created_at',
+  }, 'p.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM projects p ${clause}`, params);
   const [items] = await db.query(
     `SELECT p.*, s.code AS store_code, s.name AS store_name
      FROM projects p LEFT JOIN stores s ON s.id = p.store_id
-     ${clause} ORDER BY p.id DESC LIMIT ? OFFSET ?`,
+     ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items, total, page, pageSize);

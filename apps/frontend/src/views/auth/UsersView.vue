@@ -24,8 +24,10 @@ const ROLES = computed(() => Object.entries(ROLE_LABEL)
   .map(([value, label]) => ({ value, label: t(label) })));
 const needStore = (role) => ['store_manager', 'store_clerk'].includes(role);
 
-function fetchPage({ page, page_size }) {
-  return get(`/auth/users?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(filters.keyword)}&role=${filters.role}`);
+function fetchPage({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size, keyword: filters.keyword, role: filters.role });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/auth/users?${params.toString()}`);
 }
 
 function load() { tableRef.value?.reload(); }
@@ -130,15 +132,15 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>
     <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)">
-      <el-table-column prop="username" :label="$t('账号')" width="130" />
-      <el-table-column prop="name" :label="$t('姓名')" width="120" />
-      <el-table-column :label="$t('角色')" width="120"><template #default="{ row }">{{ $t(ROLE_LABEL[row.role] || row.role) }}</template></el-table-column>
-      <el-table-column :label="$t('门店')" width="140">
+      <el-table-column prop="username" :label="$t('账号')" min-width="130" sortable="custom" />
+      <el-table-column prop="name" :label="$t('姓名')" min-width="120" sortable="custom" />
+      <el-table-column prop="role" :label="$t('角色')" min-width="120" sortable="custom"><template #default="{ row }">{{ $t(ROLE_LABEL[row.role] || row.role) }}</template></el-table-column>
+      <el-table-column prop="store_id" :label="$t('门店')" min-width="140" sortable="custom">
         <template #default="{ row }">{{ (options.stores.find((store) => store.id === row.store_id) || {}).name || '-' }}</template>
       </el-table-column>
-      <el-table-column prop="phone" :label="$t('电话')" width="140" />
-      <el-table-column prop="email" :label="$t('邮箱')" min-width="180" />
-      <el-table-column :label="$t('状态')" width="90">
+      <el-table-column prop="phone" :label="$t('电话')" min-width="140" sortable="custom" />
+      <el-table-column prop="email" :label="$t('邮箱')" min-width="180" sortable="custom" />
+      <el-table-column prop="status" :label="$t('状态')" width="100" sortable="custom">
         <template #default="{ row }">
           <el-tag size="small" :type="row.status === 'active' ? 'success' : row.status === 'pending' ? 'warning' : 'danger'">
             {{ row.status === 'active' ? $t('启用') : row.status === 'pending' ? $t('待审核') : $t('停用') }}

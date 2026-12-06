@@ -33,8 +33,10 @@ function sourceLabel(value) {
   return item ? t(item.label) : (value || '-');
 }
 
-function fetchPage({ page, page_size }) {
-  return get(`/project/customers?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(filters.keyword)}`);
+function fetchPage({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/project/customers?${params.toString()}`);
 }
 
 function load() { tableRef.value?.reload(); }
@@ -128,23 +130,24 @@ onMounted(async () => { options.value = await get('/master/options'); });
     </div>
 
     <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)">
-      <el-table-column prop="code" :label="$t('编码')" width="120" />
-      <el-table-column :label="$t('姓名')" min-width="120">
+      <el-table-column prop="code" :label="$t('编码')" min-width="120" sortable="custom" />
+      <el-table-column prop="name" :label="$t('姓名')" min-width="120" sortable="custom">
         <template #default="{ row }">
           <el-button v-if="!row.masked" link type="primary" @click="openDetail(row)">{{ row.name }}</el-button>
           <span v-else class="muted">{{ row.name }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="phone" :label="$t('电话')" width="150" />
-      <el-table-column prop="email" :label="$t('邮箱')" min-width="180" />
-      <el-table-column prop="address" :label="$t('地址')" min-width="200" />
-      <el-table-column :label="$t('来源')" width="100">
+      <el-table-column prop="phone" :label="$t('电话')" min-width="150" sortable="custom" />
+      <el-table-column prop="email" :label="$t('邮箱')" min-width="180" sortable="custom" />
+      <el-table-column prop="address" :label="$t('地址')" min-width="200" sortable="custom" />
+      <el-table-column prop="source" :label="$t('来源')" width="110" sortable="custom">
         <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
       </el-table-column>
-      <el-table-column prop="created_by_name" :label="$t('创建人')" width="120">
+      <el-table-column prop="created_by_name" :label="$t('创建人')" min-width="110" sortable="custom">
         <template #default="{ row }">{{ row.created_by_name || '-' }}</template>
       </el-table-column>
-      <el-table-column prop="remark" :label="$t('备注')" min-width="180" />
+      <el-table-column prop="remark" :label="$t('备注')" min-width="160" />
+      <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
       <el-table-column :label="$t('操作')" width="190" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button v-if="!row.masked" size="small" text type="primary" @click="openDetail(row)">{{ $t('查看') }}</el-button>

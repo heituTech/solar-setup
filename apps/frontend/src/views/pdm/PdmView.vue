@@ -149,20 +149,22 @@ const supplierName = (id) => (options.value.suppliers.find((item) => item.id ===
 
 async function loadOptions() { options.value = await get('/master/options'); }
 
-function fetchProducts({ page, page_size }) {
+function fetchProducts({ page, page_size, sort_by, sort_order }) {
   const query = new URLSearchParams({ page, page_size });
   query.set('exclude_package', '1');
   if (productState.keyword) query.set('keyword', productState.keyword);
   if (productState.category) query.set('category', productState.category);
   if (productState.product_type) query.set('product_type', productState.product_type);
   if (productState.status) query.set('status', productState.status);
+  if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
   return get(`/pdm/products?${query.toString()}`);
 }
 
-function fetchPackages({ page, page_size }) {
+function fetchPackages({ page, page_size, sort_by, sort_order }) {
   const query = new URLSearchParams({ page, page_size });
   if (packageState.keyword) query.set('keyword', packageState.keyword);
   if (packageState.status) query.set('status', packageState.status);
+  if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
   return get(`/pdm/packages?${query.toString()}`);
 }
 
@@ -370,10 +372,11 @@ const comboCost = computed(() => Math.round(comboLines.value.reduce((sum, line) 
   return sum + (product ? Number(product.cost_price) * Number(line.qty || 0) : 0);
 }, 0) * 100) / 100);
 
-function fetchCombos({ page, page_size }) {
+function fetchCombos({ page, page_size, sort_by, sort_order }) {
   const query = new URLSearchParams({ page, page_size });
   if (comboState.keyword) query.set('keyword', comboState.keyword);
   if (comboState.status) query.set('status', comboState.status);
+  if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
   return get(`/pdm/combinations?${query.toString()}`);
 }
 function loadCombos() { comboTableRef.value?.reload(); }
@@ -569,24 +572,24 @@ onMounted(loadOptions);
         <el-button @click="loadProducts">{{ $t('查询') }}</el-button>
       </div>
       <ScrollTable ref="productTableRef" :loader="fetchProducts" height="calc(100vh - 360px)">
-        <el-table-column prop="code" :label="$t('编码')" width="100" />
-        <el-table-column prop="name" :label="$t('产品名称')" min-width="180" />
-        <el-table-column :label="$t('分类')" width="110">
+        <el-table-column prop="code" :label="$t('编码')" min-width="110" sortable="custom" />
+        <el-table-column prop="name" :label="$t('产品名称')" min-width="180" sortable="custom" />
+        <el-table-column prop="category" :label="$t('分类')" min-width="110" sortable="custom">
           <template #default="{ row }">{{ $t(categoryLabel(row.category)) }}</template>
         </el-table-column>
-        <el-table-column :label="$t('产品类型')" width="100">
+        <el-table-column prop="product_type" :label="$t('产品类型')" width="100" sortable="custom">
           <template #default="{ row }">{{ row.product_type === 'service' ? $t('服务') : $t('物料') }}</template>
         </el-table-column>
-        <el-table-column prop="brand" :label="$t('品牌')" width="110" />
-        <el-table-column prop="model" :label="$t('型号')" width="130" />
-        <el-table-column prop="unit" :label="$t('单位')" width="70" />
-        <el-table-column :label="$t('售价')" width="110" align="right">
+        <el-table-column prop="brand" :label="$t('品牌')" min-width="110" sortable="custom" />
+        <el-table-column prop="model" :label="$t('型号')" min-width="130" sortable="custom" />
+        <el-table-column prop="unit" :label="$t('单位')" width="80" sortable="custom" />
+        <el-table-column prop="sale_price" :label="$t('售价')" min-width="110" align="right" sortable="custom">
           <template #default="{ row }">{{ money(row.sale_price) }}</template>
         </el-table-column>
-        <el-table-column :label="$t('成本')" width="110" align="right">
+        <el-table-column prop="cost_price" :label="$t('成本')" min-width="110" align="right" sortable="custom">
           <template #default="{ row }">{{ money(row.cost_price) }}</template>
         </el-table-column>
-        <el-table-column :label="$t('状态')" width="90">
+        <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
           <template #default="{ row }">
             <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
               {{ row.status === 'active' ? $t('启用') : $t('停用') }}
@@ -616,20 +619,20 @@ onMounted(loadOptions);
         <el-button @click="loadPackages">{{ $t('查询') }}</el-button>
       </div>
       <ScrollTable ref="packageTableRef" :loader="fetchPackages" height="calc(100vh - 360px)">
-        <el-table-column prop="code" :label="$t('编码')" width="100" />
-        <el-table-column prop="name" :label="$t('套餐名称')" min-width="200" />
+        <el-table-column prop="code" :label="$t('编码')" min-width="110" sortable="custom" />
+        <el-table-column prop="name" :label="$t('套餐名称')" min-width="200" sortable="custom" />
         <el-table-column prop="spec" :label="$t('包含组件')" min-width="260" show-overflow-tooltip />
         <el-table-column prop="component_count" :label="$t('组件数')" width="90" align="center" />
-        <el-table-column :label="$t('套餐成本')" width="120" align="right">
+        <el-table-column :label="$t('套餐成本')" min-width="120" align="right">
           <template #default="{ row }">{{ money(row.bom_cost) }}</template>
         </el-table-column>
-        <el-table-column :label="$t('套餐售价')" width="120" align="right">
+        <el-table-column prop="sale_price" :label="$t('套餐售价')" min-width="120" align="right" sortable="custom">
           <template #default="{ row }">{{ money(row.sale_price) }}</template>
         </el-table-column>
-        <el-table-column :label="$t('毛利率')" width="100" align="right">
+        <el-table-column :label="$t('毛利率')" min-width="100" align="right">
           <template #default="{ row }">{{ row.margin }}%</template>
         </el-table-column>
-        <el-table-column :label="$t('状态')" width="90">
+        <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
           <template #default="{ row }">
             <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
               {{ row.status === 'active' ? $t('启用') : $t('停用') }}
@@ -659,14 +662,14 @@ onMounted(loadOptions);
         <el-button @click="loadCombos">{{ $t('查询') }}</el-button>
       </div>
       <ScrollTable ref="comboTableRef" :loader="fetchCombos" height="calc(100vh - 360px)">
-        <el-table-column prop="code" :label="$t('编码')" width="100" />
-        <el-table-column prop="name" :label="$t('组合名称')" min-width="200" />
+        <el-table-column prop="code" :label="$t('编码')" min-width="110" sortable="custom" />
+        <el-table-column prop="name" :label="$t('组合名称')" min-width="200" sortable="custom" />
         <el-table-column prop="spec" :label="$t('包含组件')" min-width="260" show-overflow-tooltip />
         <el-table-column prop="component_count" :label="$t('成员数')" width="90" align="center" />
-        <el-table-column :label="$t('组合成本')" width="120" align="right">
+        <el-table-column :label="$t('组合成本')" min-width="120" align="right">
           <template #default="{ row }">{{ money(row.bom_cost) }}</template>
         </el-table-column>
-        <el-table-column :label="$t('状态')" width="90">
+        <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
           <template #default="{ row }">
             <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
               {{ row.status === 'active' ? $t('启用') : $t('停用') }}

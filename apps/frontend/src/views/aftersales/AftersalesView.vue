@@ -47,18 +47,15 @@ const reviewForm = reactive({ id: null, claim_no: '', status: 'approved', approv
 async function loadSummary() {
   try { summary.value = await get('/aftersales/summary'); } catch { /* ignore */ }
 }
-function fetchRequests({ page, page_size }) {
-  const q = `keyword=${encodeURIComponent(requests.keyword)}&status=${requests.status}&page=${page}&page_size=${page_size}`;
-  return get(`/aftersales/requests?${q}`);
+function listQuery(filters, payload) {
+  const { page, page_size, sort_by, sort_order } = payload;
+  const query = new URLSearchParams({ keyword: filters.keyword, status: filters.status, page, page_size });
+  if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
+  return query.toString();
 }
-function fetchOrders({ page, page_size }) {
-  const q = `keyword=${encodeURIComponent(orders.keyword)}&status=${orders.status}&page=${page}&page_size=${page_size}`;
-  return get(`/aftersales/orders?${q}`);
-}
-function fetchClaims({ page, page_size }) {
-  const q = `keyword=${encodeURIComponent(claims.keyword)}&status=${claims.status}&page=${page}&page_size=${page_size}`;
-  return get(`/aftersales/claims?${q}`);
-}
+function fetchRequests(payload) { return get(`/aftersales/requests?${listQuery(requests, payload)}`); }
+function fetchOrders(payload) { return get(`/aftersales/orders?${listQuery(orders, payload)}`); }
+function fetchClaims(payload) { return get(`/aftersales/claims?${listQuery(claims, payload)}`); }
 function loadRequests() { requestsTableRef.value?.reload(); }
 function loadOrders() { ordersTableRef.value?.reload(); }
 function loadClaims() { claimsTableRef.value?.reload(); }
@@ -216,15 +213,15 @@ onMounted(async () => { await loadEngineers(); await loadSummary(); });
           <el-button type="primary" @click="openReq">{{ $t('+ 新建请求') }}</el-button>
         </div>
         <ScrollTable ref="requestsTableRef" :loader="fetchRequests" height="calc(100vh - 360px)">
-          <el-table-column prop="request_no" :label="$t('请求单号')" width="170" />
-          <el-table-column prop="customer_name" :label="$t('客户')" width="110" />
-          <el-table-column prop="customer_phone" :label="$t('电话')" width="130" />
-          <el-table-column :label="$t('类型')" width="90"><template #default="{ row }">{{ $t(CATEGORY[row.category] || row.category) }}</template></el-table-column>
-          <el-table-column :label="$t('优先级')" width="90"><template #default="{ row }">{{ $t(PRIORITY[row.priority] || row.priority) }}</template></el-table-column>
-          <el-table-column prop="project_no" :label="$t('关联项目')" width="140" />
-          <el-table-column prop="assigned_to_name" :label="$t('处理人')" width="100" />
-          <el-table-column :label="$t('状态')" width="100"><template #default="{ row }">{{ $t(REQUEST_STATUS[row.status] || row.status) }}</template></el-table-column>
-          <el-table-column prop="created_at" :label="$t('创建时间')" width="170" />
+          <el-table-column prop="request_no" :label="$t('请求单号')" min-width="160" sortable="custom" />
+          <el-table-column prop="customer_name" :label="$t('客户')" min-width="110" sortable="custom" />
+          <el-table-column prop="customer_phone" :label="$t('电话')" min-width="130" sortable="custom" />
+          <el-table-column prop="category" :label="$t('类型')" width="100" sortable="custom"><template #default="{ row }">{{ $t(CATEGORY[row.category] || row.category) }}</template></el-table-column>
+          <el-table-column prop="priority" :label="$t('优先级')" width="100" sortable="custom"><template #default="{ row }">{{ $t(PRIORITY[row.priority] || row.priority) }}</template></el-table-column>
+          <el-table-column prop="project_no" :label="$t('关联项目')" min-width="140" sortable="custom" />
+          <el-table-column prop="assigned_to_name" :label="$t('处理人')" min-width="100" sortable="custom" />
+          <el-table-column prop="status" :label="$t('状态')" width="100" sortable="custom"><template #default="{ row }">{{ $t(REQUEST_STATUS[row.status] || row.status) }}</template></el-table-column>
+          <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
           <el-table-column :label="$t('操作')" width="110" class-name="col-actions" fixed="right">
             <template #default="{ row }">
               <el-button v-if="isManager && ['pending','assigned'].includes(row.status)" link type="primary" @click="openAssign(row)">{{ $t('派工') }}</el-button>
@@ -243,14 +240,14 @@ onMounted(async () => { await loadEngineers(); await loadSummary(); });
           <el-button @click="loadOrders">{{ $t('查询') }}</el-button>
         </div>
         <ScrollTable ref="ordersTableRef" :loader="fetchOrders" height="calc(100vh - 360px)">
-          <el-table-column prop="order_no" :label="$t('工单号')" width="170" />
-          <el-table-column prop="request_no" :label="$t('请求单号')" width="170" />
-          <el-table-column prop="customer_name" :label="$t('客户')" width="110" />
-          <el-table-column prop="project_no" :label="$t('项目')" width="140" />
-          <el-table-column prop="engineer_name" :label="$t('工程师')" width="100" />
-          <el-table-column :label="$t('状态')" width="100"><template #default="{ row }">{{ $t(ORDER_STATUS[row.status] || row.status) }}</template></el-table-column>
-          <el-table-column :label="$t('成本')" width="100"><template #default="{ row }">{{ money(row.total_cost) }}</template></el-table-column>
-          <el-table-column prop="created_at" :label="$t('创建时间')" width="170" />
+          <el-table-column prop="order_no" :label="$t('工单号')" min-width="160" sortable="custom" />
+          <el-table-column prop="request_no" :label="$t('请求单号')" min-width="160" sortable="custom" />
+          <el-table-column prop="customer_name" :label="$t('客户')" min-width="110" sortable="custom" />
+          <el-table-column prop="project_no" :label="$t('项目')" min-width="140" sortable="custom" />
+          <el-table-column prop="engineer_name" :label="$t('工程师')" min-width="100" sortable="custom" />
+          <el-table-column prop="status" :label="$t('状态')" width="100" sortable="custom"><template #default="{ row }">{{ $t(ORDER_STATUS[row.status] || row.status) }}</template></el-table-column>
+          <el-table-column prop="total_cost" :label="$t('成本')" min-width="100" sortable="custom"><template #default="{ row }">{{ money(row.total_cost) }}</template></el-table-column>
+          <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
           <el-table-column :label="$t('操作')" width="230" class-name="col-actions" fixed="right">
             <template #default="{ row }">
               <el-button v-if="isField && ['created','dispatched'].includes(row.status)" link type="primary" @click="startOrder(row)">{{ $t('开始上门') }}</el-button>
@@ -273,14 +270,14 @@ onMounted(async () => { await loadEngineers(); await loadSummary(); });
           <el-button type="primary" @click="openClaim">{{ $t('+ 提交索赔') }}</el-button>
         </div>
         <ScrollTable ref="claimsTableRef" :loader="fetchClaims" height="calc(100vh - 360px)">
-          <el-table-column prop="claim_no" :label="$t('索赔单号')" width="170" />
-          <el-table-column prop="project_no" :label="$t('项目号')" width="140" />
-          <el-table-column prop="customer_name" :label="$t('客户')" width="110" />
-          <el-table-column prop="issue_type" :label="$t('问题类型')" width="120" />
-          <el-table-column :label="$t('申报金额')" width="110"><template #default="{ row }">{{ money(row.claim_amount) }}</template></el-table-column>
-          <el-table-column :label="$t('核准金额')" width="110"><template #default="{ row }">{{ money(row.approved_amount) }}</template></el-table-column>
-          <el-table-column :label="$t('状态')" width="100"><template #default="{ row }">{{ $t(CLAIM_STATUS[row.status] || row.status) }}</template></el-table-column>
-          <el-table-column prop="created_at" :label="$t('提交时间')" width="170" />
+          <el-table-column prop="claim_no" :label="$t('索赔单号')" min-width="160" sortable="custom" />
+          <el-table-column prop="project_no" :label="$t('项目号')" min-width="140" sortable="custom" />
+          <el-table-column prop="customer_name" :label="$t('客户')" min-width="110" sortable="custom" />
+          <el-table-column prop="issue_type" :label="$t('问题类型')" min-width="120" sortable="custom" />
+          <el-table-column prop="claim_amount" :label="$t('申报金额')" min-width="110" sortable="custom"><template #default="{ row }">{{ money(row.claim_amount) }}</template></el-table-column>
+          <el-table-column prop="approved_amount" :label="$t('核准金额')" min-width="110" sortable="custom"><template #default="{ row }">{{ money(row.approved_amount) }}</template></el-table-column>
+          <el-table-column prop="status" :label="$t('状态')" width="100" sortable="custom"><template #default="{ row }">{{ $t(CLAIM_STATUS[row.status] || row.status) }}</template></el-table-column>
+          <el-table-column prop="created_at" :label="$t('提交时间')" min-width="160" sortable="custom" />
           <el-table-column :label="$t('操作')" width="100" class-name="col-actions" fixed="right">
             <template #default="{ row }">
               <el-button v-if="isManager && ['submitted','reviewing'].includes(row.status)" link type="primary" @click="openReview(row)">{{ $t('审核') }}</el-button>

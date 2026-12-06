@@ -15,11 +15,17 @@ const receivablesTableRef = ref(null);
 const receiptsTableRef = ref(null);
 
 async function loadSummary() { summary.value = await get('/finance/summary'); }
-function fetchReceivables({ page, page_size }) {
-  return get(`/finance/receivables?page=${page}&page_size=${page_size}&status=${receivables.status}&overdue=${receivables.overdue}&keyword=${encodeURIComponent(receivables.keyword)}`);
+function fetchReceivables({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({
+    page, page_size, status: receivables.status, overdue: receivables.overdue, keyword: receivables.keyword,
+  });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/finance/receivables?${params.toString()}`);
 }
-function fetchReceipts({ page, page_size }) {
-  return get(`/finance/receipts?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(receipts.keyword)}`);
+function fetchReceipts({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size, keyword: receipts.keyword });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/finance/receipts?${params.toString()}`);
 }
 function loadReceivables() { receivablesTableRef.value?.reload(); }
 function loadReceipts() { receiptsTableRef.value?.reload(); }
@@ -70,13 +76,13 @@ onMounted(async () => {
           <el-button @click="loadReceivables">{{ $t('查询') }}</el-button>
         </div>
         <ScrollTable ref="receivablesTableRef" :loader="fetchReceivables" height="calc(100vh - 360px)">
-          <el-table-column prop="project_no" :label="$t('项目编号')" width="150" />
-          <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" />
-          <el-table-column prop="name" :label="$t('应收项')" width="110" />
-          <el-table-column :label="$t('金额')" width="130" align="right"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
-          <el-table-column :label="$t('已收')" width="130" align="right"><template #default="{ row }">{{ money(row.received_amount) }}</template></el-table-column>
-          <el-table-column prop="due_date" :label="$t('到期日')" width="120" />
-          <el-table-column :label="$t('状态')" width="100">
+          <el-table-column prop="project_no" :label="$t('项目编号')" min-width="150" sortable="custom" />
+          <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" sortable="custom" />
+          <el-table-column prop="name" :label="$t('应收项')" min-width="110" sortable="custom" />
+          <el-table-column prop="amount" :label="$t('金额')" min-width="120" align="right" sortable="custom"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
+          <el-table-column prop="received_amount" :label="$t('已收')" min-width="120" align="right" sortable="custom"><template #default="{ row }">{{ money(row.received_amount) }}</template></el-table-column>
+          <el-table-column prop="due_date" :label="$t('到期日')" min-width="120" sortable="custom" />
+          <el-table-column prop="status" :label="$t('状态')" width="100" sortable="custom">
             <template #default="{ row }"><el-tag size="small" :type="row.status === 'paid' ? 'success' : row.status === 'partial' ? 'warning' : 'info'">{{ $t(PAY_STATUS[row.status]) }}</el-tag></template>
           </el-table-column>
           <el-table-column :label="$t('操作')" width="120" class-name="col-actions" fixed="right">
@@ -93,13 +99,13 @@ onMounted(async () => {
           <el-button @click="loadReceipts">{{ $t('查询') }}</el-button>
         </div>
         <ScrollTable ref="receiptsTableRef" :loader="fetchReceipts" height="calc(100vh - 360px)">
-          <el-table-column prop="receipt_no" :label="$t('收款单号')" width="170" />
-          <el-table-column prop="project_no" :label="$t('项目编号')" width="150" />
-          <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" />
-          <el-table-column :label="$t('金额')" width="130" align="right"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
-          <el-table-column :label="$t('方式')" width="110"><template #default="{ row }">{{ paymentMethodLabel(row.method) }}</template></el-table-column>
-          <el-table-column prop="received_at" :label="$t('收款日期')" width="120" />
-          <el-table-column prop="operator_name" :label="$t('经办人')" width="100" />
+          <el-table-column prop="receipt_no" :label="$t('收款单号')" min-width="160" sortable="custom" />
+          <el-table-column prop="project_no" :label="$t('项目编号')" min-width="150" sortable="custom" />
+          <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" sortable="custom" />
+          <el-table-column prop="amount" :label="$t('金额')" min-width="120" align="right" sortable="custom"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
+          <el-table-column prop="method" :label="$t('方式')" min-width="110" sortable="custom"><template #default="{ row }">{{ paymentMethodLabel(row.method) }}</template></el-table-column>
+          <el-table-column prop="received_at" :label="$t('收款日期')" min-width="120" sortable="custom" />
+          <el-table-column prop="operator_name" :label="$t('经办人')" min-width="100" sortable="custom" />
           <el-table-column prop="remark" :label="$t('备注')" min-width="160" />
         </ScrollTable>
       </el-tab-pane>

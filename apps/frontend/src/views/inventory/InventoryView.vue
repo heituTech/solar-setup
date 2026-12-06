@@ -13,10 +13,11 @@ const options = ref({ stores: [], products: [] });
 const stocks = reactive({ keyword: '', store_id: null, low: '' });
 const issues = reactive({ status: '', keyword: '' });
 const movements = reactive({ type: '' });
-const lowItems = ref([]);
+const lowFilters = reactive({ keyword: '' });
 const stocksTableRef = ref(null);
 const issuesTableRef = ref(null);
 const movementsTableRef = ref(null);
+const lowTableRef = ref(null);
 const materialProducts = computed(() => (options.value.products || []).filter((product) => product.product_type !== 'package'));
 
 // 新建领料单（门店店员/店长均可提交）
@@ -53,21 +54,36 @@ async function submitIssue() {
   } catch (error) { ElMessage.error(error.message); }
 }
 
-function fetchStocks({ page, page_size }) {
-  const query = `page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(stocks.keyword)}&store_id=${stocks.store_id || ''}&low=${stocks.low}`;
-  return get(`/inventory/stocks?${query}`);
+function stockQuery({ page, page_size, sort_by, sort_order }) {
+  const query = new URLSearchParams({
+    page, page_size, keyword: stocks.keyword, store_id: stocks.store_id || '', low: stocks.low,
+  });
+  if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
+  return query.toString();
 }
-function fetchIssues({ page, page_size }) {
-  return get(`/inventory/issues?page=${page}&page_size=${page_size}&status=${issues.status}&keyword=${encodeURIComponent(issues.keyword)}`);
+function fetchStocks(payload) {
+  return get(`/inventory/stocks?${stockQuery(payload)}`);
 }
-function fetchMovements({ page, page_size }) {
-  return get(`/inventory/movements?page=${page}&page_size=${page_size}&type=${movements.type}`);
+function fetchLowStocks({ page, page_size, sort_by, sort_order }) {
+  const query = new URLSearchParams({ page, page_size, low: '1', keyword: lowFilters.keyword });
+  if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
+  return get(`/inventory/stocks?${query.toString()}`);
+}
+function fetchIssues({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size, status: issues.status, keyword: issues.keyword });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/inventory/issues?${params.toString()}`);
+}
+function fetchMovements({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size, type: movements.type });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/inventory/movements?${params.toString()}`);
 }
 
 function loadStocks() { stocksTableRef.value?.reload(); }
 function loadIssues() { issuesTableRef.value?.reload(); }
 function loadMovements() { movementsTableRef.value?.reload(); }
-async function loadLow() { lowItems.value = (await get('/inventory/low-stock')).items; }
+function loadLow() { lowTableRef.value?.reload(); }
 
 const adjustDialog = ref(false);
 const adjustForm = reactive({ store_id: null, product_id: null, mode: 'in', qty: 1, cost_price: 0, safety_qty: 0, remark: '' });
@@ -99,7 +115,6 @@ async function act(path, text) {
 
 onMounted(async () => {
   options.value = await get('/master/options');
-  await loadLow();
 });
 </script>
 
@@ -119,13 +134,13 @@ onMounted(async () => {
           <el-checkbox v-model="stocks.low" true-value="1" false-value="" @change="loadStocks">{{ $t('只看低库存') }}</el-checkbox>
         </div>
         <ScrollTable ref="stocksTableRef" :loader="fetchStocks" height="calc(100vh - 360px)">
-          <el-table-column prop="product_code" :label="$t('编码')" width="100" />
-          <el-table-column prop="product_name" :label="$t('产品')" min-width="180" />
-          <el-table-column prop="store_name" :label="$t('门店')" width="130" />
-          <el-table-column prop="qty" :label="$t('库存')" width="100" />
-          <el-table-column prop="unit" :label="$t('单位')" width="70" />
-          <el-table-column prop="safety_qty" :label="$t('安全库存')" width="100" />
-          <el-table-column :label="$t('单位成本')" width="110" align="right"><template #default="{ row }">{{ money(row.cost_price) }}</template></el-table-column>
+          <el-table-column prop="product_code" :label="$t('编码')" min-width="110" sortable="custom" />
+          <el-table-column prop="product_name" :label="$t('产品')" min-width="180" sortable="custom" />
+          <el-table-column prop="store_name" :label="$t('门店')" min-width="130" sortable="custom" />
+          <el-table-column prop="qty" :label="$t('库存')" min-width="100" sortable="custom" />
+          <el-table-column prop="unit" :label="$t('单位')" width="80" sortable="custom" />
+          <el-table-column prop="safety_qty" :label="$t('安全库存')" min-width="100" sortable="custom" />
+          <el-table-column prop="cost_price" :label="$t('单位成本')" min-width="110" align="right" sortable="custom"><template #default="{ row }">{{ money(row.cost_price) }}</template></el-table-column>
           <el-table-column :label="$t('状态')" width="90">
             <template #default="{ row }">
               <el-tag size="small" :type="Number(row.qty) <= Number(row.safety_qty) ? 'danger' : 'success'">
@@ -154,14 +169,15 @@ onMounted(async () => {
           <el-button @click="loadIssues">{{ $t('查询') }}</el-button>
         </div>
         <ScrollTable ref="issuesTableRef" :loader="fetchIssues" height="calc(100vh - 360px)">
-          <el-table-column prop="issue_no" :label="$t('领料单号')" width="170" />
-          <el-table-column prop="project_no" :label="$t('项目编号')" width="150" />
-          <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" />
-          <el-table-column :label="$t('成本')" width="120" align="right"><template #default="{ row }">{{ money(row.total_cost) }}</template></el-table-column>
-          <el-table-column :label="$t('状态')" width="100">
+          <el-table-column prop="issue_no" :label="$t('领料单号')" min-width="160" sortable="custom" />
+          <el-table-column prop="project_no" :label="$t('项目编号')" min-width="150" sortable="custom" />
+          <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" sortable="custom" />
+          <el-table-column prop="total_cost" :label="$t('成本')" min-width="110" align="right" sortable="custom"><template #default="{ row }">{{ money(row.total_cost) }}</template></el-table-column>
+          <el-table-column prop="status" :label="$t('状态')" width="100" sortable="custom">
             <template #default="{ row }"><el-tag size="small" :type="row.status === 'issued' ? 'success' : row.status === 'approved' ? 'primary' : 'info'">{{ $t(ISSUE_STATUS[row.status]) }}</el-tag></template>
           </el-table-column>
-          <el-table-column prop="requested_by_name" :label="$t('申请人')" width="100" />
+          <el-table-column prop="requested_by_name" :label="$t('申请人')" min-width="100" sortable="custom" />
+          <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
           <el-table-column :label="$t('操作')" width="230" class-name="col-actions" fixed="right">
             <template #default="{ row }">
               <el-button v-if="auth.isManager && row.status === 'draft'" size="small" text type="primary" @click="act(`/inventory/issues/${row.id}/approve`, $t('已审批'))">{{ $t('审批') }}</el-button>
@@ -171,14 +187,19 @@ onMounted(async () => {
         </ScrollTable>
       </el-tab-pane>
 
-      <el-tab-pane :label="$t('库存预警')" name="low">
-        <el-table :data="lowItems" border size="small">
-          <el-table-column prop="product_name" :label="$t('产品')" min-width="180" />
-          <el-table-column prop="store_name" :label="$t('门店')" width="140" />
-          <el-table-column prop="qty" :label="$t('当前库存')" width="110" />
-          <el-table-column prop="safety_qty" :label="$t('安全库存')" width="110" />
+      <el-tab-pane :label="$t('库存预警')" name="low" lazy>
+        <div class="filters">
+          <el-input v-model="lowFilters.keyword" :placeholder="$t('产品编码 / 名称')" clearable style="width:220px" @keyup.enter="loadLow" />
+          <el-button @click="loadLow">{{ $t('查询') }}</el-button>
+        </div>
+        <ScrollTable ref="lowTableRef" :loader="fetchLowStocks" height="calc(100vh - 360px)">
+          <el-table-column prop="product_code" :label="$t('编码')" min-width="110" sortable="custom" />
+          <el-table-column prop="product_name" :label="$t('产品')" min-width="180" sortable="custom" />
+          <el-table-column prop="store_name" :label="$t('门店')" min-width="140" sortable="custom" />
+          <el-table-column prop="qty" :label="$t('当前库存')" min-width="110" sortable="custom" />
+          <el-table-column prop="safety_qty" :label="$t('安全库存')" min-width="110" sortable="custom" />
           <el-table-column prop="unit" :label="$t('单位')" width="80" />
-        </el-table>
+        </ScrollTable>
       </el-tab-pane>
 
       <el-tab-pane v-if="auth.isManager" :label="$t('出入库流水')" name="movements" lazy>
@@ -190,14 +211,14 @@ onMounted(async () => {
           <el-button @click="loadMovements">{{ $t('查询') }}</el-button>
         </div>
         <ScrollTable ref="movementsTableRef" :loader="fetchMovements" height="calc(100vh - 360px)">
-          <el-table-column prop="created_at" :label="$t('时间')" width="170" />
-          <el-table-column prop="product_name" :label="$t('产品')" min-width="160" />
-          <el-table-column prop="type" :label="$t('类型')" width="80" />
-          <el-table-column prop="qty" :label="$t('数量')" width="100" />
-          <el-table-column prop="before_qty" :label="$t('变更前')" width="100" />
-          <el-table-column prop="after_qty" :label="$t('变更后')" width="100" />
-          <el-table-column :label="$t('金额')" width="110" align="right"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
-          <el-table-column prop="operator_name" :label="$t('操作人')" width="100" />
+          <el-table-column prop="created_at" :label="$t('时间')" min-width="160" sortable="custom" />
+          <el-table-column prop="product_name" :label="$t('产品')" min-width="160" sortable="custom" />
+          <el-table-column prop="type" :label="$t('类型')" width="90" sortable="custom" />
+          <el-table-column prop="qty" :label="$t('数量')" min-width="100" sortable="custom" />
+          <el-table-column prop="before_qty" :label="$t('变更前')" min-width="100" sortable="custom" />
+          <el-table-column prop="after_qty" :label="$t('变更后')" min-width="100" sortable="custom" />
+          <el-table-column prop="amount" :label="$t('金额')" min-width="110" align="right" sortable="custom"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
+          <el-table-column prop="operator_name" :label="$t('操作人')" min-width="100" sortable="custom" />
           <el-table-column prop="remark" :label="$t('备注')" min-width="180" />
         </ScrollTable>
       </el-tab-pane>

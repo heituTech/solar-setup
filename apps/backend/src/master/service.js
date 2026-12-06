@@ -3,7 +3,9 @@
 const { withTransaction } = require('../common/db');
 const { nextCode } = require('../common/codes');
 const { record } = require('../common/audit');
-const { badRequest, notFound, conflict, pageParams, paged, str, money } = require('../common/http');
+const {
+  badRequest, notFound, conflict, pageParams, paged, sortClause, str, money,
+} = require('../common/http');
 
 const STATUS_ENUM = ['active', 'inactive'];
 
@@ -121,9 +123,12 @@ async function list(db, resource, query = {}) {
   if (query.status) { where.push('status = ?'); params.push(query.status); }
   if (query.category && def.fields.category) { where.push('category = ?'); params.push(query.category); }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  // 仅允许按表内真实字段排序，字段清单来自资源定义，避免拼接未知列
+  const sortable = ['id', 'code', 'created_at', ...Object.keys(def.fields)];
+  const order = sortClause(query, Object.fromEntries(sortable.map((column) => [column, column])), 'id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM ${def.table} ${clause}`, params);
   const [items] = await db.query(
-    `SELECT * FROM ${def.table} ${clause} ORDER BY id DESC LIMIT ? OFFSET ?`,
+    `SELECT * FROM ${def.table} ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items, total, page, pageSize);

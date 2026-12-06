@@ -442,11 +442,11 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
             <el-button type="primary" size="small" :disabled="!canSell" @click="openQuote">+ {{ $t('新建报价') }}</el-button>
           </div>
           <el-table :data="quotes" border size="small">
-            <el-table-column prop="quote_no" :label="$t('报价单号')" width="160" />
-            <el-table-column prop="version" :label="$t('版本')" width="70" />
-            <el-table-column :label="$t('总价')" width="120" align="right"><template #default="{ row }">{{ money(row.total_amount) }}</template></el-table-column>
-            <el-table-column :label="$t('优惠')" width="110" align="right"><template #default="{ row }">{{ money(row.discount_amount) }}</template></el-table-column>
-            <el-table-column :label="$t('最终价')" width="130" align="right"><template #default="{ row }">{{ money(row.final_amount) }}</template></el-table-column>
+            <el-table-column prop="quote_no" :label="$t('报价单号')" min-width="160" sortable />
+            <el-table-column prop="version" :label="$t('版本')" width="80" sortable />
+            <el-table-column prop="total_amount" :label="$t('总价')" min-width="120" align="right" sortable><template #default="{ row }">{{ money(row.total_amount) }}</template></el-table-column>
+            <el-table-column prop="discount_amount" :label="$t('优惠')" min-width="110" align="right" sortable><template #default="{ row }">{{ money(row.discount_amount) }}</template></el-table-column>
+            <el-table-column prop="final_amount" :label="$t('最终价')" min-width="130" align="right" sortable><template #default="{ row }">{{ money(row.final_amount) }}</template></el-table-column>
             <el-table-column :label="$t('首付比例/期数')" width="130" align="center">
               <template #default="{ row }">
                 <template v-if="termsOf(row)">
@@ -463,7 +463,7 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                 <span v-else class="muted">-</span>
               </template>
             </el-table-column>
-            <el-table-column :label="$t('状态')" width="100">
+            <el-table-column prop="status" :label="$t('状态')" width="100" sortable>
               <template #default="{ row }">
                 <el-tag size="small" :type="row.status === 'approved' ? 'success' : row.status === 'rejected' ? 'danger' : 'warning'">
                   {{ $t(QUOTE_STATUS[row.status] || row.status) }}

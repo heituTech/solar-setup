@@ -16,6 +16,7 @@ export default {
   销售单号: 'Order No.',
   定金: 'Deposit',
   开单人: 'Created By',
+  开单时间: 'Created At',
   作废: 'Void',
   '门店开单（POS）': 'Store Order (POS)',
   客户姓名: 'Customer Name',

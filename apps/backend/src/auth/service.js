@@ -2,7 +2,9 @@
 
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
-const { badRequest, conflict, fail, notFound, str, pageParams, paged } = require('../common/http');
+const {
+  badRequest, conflict, fail, notFound, str, pageParams, paged, sortClause,
+} = require('../common/http');
 const { sendMail } = require('../common/mailer');
 
 const ROLES = ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain'];
@@ -47,10 +49,22 @@ async function list(db, query = {}) {
     params.push(like, like, like);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'id',
+    username: 'username',
+    name: 'name',
+    role: 'role',
+    store_id: 'store_id',
+    phone: 'phone',
+    email: 'email',
+    status: 'status',
+    last_login_at: 'last_login_at',
+    created_at: 'created_at',
+  }, 'id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM users ${clause}`, params);
   const [items] = await db.query(
     `SELECT id, username, name, role, store_id, phone, email, status, last_login_at, created_at
-     FROM users ${clause} ORDER BY id DESC LIMIT ? OFFSET ?`,
+     FROM users ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items, total, page, pageSize);

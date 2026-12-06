@@ -3,7 +3,9 @@
 const { withTransaction } = require('../common/db');
 const { nextCode, dayPeriod } = require('../common/codes');
 const { record } = require('../common/audit');
-const { badRequest, notFound, fail, money, str, pageParams, paged } = require('../common/http');
+const {
+  badRequest, notFound, fail, money, str, pageParams, paged, sortClause,
+} = require('../common/http');
 const { storeFilter, assertStore, isAdmin } = require('../common/scope');
 const projectService = require('../project/service');
 
@@ -81,12 +83,24 @@ async function listRequests(db, query, user) {
     params.push(like, like, like);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'r.id',
+    request_no: 'r.request_no',
+    customer_name: 'r.customer_name',
+    customer_phone: 'r.customer_phone',
+    category: 'r.category',
+    priority: 'r.priority',
+    project_no: 'p.project_no',
+    assigned_to_name: 'r.assigned_to_name',
+    status: 'r.status',
+    created_at: 'r.created_at',
+  }, 'r.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM service_requests r ${clause}`, params);
   const [items] = await db.query(
     `SELECT r.*, p.project_no
      FROM service_requests r
      LEFT JOIN projects p ON p.id = r.project_id
-     ${clause} ORDER BY r.id DESC LIMIT ? OFFSET ?`,
+     ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items, total, page, pageSize);
@@ -280,13 +294,24 @@ async function listOrders(db, query, user) {
     params.push(like, like, like);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'o.id',
+    order_no: 'o.order_no',
+    request_no: 'r.request_no',
+    customer_name: 'r.customer_name',
+    project_no: 'p.project_no',
+    engineer_name: 'o.engineer_name',
+    status: 'o.status',
+    total_cost: 'o.total_cost',
+    created_at: 'o.created_at',
+  }, 'o.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM service_orders o ${clause}`, params);
   const [items] = await db.query(
     `SELECT o.*, r.request_no, r.customer_name, r.customer_phone, p.project_no
      FROM service_orders o
      LEFT JOIN service_requests r ON r.id = o.request_id
      LEFT JOIN projects p ON p.id = o.project_id
-     ${clause} ORDER BY o.id DESC LIMIT ? OFFSET ?`,
+     ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items, total, page, pageSize);
@@ -389,12 +414,23 @@ async function listClaims(db, query, user) {
     params.push(like, like);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'c.id',
+    claim_no: 'c.claim_no',
+    project_no: 'p.project_no',
+    customer_name: 'p.customer_name',
+    issue_type: 'c.issue_type',
+    claim_amount: 'c.claim_amount',
+    approved_amount: 'c.approved_amount',
+    status: 'c.status',
+    created_at: 'c.created_at',
+  }, 'c.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM warranty_claims c ${clause}`, params);
   const [items] = await db.query(
     `SELECT c.*, p.project_no, p.customer_name
      FROM warranty_claims c
      LEFT JOIN projects p ON p.id = c.project_id
-     ${clause} ORDER BY c.id DESC LIMIT ? OFFSET ?`,
+     ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items, total, page, pageSize);

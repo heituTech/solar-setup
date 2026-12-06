@@ -72,8 +72,10 @@ function parseComponents(value) {
   try { return JSON.parse(value); } catch { return []; }
 }
 
-function fetchPage({ page, page_size }) {
-  return get(`/sales/orders?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(filters.keyword)}&status=${filters.status}`);
+function fetchPage({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size, keyword: filters.keyword, status: filters.status });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/sales/orders?${params.toString()}`);
 }
 
 function load() { tableRef.value?.reload(); }
@@ -176,25 +178,26 @@ onMounted(async () => { await loadOptions(); });
     </div>
 
     <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)">
-      <el-table-column prop="order_no" :label="$t('销售单号')" width="170" />
-      <el-table-column prop="customer_name" :label="$t('客户')" min-width="130" />
-      <el-table-column prop="customer_phone" :label="$t('电话')" width="130" />
-      <el-table-column :label="$t('金额')" width="130" align="right">
+      <el-table-column prop="order_no" :label="$t('销售单号')" min-width="160" sortable="custom" />
+      <el-table-column prop="customer_name" :label="$t('客户')" min-width="130" sortable="custom" />
+      <el-table-column prop="customer_phone" :label="$t('电话')" min-width="130" sortable="custom" />
+      <el-table-column prop="total_amount" :label="$t('金额')" min-width="120" align="right" sortable="custom">
         <template #default="{ row }">{{ money(row.total_amount) }}</template>
       </el-table-column>
-      <el-table-column :label="$t('实收金额')" width="110" align="right">
+      <el-table-column prop="deposit_amount" :label="$t('实收金额')" min-width="110" align="right" sortable="custom">
         <template #default="{ row }">{{ money(row.deposit_amount) }}</template>
       </el-table-column>
-      <el-table-column :label="$t('状态')" width="90">
+      <el-table-column prop="status" :label="$t('状态')" width="100" sortable="custom">
         <template #default="{ row }">
           <el-tag size="small" :type="row.status === 'cancelled' ? 'danger' : row.status === 'confirmed' ? 'success' : 'info'">
             {{ $t(ORDER_STATUS[row.status] || row.status) }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="project_no" :label="$t('项目工单')" width="160" />
-      <el-table-column prop="store_name" :label="$t('门店')" width="130" />
-      <el-table-column prop="created_by_name" :label="$t('开单人')" width="100" />
+      <el-table-column prop="project_no" :label="$t('项目工单')" min-width="150" sortable="custom" />
+      <el-table-column prop="store_name" :label="$t('门店')" min-width="120" sortable="custom" />
+      <el-table-column prop="created_by_name" :label="$t('开单人')" min-width="100" sortable="custom" />
+      <el-table-column prop="created_at" :label="$t('开单时间')" min-width="160" sortable="custom" />
       <el-table-column :label="$t('操作')" min-width="60" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <div class="row-actions">

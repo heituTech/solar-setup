@@ -90,7 +90,12 @@ body {
   td.col-actions.action-open .cell::after {
     content: '';
   }
+  /* 当前行没有可操作内容时不显示折叠标记 */
+  td.col-actions.action-empty .cell::after {
+    content: '';
+  }
   /* 底部操作面板挂在 body 上，按视口定位，避免被表格祖先定位影响 */
+  /* 所有查询列表页共用：点击操作列的 ⋯ 后弹出，按钮加高、加间隔，避免手机误触 */
   .col-actions-sheet {
     position: fixed;
     left: 12px;
@@ -100,8 +105,8 @@ body {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 0;
-    padding: 6px;
+    gap: 14px;
+    padding: 12px;
     background: #fff;
     border-radius: 14px;
     box-shadow: 0 10px 40px rgba(0, 0, 0, .2);
@@ -112,13 +117,21 @@ body {
   .col-actions-sheet .el-button {
     width: 100%;
     justify-content: center;
-    margin-left: 0 !important;
-    padding: 12px 0;
-    font-size: 15px;
-    border-radius: 8px;
+    margin: 0 !important;
+    min-height: 56px;
+    padding: 16px 12px;
+    font-size: 17px;
+    font-weight: 600;
+    border-radius: 12px;
+    /* 表格里的操作按钮多为文字按钮，弹出面板中补回底色和描边，明确可点击区域 */
+    background-color: var(--el-fill-color-light) !important;
+    border: 1px solid var(--el-border-color-lighter) !important;
   }
-  .col-actions-sheet .el-button + .el-button {
-    border-top: 1px solid var(--el-border-color-lighter);
+  .col-actions-sheet .el-button:active {
+    background-color: var(--el-fill-color) !important;
+  }
+  .col-actions-sheet .el-button.is-disabled {
+    opacity: .55;
   }
   .col-actions-sheet__text {
     padding: 10px 12px;

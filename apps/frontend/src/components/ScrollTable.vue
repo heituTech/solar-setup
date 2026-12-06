@@ -19,6 +19,11 @@ const loading = ref(false);
 const initialLoading = ref(true);
 const finished = ref(false);
 const total = ref(0);
+// 操作列是否展示：按当前视图实际渲染出的操作内容判断，全空则整列隐藏
+const actionsVisible = ref(true);
+const emptyCellClass = 'action-empty';
+// 服务端排序状态：仅在列标记 sortable="custom" 时生效
+const sortState = ref({ prop: '', order: '' });
 
 let page = 0;
 let seq = 0;
@@ -62,19 +67,62 @@ function actionCellWidth(cell) {
   return content + padding;
 }
 
+// 操作列单元格内是否有可操作内容（手机端内容被 CSS 折叠，但仍需按 DOM 判断）
+function cellHasActions(cell) {
+  if (!cell) return false;
+  if (cell.querySelector('.el-button, .el-link, .el-switch, .el-dropdown')) return true;
+  return Array.from(cell.children).some((el) => (el.textContent || '').trim().length > 0);
+}
+
+// 按当前视图实际渲染的操作内容决定是否显示操作列：整列都为空（无按钮、无文字）时隐藏
+// 不按角色预先判断，避免出现「角色有权限但当前数据无可操作项」时的空操作列
+function updateActionVisibility() {
+  const table = tableRef.value;
+  const root = table?.$el;
+  const columns = table?.store?.states?.columns?.value;
+  if (!root || !Array.isArray(columns)) return;
+  const actionIds = new Set(
+    columns.filter((column) => String(column.className || '').split(/\s+/).includes('col-actions')).map((column) => column.id),
+  );
+  if (!actionIds.size) return;
+  const cells = Array.from(root.querySelectorAll('td.col-actions'));
+  if (!cells.length) return;
+  let hasActions = false;
+  cells.forEach((td) => {
+    const cell = td.querySelector('.cell') || td;
+    const hasContent = cellHasActions(cell);
+    td.classList.toggle(emptyCellClass, !hasContent);
+    if (hasContent) hasActions = true;
+  });
+  actionsVisible.value = hasActions;
+  const container = root.closest('.scroll-table');
+  if (container) container.classList.toggle('scroll-table--no-actions', !hasActions);
+  // Element Plus 通过 col 的 width 控制列宽，给操作列 col 加标记后由 CSS 整列隐藏
+  root.querySelectorAll('colgroup > col').forEach((col) => {
+    if (actionIds.has(col.getAttribute('name'))) col.classList.toggle('action-col-hidden', !hasActions);
+  });
+}
+
 // 操作列宽度自适应内容；手机端折叠为 ⋯，固定窄宽度
 function fitActionColumns() {
   const table = tableRef.value;
   const columns = table?.store?.states?.columns?.value;
-  if (!table || !Array.isArray(columns)) return;
+  if (!table || !Array.isArray(columns) || !actionsVisible.value) return;
   const targets = columns.filter((column) => String(column.className || '').split(/\s+/).includes('col-actions'));
   if (!targets.length) return;
   const root = table.$el;
   if (!root) return;
   let width;
   if (isMobile) {
-    // 手机端操作列折叠只显示 ⋯，宽度固定
+    // 手机端操作列折叠只显示 ⋯，但列宽需保证表头「操作 / Action」完整显示
     width = 56;
+    const headerCell = root.querySelector('th.col-actions .cell');
+    if (headerCell) {
+      const style = getComputedStyle(headerCell);
+      const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const headerWidth = measureText((headerCell.textContent || '').trim(), headerCell) + padding;
+      width = Math.max(width, Math.ceil(headerWidth) + 4);
+    }
   } else {
     let maxWidth = 0;
     root.querySelectorAll('td.col-actions .cell').forEach((cell) => {
@@ -106,6 +154,7 @@ function scheduleFit() {
     if (fitting) return;
     fitting = true;
     try {
+      updateActionVisibility();
       fitActionColumns();
     } finally {
       requestAnimationFrame(() => { fitting = false; });
@@ -181,7 +230,15 @@ function onTableClick(event) {
   }
   // 正在展开的面板内部点击不切换，避免点空白处误关
   if (cell === openActionCell) return;
+  // 空操作格（当前行没有可操作内容）不弹面板
+  if (cell.classList.contains(emptyCellClass)) return;
   openActionSheet(cell);
+}
+
+function sortQuery() {
+  const { prop, order } = sortState.value;
+  if (!prop || !order) return {};
+  return { sort_by: prop, sort_order: order === 'ascending' ? 'asc' : 'desc' };
 }
 
 async function loadMore() {
@@ -189,7 +246,7 @@ async function loadMore() {
   const current = ++seq;
   loading.value = true;
   try {
-    const data = await props.loader({ page: page + 1, page_size: props.pageSize });
+    const data = await props.loader({ page: page + 1, page_size: props.pageSize, ...sortQuery() });
     if (destroyed || current !== seq) return;
     const items = data?.items || [];
     total.value = Number(data?.total ?? items.length);
@@ -219,7 +276,14 @@ async function reload() {
   finished.value = false;
   loading.value = false;
   initialLoading.value = true;
+  if (wrap) wrap.scrollTop = 0;
   await loadMore();
+}
+
+// 排序交给服务端：重新从第一页加载，保证排序基于完整数据集
+function onSortChange({ prop, order }) {
+  sortState.value = { prop: prop || '', order: order || '' };
+  reload();
 }
 
 function onScroll() {
@@ -294,6 +358,7 @@ defineExpose({ reload, rows, total });
       stripe
       height="100%"
       show-overflow-tooltip
+      @sort-change="onSortChange"
     >
       <slot />
       <template #append>
@@ -322,5 +387,14 @@ defineExpose({ reload, rows, total });
   color: var(--el-text-color-secondary);
   font-size: 13px;
   text-align: center;
+}
+
+/* 当前视图没有任何可操作内容时，操作列整列隐藏（按实际渲染内容判断，不按角色预设） */
+.scroll-table--no-actions :deep(th.col-actions),
+.scroll-table--no-actions :deep(td.col-actions) {
+  display: none !important;
+}
+.scroll-table :deep(col.action-col-hidden) {
+  visibility: collapse;
 }
 </style>

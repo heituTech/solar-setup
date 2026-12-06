@@ -27,6 +27,19 @@ function paged(items, total, page, pageSize) {
   return { items, total: Number(total) || 0, page, page_size: pageSize };
 }
 
+/**
+ * 统一排序子句：sort_by 必须是白名单键，异常值忽略并回退默认排序。
+ * columns 形如 { order_no: 'o.order_no' }，SQL 片段全部来自代码，避免注入。
+ */
+function sortClause(query = {}, columns = {}, fallback = 'id DESC') {
+  const key = String(query.sort_by || '').trim();
+  const order = String(query.sort_order || '').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+  if (key && Object.prototype.hasOwnProperty.call(columns, key)) {
+    return `ORDER BY ${columns[key]} ${order}`;
+  }
+  return `ORDER BY ${fallback}`;
+}
+
 function str(value, { required = false, max = 255, field = 'field' } = {}) {
   const text = value === null || value === undefined ? '' : String(value).trim();
   if (required && !text) badRequest(`${field}_required`);
@@ -65,5 +78,5 @@ function actorOf(ctx) {
 
 module.exports = {
   fail, badRequest, unauthorized, forbidden, notFound, conflict,
-  pageParams, paged, str, money, qty, positiveInt, today, actorOf,
+  pageParams, paged, sortClause, str, money, qty, positiveInt, today, actorOf,
 };

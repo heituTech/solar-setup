@@ -127,28 +127,31 @@ function closeActionSheet() {
 
 // 克隆操作按钮到面板，点击时回点原按钮，保留原有事件逻辑
 function buildActionSheet(cell) {
-  const wrapper = cell.querySelector('.row-actions');
-  const container = wrapper || cell;
+  // el-table 会在 td 内再包一层 .cell，操作按钮实际在 .cell 内，
+  // 直接取 td 子节点会把整个 .cell 当成一个文本块，导致所有按钮挤成一行
+  const container = cell.querySelector('.cell') || cell;
   const sheet = document.createElement('div');
   sheet.className = 'col-actions-sheet';
-  Array.from(container.children).forEach((source) => {
-    if (source.classList.contains('el-button')) {
-      const clone = source.cloneNode(true);
-      clone.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        closeActionSheet();
-        source.click();
-      });
-      sheet.appendChild(clone);
-    } else {
-      const text = (source.textContent || '').trim();
-      if (!text) return;
-      const row = document.createElement('div');
-      row.className = 'col-actions-sheet__text';
-      row.textContent = text;
-      sheet.appendChild(row);
-    }
+  // 收集所有操作按钮（兼容直接放按钮和 .row-actions 等容器包裹两种结构）
+  container.querySelectorAll('.el-button').forEach((source) => {
+    const clone = source.cloneNode(true);
+    clone.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      closeActionSheet();
+      source.click();
+    });
+    sheet.appendChild(clone);
+  });
+  // 非按钮的说明文字（如「仅本人可编辑」）单独作为文字行展示
+  Array.from(container.children).forEach((child) => {
+    if (child.classList.contains('el-button') || child.querySelector('.el-button')) return;
+    const text = (child.textContent || '').trim();
+    if (!text) return;
+    const row = document.createElement('div');
+    row.className = 'col-actions-sheet__text';
+    row.textContent = text;
+    sheet.appendChild(row);
   });
   return sheet;
 }

@@ -7,10 +7,11 @@ import { useAuthStore } from '@/stores/auth';
 import { money, ORDER_STATUS } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
+import ProductPicker from '@/components/ProductPicker.vue';
 
 const auth = useAuthStore();
 const tableRef = ref(null);
-const options = ref({ products: [], packages: [], payment_methods: [] });
+const options = ref({ stores: [] });
 // 门店开单仅支持银行转账/二维码
 const PAYMENT_METHODS = [
   { value: 'bank', label: '银行转账/二维码' },
@@ -20,11 +21,11 @@ const dialog = ref(false);
 const detailDialog = ref(false);
 const detail = ref(null);
 const saving = ref(false);
-const packageDialog = ref(false);
-const packagePick = reactive({ id: null, qty: 1, unit_price: 0 });
+const itemPickerVisible = ref(false);
+const itemPickerIndex = ref(-1);
 const form = reactive({
   customer_id: null, store_id: null, customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
-  items: [], deposit_amount: 0, deposit_method: 'bank', remark: '',
+  items: [], deposit_method: 'bank', remark: '',
 });
 const selectedCustomer = ref(null);
 const customerDialog = ref(false);
@@ -64,9 +65,7 @@ function clearCustomer() {
 }
 
 const orderTotal = computed(() => form.items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unit_price || 0), 0));
-const materialProducts = computed(() => (options.value.products || []).filter((product) => product.product_type !== 'package'));
 
-function productOf(id) { return materialProducts.value.find((product) => product.id === id); }
 function parseComponents(value) {
   if (!value) return [];
   if (Array.isArray(value)) return value;
@@ -87,44 +86,40 @@ async function openCreate() {
   Object.assign(form, {
     customer_id: null, store_id: options.value.stores[0]?.id || null,
     customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
-    items: [{ product_id: null, qty: 1, unit_price: 0 }],
-    deposit_amount: 0, deposit_method: 'bank', remark: '',
+    items: [{ product_id: null, qty: 1, unit_price: 0, product_label: '' }],
+    deposit_method: 'bank', remark: '',
   });
   selectedCustomer.value = null;
   dialog.value = true;
 }
 
-function addLine() { form.items.push({ product_id: null, qty: 1, unit_price: 0 }); }
+function addLine() { form.items.push({ product_id: null, qty: 1, unit_price: 0, product_label: '' }); }
 function removeLine(index) { form.items.splice(index, 1); }
-function onProductChange(line) {
-  const product = productOf(line.product_id);
-  if (product) line.unit_price = Number(product.sale_price);
+
+function openItemPicker(index) {
+  itemPickerIndex.value = index;
+  itemPickerVisible.value = true;
 }
 
-function openPackagePicker() {
-  packagePick.id = null;
-  packagePick.qty = 1;
-  packagePick.unit_price = 0;
-  packageDialog.value = true;
-}
-function onPackageChange() {
-  const pkg = options.value.packages.find((item) => item.id === packagePick.id);
-  if (pkg) packagePick.unit_price = Number(pkg.sale_price);
-}
-async function confirmPackage() {
-  if (!packagePick.id) return ElMessage.warning(t('请选择套餐'));
-  try {
-    const expanded = await get(`/pdm/packages/${packagePick.id}/expand?qty=1`);
-    form.items.push({
-      product_id: packagePick.id,
-      qty: Number(packagePick.qty) || 1,
-      unit_price: Number(packagePick.unit_price) || Number(expanded.unit_price),
-      is_package: true,
-      package_name: expanded.name,
-      components: expanded.components,
-    });
-    packageDialog.value = false;
-  } catch (error) { ElMessage.error(error.message || t('加载失败')); }
+// 选中产品/服务/套餐：套餐额外展开组件用于明细展示，价格与后端一致取产品售价
+async function chooseProduct(row) {
+  const line = form.items[itemPickerIndex.value];
+  if (!line) return;
+  line.product_id = row.id;
+  line.unit_price = Number(row.sale_price || 0);
+  line.product_label = `${row.code || ''} ${row.name || ''}（${row.unit || ''}）`.trim();
+  line.is_package = row.product_type === 'package';
+  line.package_name = line.is_package ? row.name : '';
+  line.components = [];
+  if (line.is_package) {
+    try {
+      const expanded = await get(`/pdm/packages/${row.id}/expand?qty=1`);
+      line.components = expanded.components || [];
+      line.product_label = `${row.code || ''} ${expanded.name || row.name}（${row.unit || ''}）`.trim();
+    } catch (error) {
+      line.components = [];
+    }
+  }
 }
 
 async function submit() {
@@ -187,7 +182,7 @@ onMounted(async () => { await loadOptions(); });
       <el-table-column :label="$t('金额')" width="130" align="right">
         <template #default="{ row }">{{ money(row.total_amount) }}</template>
       </el-table-column>
-      <el-table-column :label="$t('定金')" width="110" align="right">
+      <el-table-column :label="$t('实收金额')" width="110" align="right">
         <template #default="{ row }">{{ money(row.deposit_amount) }}</template>
       </el-table-column>
       <el-table-column :label="$t('状态')" width="90">
@@ -246,14 +241,9 @@ onMounted(async () => { await loadOptions(); });
           <div style="width:100%">
             <div v-for="(line, index) in form.items" :key="index" style="margin-bottom:8px">
               <div class="line-row" style="display:flex;gap:8px;align-items:center">
-                <template v-if="line.is_package">
-                  <el-tag size="small" type="warning" style="flex:none">{{ $t('套餐') }}</el-tag>
-                  <span style="flex:1">{{ line.package_name }}</span>
-                </template>
-                <el-select v-else v-model="line.product_id" :placeholder="$t('选择产品')" style="flex:1" @change="onProductChange(line)">
-                  <el-option v-for="product in materialProducts" :key="product.id" :value="product.id"
-                    :label="`${product.code} ${product.name}（${product.unit}）`" />
-                </el-select>
+                <el-tag v-if="line.is_package" size="small" type="warning" style="flex:none">{{ $t('套餐') }}</el-tag>
+                <el-input :model-value="line.product_label || ''" readonly :placeholder="$t('选择产品')" style="flex:1" />
+                <el-button @click="openItemPicker(index)">{{ $t('选择') }}</el-button>
                 <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:120px" />
                 <span style="width:140px;text-align:right">{{ money(line.unit_price) }}</span>
                 <span style="width:110px;text-align:right">{{ money(Number(line.qty) * Number(line.unit_price)) }}</span>
@@ -264,11 +254,9 @@ onMounted(async () => { await loadOptions(); });
               </div>
             </div>
             <el-button text type="primary" @click="addLine">+ {{ $t('添加一行') }}</el-button>
-            <el-button text type="warning" @click="openPackagePicker">+ {{ $t('添加套餐') }}</el-button>
           </div>
         </el-form-item>
         <el-row :gutter="12">
-          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('定金')"><el-input-number v-model="form.deposit_amount" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
           <el-col :xs="24" :sm="12" :lg="8">
             <el-form-item :label="$t('收款方式')">
               <el-select v-model="form.deposit_method" style="width:100%">
@@ -276,8 +264,9 @@ onMounted(async () => { await loadOptions(); });
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('订单合计')"><b>{{ money(orderTotal) }}</b></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('订单合计（全额收款）')"><b>{{ money(orderTotal) }}</b></el-form-item></el-col>
         </el-row>
+        <div class="muted" style="margin:-6px 0 14px">{{ $t('零售单不设定金，开单即收取全款。') }}</div>
         <el-form-item :label="$t('备注')"><el-input v-model="form.remark" type="textarea" :rows="2" /></el-form-item>
       </el-form>
       <template #footer>
@@ -307,22 +296,7 @@ onMounted(async () => { await loadOptions(); });
       </ScrollTable>
     </el-dialog>
 
-    <el-dialog v-model="packageDialog" :title="$t('添加套餐')" width="520px">
-      <el-form label-width="90px">
-        <el-form-item :label="$t('套餐')">
-          <el-select v-model="packagePick.id" filterable style="width:100%" @change="onPackageChange">
-            <el-option v-for="item in options.packages" :key="item.id" :value="item.id"
-              :label="`${item.code} ${item.name}`" />
-          </el-select>
-        </el-form-item>
-        <el-form-item :label="$t('数量')"><el-input-number v-model="packagePick.qty" :min="1" :precision="0" style="width:100%" /></el-form-item>
-        <el-form-item :label="$t('单价')"><span>{{ money(packagePick.unit_price) }}</span></el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="packageDialog = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" @click="confirmPackage">{{ $t('确认') }}</el-button>
-      </template>
-    </el-dialog>
+    <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品')" @select="chooseProduct" />
 
     <el-dialog v-model="detailDialog" :title="$t('销售单详情')" width="700px">
       <template v-if="detail">

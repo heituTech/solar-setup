@@ -101,8 +101,8 @@ async function createOrder(db, payload, user) {
     };
   });
   const totalAmount = Math.round(lines.reduce((sum, line) => sum + line.amount, 0) * 100) / 100;
-  const depositAmount = money(payload.deposit_amount, 0);
-  if (depositAmount > totalAmount) badRequest('deposit_exceeds_total');
+  // 门店零售单无定金概念：开单即全额收款
+  const depositAmount = totalAmount;
   // 门店开单收款方式：仅银行转账/二维码
   const depositMethod = str(payload.deposit_method, { max: 30 }) || 'bank';
   if (depositMethod !== 'bank') badRequest('invalid_payment_method');
@@ -181,7 +181,7 @@ async function createOrder(db, payload, user) {
         storeId,
         amount: depositAmount,
         method: depositMethod,
-        remark: '销售单定金',
+        remark: '零售单全额收款',
         user,
       });
       await conn.query('UPDATE sales_orders SET paid_amount = ? WHERE id = ?', [depositAmount, inserted.insertId]);

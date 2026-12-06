@@ -95,13 +95,19 @@ async function removeCustomer(row) {
   }
 }
 async function openDetail(row) {
+  if (row.masked) return ElMessage.warning(t('仅本人可查看该客户'));
   detailDrawer.value = true;
   detailLoading.value = true;
   detail.value = null;
   try {
     detail.value = await get(`/project/customers/${row.id}/orders`);
   } catch (error) {
-    ElMessage.error(error.message || t('加载失败'));
+    if (error.code === 'customer_forbidden') {
+      detailDrawer.value = false;
+      ElMessage.error(t('仅本人可查看该客户'));
+    } else {
+      ElMessage.error(error.message || t('加载失败'));
+    }
   } finally {
     detailLoading.value = false;
   }
@@ -125,7 +131,8 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <el-table-column prop="code" :label="$t('编码')" width="120" />
       <el-table-column :label="$t('姓名')" min-width="120">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openDetail(row)">{{ row.name }}</el-button>
+          <el-button v-if="!row.masked" link type="primary" @click="openDetail(row)">{{ row.name }}</el-button>
+          <span v-else class="muted">{{ row.name }}</span>
         </template>
       </el-table-column>
       <el-table-column prop="phone" :label="$t('电话')" width="150" />
@@ -140,10 +147,10 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <el-table-column prop="remark" :label="$t('备注')" min-width="180" />
       <el-table-column :label="$t('操作')" width="190" class-name="col-actions" fixed="right">
         <template #default="{ row }">
-          <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('查看') }}</el-button>
+          <el-button v-if="!row.masked" size="small" text type="primary" @click="openDetail(row)">{{ $t('查看') }}</el-button>
           <el-button v-if="!row.masked" size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
           <el-button v-if="auth.isAdmin" size="small" text type="danger" @click="removeCustomer(row)">{{ $t('删除客户') }}</el-button>
-          <span v-if="row.masked && !auth.isAdmin" class="muted">{{ $t('仅本人可编辑') }}</span>
+          <span v-if="row.masked && !auth.isAdmin" class="muted">{{ $t('仅本人可查看') }}</span>
         </template>
       </el-table-column>
     </ScrollTable>

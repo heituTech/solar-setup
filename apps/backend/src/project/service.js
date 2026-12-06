@@ -124,13 +124,16 @@ async function updateCustomer(db, id, payload, user) {
   return afterRows[0];
 }
 
-/** 客户档案详情：基础信息 + 订单记录（店员查看他人档案同样脱敏）。 */
+/** 客户档案详情：店长/管理员可查看任意客户；店员仅可查看本人创建的客户详情与订单。 */
 async function getCustomerOrders(db, id, user) {
   const [rows] = await db.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [id]);
   if (!rows.length) notFound('customer_not_found');
   const customer = rows[0];
   const filter = storeFilter(user, 'store_id');
   if (filter.sql && Number(customer.store_id) !== Number(filter.params[0])) fail('store_forbidden', 403);
+  if (user.role === 'store_clerk' && Number(customer.created_by) !== Number(user.id)) {
+    fail('customer_forbidden', 403);
+  }
   const [orders] = await db.query(
     `SELECT o.id, o.order_no, o.status, o.total_amount, o.deposit_amount, o.paid_amount,
             o.created_at, p.project_no, p.status AS project_status
@@ -140,7 +143,7 @@ async function getCustomerOrders(db, id, user) {
      ORDER BY o.id DESC`,
     [id]
   );
-  return { customer: maskCustomerForClerk(customer, user), orders };
+  return { customer, orders };
 }
 
 /** 管理员硬删除客户档案（历史项目/订单保留当时的客户快照）。 */

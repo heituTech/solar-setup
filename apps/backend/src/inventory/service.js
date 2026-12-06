@@ -4,7 +4,7 @@ const { withTransaction } = require('../common/db');
 const { nextCode, dayPeriod } = require('../common/codes');
 const { record } = require('../common/audit');
 const {
-  badRequest, notFound, fail, money, qty, str, pageParams, paged,
+  badRequest, notFound, fail, money, qty, str, pageParams, paged, sortClause,
 } = require('../common/http');
 const { storeFilter, projectFilter } = require('../common/scope');
 const projectService = require('../project/service');
@@ -25,6 +25,16 @@ async function listStocks(db, query, user) {
   }
   if (query.low === '1') where.push('st.qty <= st.safety_qty');
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'st.id',
+    product_code: 'p.code',
+    product_name: 'p.name',
+    store_name: 's.name',
+    qty: 'st.qty',
+    unit: 'p.unit',
+    safety_qty: 'st.safety_qty',
+    cost_price: 'st.cost_price',
+  }, '(st.qty <= st.safety_qty) DESC, st.id DESC');
   const [[{ total }]] = await db.query(
     `SELECT COUNT(*) AS total FROM stocks st
      JOIN products p ON p.id = st.product_id ${clause}`, params
@@ -34,7 +44,7 @@ async function listStocks(db, query, user) {
             s.code AS store_code, s.name AS store_name
      FROM stocks st JOIN products p ON p.id = st.product_id
      LEFT JOIN stores s ON s.id = st.store_id
-     ${clause} ORDER BY (st.qty <= st.safety_qty) DESC, st.id DESC LIMIT ? OFFSET ?`,
+     ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items, total, page, pageSize);
@@ -164,6 +174,16 @@ async function listIssues(db, query, user) {
     params.push(`%${query.keyword}%`, `%${query.keyword}%`);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'i.id',
+    issue_no: 'i.issue_no',
+    project_no: 'p.project_no',
+    customer_name: 'p.customer_name',
+    total_cost: 'i.total_cost',
+    status: 'i.status',
+    requested_by_name: 'i.requested_by_name',
+    created_at: 'i.created_at',
+  }, 'i.id DESC');
   const [[{ total }]] = await db.query(
     `SELECT COUNT(*) AS total FROM material_issues i
      JOIN projects p ON p.id = i.project_id ${clause}`, params
@@ -171,7 +191,7 @@ async function listIssues(db, query, user) {
   const [items] = await db.query(
     `SELECT i.*, p.project_no, p.customer_name, p.status AS project_status
      FROM material_issues i JOIN projects p ON p.id = i.project_id
-     ${clause} ORDER BY i.id DESC LIMIT ? OFFSET ?`,
+     ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   if (items.length) {
@@ -355,11 +375,23 @@ async function listMovements(db, query, user) {
   if (query.product_id) { where.push('m.product_id = ?'); params.push(Number(query.product_id)); }
   if (query.type) { where.push('m.type = ?'); params.push(query.type); }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'm.id',
+    created_at: 'm.created_at',
+    product_code: 'p.code',
+    product_name: 'p.name',
+    type: 'm.type',
+    qty: 'm.qty',
+    before_qty: 'm.before_qty',
+    after_qty: 'm.after_qty',
+    amount: 'm.amount',
+    operator_name: 'm.operator_name',
+  }, 'm.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM stock_movements m ${clause}`, params);
   const [items] = await db.query(
     `SELECT m.*, p.code AS product_code, p.name AS product_name, p.unit
      FROM stock_movements m JOIN products p ON p.id = m.product_id
-     ${clause} ORDER BY m.id DESC LIMIT ? OFFSET ?`,
+     ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items, total, page, pageSize);

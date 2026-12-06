@@ -3,7 +3,7 @@
 const { withTransaction } = require('../common/db');
 const { nextCode, dayPeriod } = require('../common/codes');
 const { record } = require('../common/audit');
-const { badRequest, notFound, fail, money, str, pageParams, paged, today } = require('../common/http');
+const { badRequest, notFound, fail, money, str, pageParams, paged, today, sortClause } = require('../common/http');
 const { storeFilter } = require('../common/scope');
 const projectService = require('../project/service');
 
@@ -72,6 +72,16 @@ async function listReceivables(db, query, user) {
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
   if (query.status) { where.push('r.status = ?'); params.push(query.status); }
   if (query.project_id) { where.push('r.project_id = ?'); params.push(Number(query.project_id)); }
+  const order = sortClause(query, {
+    id: 'r.id',
+    project_no: 'p.project_no',
+    customer_name: 'p.customer_name',
+    name: 'r.name',
+    amount: 'r.amount',
+    received_amount: 'r.received_amount',
+    due_date: 'r.due_date',
+    status: 'r.status',
+  }, "r.status IN ('pending','partial') DESC, r.due_date ASC, r.id DESC");
   if (query.overdue === '1') {
     where.push("r.status IN ('pending','partial') AND r.due_date < CURDATE()");
   }
@@ -88,7 +98,7 @@ async function listReceivables(db, query, user) {
   const [items] = await db.query(
     `SELECT r.*, p.project_no, p.customer_name
      FROM receivables r LEFT JOIN projects p ON p.id = r.project_id
-     ${clause} ORDER BY r.status IN ('pending','partial') DESC, r.due_date ASC, r.id DESC LIMIT ? OFFSET ?`,
+     ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items, total, page, pageSize);
@@ -154,12 +164,23 @@ async function listReceipts(db, query, user) {
     params.push(`%${query.keyword}%`, `%${query.keyword}%`);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'r.id',
+    receipt_no: 'r.receipt_no',
+    project_no: 'p.project_no',
+    customer_name: 'p.customer_name',
+    amount: 'r.amount',
+    method: 'r.method',
+    received_at: 'r.received_at',
+    operator_name: 'r.operator_name',
+    created_at: 'r.created_at',
+  }, 'r.id DESC');
   const [[{ total }]] = await db.query(
     `SELECT COUNT(*) AS total FROM receipts r LEFT JOIN projects p ON p.id = r.project_id ${clause}`, params
   );
   const [items] = await db.query(
     `SELECT r.*, p.project_no, p.customer_name FROM receipts r
-     LEFT JOIN projects p ON p.id = r.project_id ${clause} ORDER BY r.id DESC LIMIT ? OFFSET ?`,
+     LEFT JOIN projects p ON p.id = r.project_id ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items, total, page, pageSize);

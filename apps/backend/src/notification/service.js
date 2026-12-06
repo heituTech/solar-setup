@@ -1,6 +1,6 @@
 'use strict';
 
-const { pageParams, paged, notFound } = require('../common/http');
+const { pageParams, paged, notFound, sortClause } = require('../common/http');
 
 /**
  * 站内消息 + 可选企业微信/飞书外发。
@@ -68,9 +68,16 @@ async function list(app, user, query = {}) {
   if (query.unread === '1') where.push('is_read = 0');
   if (query.type) { where.push('type = ?'); params.push(query.type); }
   const clause = `WHERE ${where.join(' AND ')}`;
+  const order = sortClause(query, {
+    id: 'id',
+    title: 'title',
+    type: 'type',
+    is_read: 'is_read',
+    created_at: 'created_at',
+  }, 'is_read ASC, id DESC');
   const [[{ total }]] = await app.db.query(`SELECT COUNT(*) AS total FROM notifications ${clause}`, params);
   const [items] = await app.db.query(
-    `SELECT * FROM notifications ${clause} ORDER BY is_read ASC, id DESC LIMIT ? OFFSET ?`,
+    `SELECT * FROM notifications ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items, total, page, pageSize);

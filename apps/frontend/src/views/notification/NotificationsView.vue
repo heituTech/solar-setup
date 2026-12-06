@@ -8,8 +8,10 @@ import ScrollTable from '@/components/ScrollTable.vue';
 const tableRef = ref(null);
 const filters = reactive({ unread: '' });
 
-function fetchPage({ page, page_size }) {
-  return get(`/notifications?page=${page}&page_size=${page_size}&unread=${filters.unread}`);
+function fetchPage({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size, unread: filters.unread });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/notifications?${params.toString()}`);
 }
 
 function load() { tableRef.value?.reload(); }
@@ -44,11 +46,11 @@ async function markAll() {
       <el-table-column label="" width="60">
         <template #default="{ row }"><el-badge is-dot :hidden="Boolean(row.is_read)" /></template>
       </el-table-column>
-      <el-table-column prop="title" :label="$t('标题')" min-width="200" />
+      <el-table-column prop="title" :label="$t('标题')" min-width="200" sortable="custom" />
       <el-table-column prop="content" :label="$t('内容')" min-width="320" />
-      <el-table-column prop="type" :label="$t('类型')" width="100" />
-      <el-table-column prop="created_at" :label="$t('时间')" width="170" />
-      <el-table-column :label="$t('操作')" width="100" fixed="right">
+      <el-table-column prop="type" :label="$t('类型')" width="110" sortable="custom" />
+      <el-table-column prop="created_at" :label="$t('时间')" min-width="160" sortable="custom" />
+      <el-table-column :label="$t('操作')" width="100" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button v-if="!row.is_read" size="small" text type="primary" @click="markRead(row)">{{ $t('标为已读') }}</el-button>
         </template>

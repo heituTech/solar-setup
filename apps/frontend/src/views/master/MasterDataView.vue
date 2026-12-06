@@ -87,8 +87,10 @@ const cellText = (row, prop) => {
   return row[prop] ?? '-';
 };
 
-function fetchPage({ page, page_size }) {
-  return get(`/master/${config.value.api}?page=${page}&page_size=${page_size}&keyword=${encodeURIComponent(state.keyword)}`);
+function fetchPage({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size, keyword: state.keyword });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/master/${config.value.api}?${params.toString()}`);
 }
 function load() { tableRef.value?.reload(); }
 async function loadOptions() { options.value = await get('/master/options'); }
@@ -153,11 +155,11 @@ onMounted(async () => { await loadOptions(); });
       <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>
     <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 360px)">
-      <el-table-column v-for="column in config.columns" :key="column.prop" :label="$t(column.label)"
-        :width="column.width" :min-width="column.minWidth">
+      <el-table-column v-for="column in config.columns" :key="column.prop" :prop="column.prop"
+        :label="$t(column.label)" :width="column.width" :min-width="column.minWidth" sortable="custom">
         <template #default="{ row }">{{ cellText(row, column.prop) }}</template>
       </el-table-column>
-      <el-table-column :label="$t('操作')" width="170" fixed="right">
+      <el-table-column :label="$t('操作')" width="170" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
           <el-button size="small" text type="danger" @click="remove(row)">{{ $t('停用') }}</el-button>

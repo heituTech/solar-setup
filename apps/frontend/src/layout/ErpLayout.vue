@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import {
@@ -58,6 +58,37 @@ const activeMenu = computed(() => {
   return route.path;
 });
 
+const sidebarScrollbarRef = ref(null);
+let labelFitTimer = null;
+
+// 菜单文字超出侧栏可用宽度时循环滚动显示
+function fitMenuLabels() {
+  const root = sidebarScrollbarRef.value?.$el;
+  if (!root) return;
+  root.querySelectorAll('.menu-label').forEach((label) => {
+    label.classList.remove('text-scroll');
+    label.style.removeProperty('--menu-scroll-len');
+    if (collapsed.value) return;
+    // 侧栏展开时有 0.28s 宽度过渡，过渡中宽度不可信，跳过等下次测量
+    if (label.clientWidth < 40) return;
+    const inner = label.firstElementChild;
+    const overflow = (inner ? inner.scrollWidth : label.scrollWidth) - label.clientWidth;
+    if (overflow <= 1) return;
+    label.style.setProperty('--menu-scroll-len', `-${overflow + 8}px`);
+    label.classList.add('text-scroll');
+  });
+}
+
+function scheduleFitMenuLabels(delay = 0) {
+  if (labelFitTimer) clearTimeout(labelFitTimer);
+  labelFitTimer = setTimeout(() => nextTick(fitMenuLabels), delay);
+}
+
+// 语言切换 / 菜单变化 / 路由切换后立即重测
+watch([menus, () => state.locale, () => route.path], () => scheduleFitMenuLabels());
+// 折叠↔展开有宽度过渡，等过渡结束后再测
+watch(collapsed, () => scheduleFitMenuLabels(320));
+
 let unreadTimer = null;
 async function loadUnread() {
   try { unread.value = (await get('/notifications/unread-count')).unread; } catch { /* ignore */ }
@@ -111,9 +142,11 @@ onMounted(() => {
   unreadTimer = setInterval(loadUnread, 60000);
   window.addEventListener('resize', syncViewport);
   syncViewport();
+  scheduleFitMenuLabels();
 });
 onBeforeUnmount(() => {
   clearInterval(unreadTimer);
+  if (labelFitTimer) clearTimeout(labelFitTimer);
   window.removeEventListener('resize', syncViewport);
 });
 </script>
@@ -127,12 +160,12 @@ onBeforeUnmount(() => {
         <img v-if="!collapsed" :src="solarhubLogo" alt="SOLARHUB" class="sidebar-logo-img" />
         <span v-else class="sidebar-logo-mark">S</span>
       </div>
-      <el-scrollbar class="sidebar-scrollbar">
+      <el-scrollbar ref="sidebarScrollbarRef" class="sidebar-scrollbar">
         <el-menu :default-active="activeMenu" :collapse="collapsed" :collapse-transition="false" router
           @select="onMenuSelect">
           <el-menu-item v-for="menu in menus" :key="menu.path" :index="menu.path">
             <el-icon><component :is="menu.icon" /></el-icon>
-            <template #title>{{ $t(menu.label) }}</template>
+            <template #title><span class="menu-label"><span class="menu-label-inner">{{ $t(menu.label) }}</span></span></template>
           </el-menu-item>
         </el-menu>
       </el-scrollbar>
@@ -319,6 +352,35 @@ onBeforeUnmount(() => {
 .sidebar-scrollbar :deep(.el-menu-item.is-active) {
   background: var(--el-color-primary);
   color: #fff;
+}
+
+/* 菜单文字过长时单行裁切；仅在鼠标悬浮该菜单项时才滚动 */
+.sidebar-scrollbar :deep(.menu-label) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.sidebar-scrollbar :deep(.menu-label-inner) {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.sidebar-scrollbar :deep(.menu-label.text-scroll) {
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 12px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 12px), transparent 100%);
+}
+
+.sidebar-scrollbar :deep(.el-menu-item:hover .menu-label.text-scroll .menu-label-inner) {
+  animation: menu-label-scroll 5s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes menu-label-scroll {
+  0%, 8% { transform: translateX(0); }
+  50%, 62% { transform: translateX(var(--menu-scroll-len, -24px)); }
+  100% { transform: translateX(0); }
 }
 
 .sidebar-scrollbar :deep(.el-menu--collapse) {

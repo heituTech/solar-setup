@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, fileUrl } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import FileUploader from '@/components/FileUploader.vue';
+import ProductPicker from '@/components/ProductPicker.vue';
 import {
   money, STAGE_LABEL, STAGE_TYPE, QUOTE_STATUS, ISSUE_STATUS, PAY_STATUS, paymentMethodLabel,
 } from '@/utils/format';
@@ -16,7 +17,6 @@ const auth = useAuthStore();
 const id = Number(route.params.id);
 const detail = ref(null);
 const options = ref({ engineers: [], crews: [], products: [], packages: [], payment_methods: [] });
-const pdmOptions = ref({ products: [], packages: [], combinations: [] });
 const loading = ref(false);
 const tab = ref('overview');
 
@@ -51,19 +51,6 @@ async function load() {
   } finally { loading.value = false; }
 }
 async function loadOptions() { options.value = await get('/master/options'); }
-async function loadPdmOptions() {
-  try {
-    const data = await get('/master/options');
-    const products = data.products || [];
-    pdmOptions.value = {
-      products,
-      packages: products.filter((item) => item.product_type === 'package'),
-      combinations: products.filter((item) => item.product_type === 'combination'),
-    };
-  } catch (error) {
-    pdmOptions.value = { products: [], packages: [], combinations: [] };
-  }
-}
 
 // ---------------- 商机信息 ----------------
 const opportunityForm = reactive({ capacity_kw: 0, system_type: '', customer_address: '', requirements: '' });
@@ -154,22 +141,9 @@ const quotePerPeriod = computed(() => {
   return Math.round((quoteFinalAmount.value - quoteDownAmount.value) / terms * 100) / 100;
 });
 
-// 报价产品选择器：产品 + 产品组合 + 套餐
+// 报价产品选择器：产品 + 服务 + 套餐 + 产品组合（共用 ProductPicker 组件）
 const itemPickerVisible = ref(false);
-const itemPickerKeyword = ref('');
 const itemPickerIndex = ref(-1);
-const pickerProducts = computed(() => (pdmOptions.value.products || [])
-  .filter((item) => !['package', 'combination'].includes(item.product_type)));
-const itemPickerList = computed(() => [
-  ...pickerProducts.value,
-  ...(pdmOptions.value.combinations || []),
-  ...(pdmOptions.value.packages || []),
-]);
-const itemPickerRows = computed(() => {
-  const keyword = itemPickerKeyword.value.trim().toLowerCase();
-  if (!keyword) return itemPickerList.value;
-  return itemPickerList.value.filter((item) => `${item.code} ${item.name}`.toLowerCase().includes(keyword));
-});
 function quoteItemPrefix(item) {
   if (item.product_type === 'package') return t('【套餐】');
   if (item.product_type === 'combination') return t('【产品组合】');
@@ -181,7 +155,6 @@ function quoteItemLabel(item) {
 }
 function openItemPicker(index) {
   itemPickerIndex.value = index;
-  itemPickerKeyword.value = '';
   itemPickerVisible.value = true;
 }
 function chooseItemPicker(row) {
@@ -194,11 +167,6 @@ function chooseItemPicker(row) {
   }
   itemPickerVisible.value = false;
 }
-function categoryLabel(value) {
-  const matched = (options.value.product_categories || []).find((item) => item.value === value);
-  return matched ? matched.label : value;
-}
-
 async function runPrecheck() {
   const items = quoteForm.items
     .filter((item) => item.product_id && Number(item.qty) > 0)
@@ -360,7 +328,7 @@ function onAcceptanceDoc(file) { acceptanceForm.doc_ids.push(file.id); }
 
 function onIssueCreated() { load(); }
 
-onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(); resetSurveyForm(); });
+onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); });
 </script>
 
 <template>
@@ -474,11 +442,11 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
             <el-button type="primary" size="small" :disabled="!canSell" @click="openQuote">+ {{ $t('新建报价') }}</el-button>
           </div>
           <el-table :data="quotes" border size="small">
-            <el-table-column prop="quote_no" :label="$t('报价单号')" width="160" />
-            <el-table-column prop="version" :label="$t('版本')" width="70" />
-            <el-table-column :label="$t('总价')" width="120" align="right"><template #default="{ row }">{{ money(row.total_amount) }}</template></el-table-column>
-            <el-table-column :label="$t('优惠')" width="110" align="right"><template #default="{ row }">{{ money(row.discount_amount) }}</template></el-table-column>
-            <el-table-column :label="$t('最终价')" width="130" align="right"><template #default="{ row }">{{ money(row.final_amount) }}</template></el-table-column>
+            <el-table-column prop="quote_no" :label="$t('报价单号')" min-width="160" sortable />
+            <el-table-column prop="version" :label="$t('版本')" width="80" sortable />
+            <el-table-column prop="total_amount" :label="$t('总价')" min-width="120" align="right" sortable><template #default="{ row }">{{ money(row.total_amount) }}</template></el-table-column>
+            <el-table-column prop="discount_amount" :label="$t('优惠')" min-width="110" align="right" sortable><template #default="{ row }">{{ money(row.discount_amount) }}</template></el-table-column>
+            <el-table-column prop="final_amount" :label="$t('最终价')" min-width="130" align="right" sortable><template #default="{ row }">{{ money(row.final_amount) }}</template></el-table-column>
             <el-table-column :label="$t('首付比例/期数')" width="130" align="center">
               <template #default="{ row }">
                 <template v-if="termsOf(row)">
@@ -495,7 +463,7 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
                 <span v-else class="muted">-</span>
               </template>
             </el-table-column>
-            <el-table-column :label="$t('状态')" width="100">
+            <el-table-column prop="status" :label="$t('状态')" width="100" sortable>
               <template #default="{ row }">
                 <el-tag size="small" :type="row.status === 'approved' ? 'success' : row.status === 'rejected' ? 'danger' : 'warning'">
                   {{ $t(QUOTE_STATUS[row.status] || row.status) }}
@@ -779,23 +747,8 @@ onMounted(async () => { await loadOptions(); await loadPdmOptions(); await load(
       </template>
     </el-dialog>
 
-    <el-dialog v-model="itemPickerVisible" :title="$t('选择报价产品')" width="760px" append-to-body>
-      <el-input v-model="itemPickerKeyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable
-        style="width:260px;margin-bottom:10px" />
-      <el-table :data="itemPickerRows" height="380" highlight-current-row @row-click="chooseItemPicker">
-        <el-table-column prop="code" :label="$t('编码')" width="110" />
-        <el-table-column prop="name" :label="$t('名称')" min-width="220" />
-        <el-table-column :label="$t('分类')" width="120">
-          <template #default="{ row }">
-            {{ row.product_type === 'combination' ? $t('产品组合') : row.product_type === 'package' ? $t('套餐') : $t(categoryLabel(row.category)) }}
-          </template>
-        </el-table-column>
-        <el-table-column prop="unit" :label="$t('单位')" width="80" />
-        <el-table-column :label="$t('售价')" width="110" align="right">
-          <template #default="{ row }">{{ money(row.sale_price) }}</template>
-        </el-table-column>
-      </el-table>
-    </el-dialog>
+    <ProductPicker v-model="itemPickerVisible" :title="$t('选择报价产品')"
+      :types="['material', 'service', 'package', 'combination']" @select="chooseItemPicker" />
 
     <el-dialog v-model="receiveDialog" :title="$t('收款核销')" width="480px">
       <el-form label-width="90px">

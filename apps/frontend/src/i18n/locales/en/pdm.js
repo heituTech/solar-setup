@@ -158,6 +158,7 @@ export default {
   套餐至少包含一个产品组合: 'A package must include at least one product combination',
   选择: 'Select',
   确认选择: 'Confirm Selection',
+  请选择产品: 'Please select a product',
   请选择所有组件: 'Please select a component for every line',
   请选择所有成员: 'Please select a member for every line',
   成本价已修改: 'Cost price changed',

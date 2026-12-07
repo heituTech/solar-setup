@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { state, t } from '@/i18n';
@@ -10,9 +10,24 @@ import PhoneInput from '@/components/PhoneInput.vue';
 
 const auth = useAuthStore();
 const tableRef = ref(null);
-const filters = reactive({ keyword: '', status: '', owner_user_id: '' });
+const filters = reactive({ keyword: '', status: '', owner_user_id: '', lead_mode: '', source: '', unassigned: false });
 const owners = ref([]);
 const levels = ref([]);
+
+const MODE_OPTIONS = [
+  { value: 'public', label: '公共线索池' },
+  { value: 'self', label: '自主获取' },
+];
+const SOURCE_OPTIONS = [
+  { value: 'store_visit', label: '门店到店' },
+  { value: 'field', label: '地推' },
+  { value: 'referral', label: '转介绍' },
+  { value: 'online', label: '线上' },
+  { value: 'other', label: '其他' },
+  { value: 'public_pool', label: '公共线索池' },
+];
+const modeLabel = (value) => t((MODE_OPTIONS.find((item) => item.value === value) || {}).label || value || '-');
+const sourceLabel = (value) => t((SOURCE_OPTIONS.find((item) => item.value === value) || {}).label || value || '-');
 
 function levelOptionLabel(level) {
   if (String(state.locale).startsWith('km')) return level.name_km || level.name;
@@ -51,6 +66,9 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
   if (filters.status) params.set('status', filters.status);
   if (filters.owner_user_id) params.set('owner_user_id', filters.owner_user_id);
+  if (filters.lead_mode) params.set('lead_mode', filters.lead_mode);
+  if (filters.source) params.set('source', filters.source);
+  if (filters.unassigned) params.set('unassigned', '1');
   if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
   return get(`/project/leads?${params.toString()}`);
 }
@@ -63,14 +81,27 @@ function defaultOwner() {
 }
 
 function resetForm(row) {
+  const mode = row?.lead_mode || (auth.role === 'store_clerk' ? 'self' : 'self');
   form.value = {
     contact_name: row?.contact_name || '',
     phone: row?.phone || '',
     intent: row?.intent || '',
     status: row?.status || 'new',
-    owner_user_id: row?.owner_user_id || defaultOwner(),
+    lead_mode: mode,
+    source: row?.source || (mode === 'public' ? 'public_pool' : 'store_visit'),
+    owner_user_id: row?.owner_user_id ?? (mode === 'self' ? defaultOwner() : null),
     remark: row?.remark || '',
   };
+}
+
+function onModeChange(mode) {
+  if (mode === 'public') {
+    form.value.source = 'public_pool';
+    form.value.owner_user_id = null;
+  } else {
+    form.value.source = form.value.source === 'public_pool' ? 'store_visit' : form.value.source;
+    if (!form.value.owner_user_id) form.value.owner_user_id = defaultOwner();
+  }
 }
 
 function openCreate() {
@@ -96,9 +127,30 @@ async function save() {
     dialog.value = false;
     await load();
   } catch (error) {
-    ElMessage.error(error.message || t('保存失败'));
+    ElMessage.error(
+      error.code === 'lead_duplicate' ? t('该门店已存在相同电话的线索') : (error.message || t('保存失败')),
+    );
   } finally {
     saving.value = false;
+  }
+}
+
+async function claim(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认认领线索「{name}」？认领后将归属本人。', { name: row.contact_name }),
+      t('认领线索'),
+      { confirmButtonText: t('确认认领'), cancelButtonText: t('取消'), type: 'warning' },
+    );
+  } catch { return; }
+  try {
+    await post(`/project/leads/${row.id}/claim`);
+    ElMessage.success(t('认领成功'));
+    await load();
+  } catch (error) {
+    ElMessage.error(
+      error.code === 'lead_already_claimed' ? t('该线索已被其他销售认领') : (error.message || t('认领失败')),
+    );
   }
 }
 
@@ -195,10 +247,17 @@ onMounted(async () => {
       <el-select v-model="filters.status" clearable style="width:140px" :placeholder="$t('状态')" @change="load">
         <el-option v-for="item in STATUS_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" />
       </el-select>
+      <el-select v-model="filters.lead_mode" clearable style="width:140px" :placeholder="$t('线索模式')" @change="load">
+        <el-option v-for="item in MODE_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" />
+      </el-select>
+      <el-select v-model="filters.source" clearable style="width:130px" :placeholder="$t('来源')" @change="load">
+        <el-option v-for="item in SOURCE_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" />
+      </el-select>
       <el-select v-model="filters.owner_user_id" clearable filterable style="width:170px"
         :placeholder="$t('负责人')" @change="load">
         <el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="owner.name" />
       </el-select>
+      <el-checkbox v-model="filters.unassigned" @change="load">{{ $t('仅看待认领') }}</el-checkbox>
       <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>
 
@@ -216,7 +275,25 @@ onMounted(async () => {
           <el-tag size="small" :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="owner_user_name" :label="$t('负责人')" width="110" sortable="custom" />
+      <el-table-column :label="$t('线索模式')" width="110">
+        <template #default="{ row }">
+          <el-tag size="small" :type="row.lead_mode === 'public' ? 'warning' : 'info'">
+            {{ modeLabel(row.lead_mode) }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column :label="$t('来源')" width="110">
+        <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
+      </el-table-column>
+      <el-table-column :label="$t('负责人')" width="150" sortable="custom" prop="owner_user_name">
+        <template #default="{ row }">
+          <el-tag v-if="!row.owner_user_id" size="small" type="danger">{{ $t('待认领') }}</el-tag>
+          <span v-else>{{ row.owner_user_name || '-' }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="claimed_by_name" :label="$t('认领人')" width="110">
+        <template #default="{ row }">{{ row.claimed_by_name || '-' }}</template>
+      </el-table-column>
       <el-table-column prop="store_name" :label="$t('门店')" min-width="120" />
       <el-table-column prop="customer_code" :label="$t('关联客户')" width="120">
         <template #default="{ row }">{{ row.customer_code || '-' }}</template>
@@ -227,11 +304,15 @@ onMounted(async () => {
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('详情') }}</el-button>
           <el-button
-            v-if="row.status !== 'converted'"
-            size="small" text type="primary" @click="openEdit(row)"
-          >{{ $t('编辑') }}</el-button>
+            v-if="!row.owner_user_id && row.status !== 'converted' && auth.role === 'store_clerk'"
+            size="small" text type="warning" @click="claim(row)"
+          >{{ $t('认领') }}</el-button>
           <el-button
-            v-if="row.status !== 'converted'"
+            v-if="row.status !== 'converted' && (auth.role !== 'store_clerk' || row.owner_user_id)"
+            size="small" text type="primary" @click="openEdit(row)"
+          >{{ !row.owner_user_id ? $t('分配') : $t('编辑') }}</el-button>
+          <el-button
+            v-if="row.status !== 'converted' && (auth.role !== 'store_clerk' || row.owner_user_id)"
             size="small" text type="success" @click="openConvert(row)"
           >{{ $t('转为客户') }}</el-button>
         </template>
@@ -249,6 +330,20 @@ onMounted(async () => {
         <el-form-item :label="$t('意向描述')">
           <el-input v-model="form.intent" type="textarea" :rows="3" maxlength="1000" show-word-limit />
         </el-form-item>
+        <el-form-item :label="$t('线索模式')">
+          <el-select
+            v-model="form.lead_mode" style="width:100%"
+            :disabled="auth.role === 'store_clerk' || Boolean(editingId)"
+            @change="onModeChange"
+          >
+            <el-option v-for="item in MODE_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="$t('来源')">
+          <el-select v-model="form.source" style="width:100%" :disabled="form.lead_mode === 'public'">
+            <el-option v-for="item in SOURCE_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" />
+          </el-select>
+        </el-form-item>
         <el-form-item :label="$t('状态')">
           <el-select v-model="form.status" style="width:100%" :disabled="form.status === 'converted'">
             <el-option
@@ -263,7 +358,8 @@ onMounted(async () => {
         <el-form-item :label="$t('负责人')">
           <el-select
             v-model="form.owner_user_id"
-            filterable style="width:100%"
+            filterable clearable style="width:100%"
+            :placeholder="form.lead_mode === 'public' ? $t('不选择则进入公共池') : $t('请选择负责人')"
             :disabled="auth.role === 'store_clerk' || form.status === 'converted'"
           >
             <el-option
@@ -298,7 +394,11 @@ onMounted(async () => {
             <el-descriptions-item :label="$t('状态')">
               <el-tag size="small" :type="statusType(detail.lead.status)">{{ statusLabel(detail.lead.status) }}</el-tag>
             </el-descriptions-item>
-            <el-descriptions-item :label="$t('负责人')">{{ detail.lead.owner_user_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('线索模式')">{{ modeLabel(detail.lead.lead_mode) }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('来源')">{{ sourceLabel(detail.lead.source) }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('负责人')">{{ detail.lead.owner_user_name || $t('待认领') }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('认领人')">{{ detail.lead.claimed_by_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('认领时间')">{{ detail.lead.claimed_at || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('门店')">{{ detail.lead.store_name || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('关联客户')">
               {{ detail.customer ? `${detail.customer.code} ${detail.customer.name}` : '-' }}

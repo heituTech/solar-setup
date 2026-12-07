@@ -20,6 +20,16 @@ const form = ref({});
 const detailDrawer = ref(false);
 const detailLoading = ref(false);
 const detail = ref(null);
+const approvalDialog = ref(false);
+const approvalTableRef = ref(null);
+const approvalFilters = reactive({ status: 'pending', keyword: '' });
+const reviewing = ref(false);
+
+const REQUEST_STATUS = {
+  pending: '审批中',
+  approved: '已通过',
+  rejected: '已驳回',
+};
 
 const SOURCE_OPTIONS = [
   { value: 'store', label: '门店' },
@@ -80,6 +90,96 @@ async function save() {
     saving.value = false;
   }
 }
+function isOwnCustomer(row) {
+  return Number(row.created_by) === Number(auth.user?.id);
+}
+
+// 店员申请硬删除本人创建的客户档案
+async function requestDelete(row) {
+  let reason;
+  try {
+    ({ value: reason } = await ElMessageBox.prompt(
+      t('申请删除客户「{name}」？需店长或管理员审批后才会删除。', { name: row.name }),
+      t('申请删除客户'),
+      {
+        confirmButtonText: t('提交申请'),
+        cancelButtonText: t('取消'),
+        inputPlaceholder: t('请填写删除原因'),
+        inputValidator: (value) => Boolean(String(value || '').trim()) || t('请填写删除原因'),
+        type: 'warning',
+      },
+    ));
+  } catch { return; }
+  try {
+    await post(`/project/customers/${row.id}/delete-request`, { reason });
+    ElMessage.success(t('删除申请已提交'));
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || t('提交失败'));
+  }
+}
+
+function fetchDeleteRequests({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({
+    page, page_size, status: approvalFilters.status, keyword: approvalFilters.keyword,
+  });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/project/customer-delete-requests?${params.toString()}`);
+}
+
+function openApprovals() {
+  approvalDialog.value = true;
+}
+
+function loadApprovals() { approvalTableRef.value?.reload(); }
+
+async function approveRequest(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认通过删除客户「{name}」？审批通过后将永久删除且不可恢复。', { name: row.customer_name }),
+      t('通过审批'),
+      { confirmButtonText: t('通过并删除'), cancelButtonText: t('取消'), type: 'warning' },
+    );
+  } catch { return; }
+  reviewing.value = true;
+  try {
+    await post(`/project/customer-delete-requests/${row.id}/approve`);
+    ElMessage.success(t('已通过并删除'));
+    loadApprovals();
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || t('操作失败'));
+  } finally {
+    reviewing.value = false;
+  }
+}
+
+async function rejectRequest(row) {
+  let remark;
+  try {
+    ({ value: remark } = await ElMessageBox.prompt(
+      t('驳回客户「{name}」的删除申请', { name: row.customer_name }),
+      t('驳回申请'),
+      {
+        confirmButtonText: t('确认驳回'),
+        cancelButtonText: t('取消'),
+        inputPlaceholder: t('请填写驳回原因'),
+        inputValidator: (value) => Boolean(String(value || '').trim()) || t('请填写驳回原因'),
+      },
+    ));
+  } catch { return; }
+  reviewing.value = true;
+  try {
+    await post(`/project/customer-delete-requests/${row.id}/reject`, { remark });
+    ElMessage.success(t('已驳回'));
+    loadApprovals();
+  } catch (error) {
+    ElMessage.error(error.message || t('操作失败'));
+  } finally {
+    reviewing.value = false;
+  }
+}
+
 async function removeCustomer(row) {
   try {
     await ElMessageBox.confirm(
@@ -122,7 +222,10 @@ onMounted(async () => { options.value = await get('/master/options'); });
   <div class="page">
     <div class="page-header">
       <div class="page-title">{{ $t('客户档案') }}</div>
-      <el-button type="primary" @click="openCreate">+ {{ $t('新增客户') }}</el-button>
+      <div>
+        <el-button v-if="auth.isManager" @click="openApprovals">{{ $t('删除审批') }}</el-button>
+        <el-button type="primary" @click="openCreate">+ {{ $t('新增客户') }}</el-button>
+      </div>
     </div>
     <div class="filters">
       <el-input v-model="filters.keyword" :placeholder="$t('姓名 / 电话 / 编码')" clearable style="width:240px" @keyup.enter="load" />
@@ -152,6 +255,11 @@ onMounted(async () => { options.value = await get('/master/options'); });
         <template #default="{ row }">
           <el-button v-if="!row.masked" size="small" text type="primary" @click="openDetail(row)">{{ $t('查看') }}</el-button>
           <el-button v-if="!row.masked" size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
+          <el-tag v-if="row.delete_request_status === 'pending'" size="small" type="warning">{{ $t('删除审批中') }}</el-tag>
+          <el-button
+            v-else-if="auth.role === 'store_clerk' && isOwnCustomer(row)"
+            size="small" text type="danger" @click="requestDelete(row)"
+          >{{ $t('申请删除') }}</el-button>
           <el-button v-if="auth.isAdmin" size="small" text type="danger" @click="removeCustomer(row)">{{ $t('删除客户') }}</el-button>
           <span v-if="row.masked && !auth.isAdmin" class="muted">{{ $t('仅本人可查看') }}</span>
         </template>
@@ -223,6 +331,47 @@ onMounted(async () => { options.value = await get('/master/options'); });
         </template>
       </div>
     </el-drawer>
+
+    <!-- 客户删除审批 -->
+    <el-dialog v-model="approvalDialog" :title="$t('客户删除审批')" width="920px">
+      <div class="filters">
+        <el-select v-model="approvalFilters.status" style="width:140px" @change="loadApprovals">
+          <el-option :label="$t('审批中')" value="pending" />
+          <el-option :label="$t('已通过')" value="approved" />
+          <el-option :label="$t('已驳回')" value="rejected" />
+        </el-select>
+        <el-input
+          v-model="approvalFilters.keyword"
+          :placeholder="$t('客户编码 / 名称 / 申请人')"
+          clearable style="width:240px" @keyup.enter="loadApprovals"
+        />
+        <el-button @click="loadApprovals">{{ $t('查询') }}</el-button>
+      </div>
+      <ScrollTable ref="approvalTableRef" :loader="fetchDeleteRequests" height="52vh">
+        <el-table-column prop="customer_code" :label="$t('客户编码')" min-width="120" sortable="custom" />
+        <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" sortable="custom" />
+        <el-table-column prop="store_name" :label="$t('门店')" min-width="120" />
+        <el-table-column prop="reason" :label="$t('申请原因')" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="requested_by_name" :label="$t('申请人')" min-width="110" sortable="custom" />
+        <el-table-column prop="created_at" :label="$t('申请时间')" min-width="160" sortable="custom" />
+        <el-table-column prop="status" :label="$t('状态')" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'approved' ? 'success' : row.status === 'rejected' ? 'danger' : 'warning'">
+              {{ $t(REQUEST_STATUS[row.status] || row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
+          <template #default="{ row }">
+            <template v-if="row.status === 'pending'">
+              <el-button size="small" text type="success" :loading="reviewing" @click="approveRequest(row)">{{ $t('通过') }}</el-button>
+              <el-button size="small" text type="danger" :loading="reviewing" @click="rejectRequest(row)">{{ $t('驳回') }}</el-button>
+            </template>
+            <span v-else class="muted">{{ row.reviewed_by_name || '-' }}</span>
+          </template>
+        </el-table-column>
+      </ScrollTable>
+    </el-dialog>
   </div>
 </template>
 

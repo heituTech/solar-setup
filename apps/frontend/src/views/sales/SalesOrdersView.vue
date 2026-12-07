@@ -66,6 +66,9 @@ function clearCustomer() {
 
 const orderTotal = computed(() => form.items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unit_price || 0), 0));
 
+const LINE_TYPE_LABELS = { material: '产品', service: '服务', package: '套餐', combination: '产品组合' };
+function lineTypeLabel(type) { return t(LINE_TYPE_LABELS[type] || '产品'); }
+
 function parseComponents(value) {
   if (!value) return [];
   if (Array.isArray(value)) return value;
@@ -88,14 +91,14 @@ async function openCreate() {
   Object.assign(form, {
     customer_id: null, store_id: options.value.stores[0]?.id || null,
     customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
-    items: [{ product_id: null, qty: 1, unit_price: 0, product_label: '' }],
+    items: [{ product_id: null, qty: 1, unit_price: 0, product_label: '', product_type: '' }],
     deposit_method: 'bank', remark: '',
   });
   selectedCustomer.value = null;
   dialog.value = true;
 }
 
-function addLine() { form.items.push({ product_id: null, qty: 1, unit_price: 0, product_label: '' }); }
+function addLine() { form.items.push({ product_id: null, qty: 1, unit_price: 0, product_label: '', product_type: '' }); }
 function removeLine(index) { form.items.splice(index, 1); }
 
 function openItemPicker(index) {
@@ -108,6 +111,7 @@ async function chooseProduct(row) {
   const line = form.items[itemPickerIndex.value];
   if (!line) return;
   line.product_id = row.id;
+  line.product_type = row.product_type || 'material';
   line.unit_price = Number(row.sale_price || 0);
   line.product_label = `${row.code || ''} ${row.name || ''}（${row.unit || ''}）`.trim();
   line.is_package = row.product_type === 'package';
@@ -127,7 +131,7 @@ async function chooseProduct(row) {
 async function submit() {
   const items = form.items.filter((item) => item.product_id && Number(item.qty) > 0)
     .map((item) => ({ product_id: item.product_id, qty: item.qty, unit_price: item.unit_price }));
-  if (!items.length) return ElMessage.warning(t('请至少添加一项产品'));
+  if (!items.length) return ElMessage.warning(t('请至少选择一项产品、服务或套餐'));
   saving.value = true;
   try {
     const data = await post('/sales/orders', { ...form, items });
@@ -244,8 +248,10 @@ onMounted(async () => { await loadOptions(); });
           <div style="width:100%">
             <div v-for="(line, index) in form.items" :key="index" style="margin-bottom:8px">
               <div class="line-row" style="display:flex;gap:8px;align-items:center">
-                <el-tag v-if="line.is_package" size="small" type="warning" style="flex:none">{{ $t('套餐') }}</el-tag>
-                <el-input :model-value="line.product_label || ''" readonly :placeholder="$t('选择产品')" style="flex:1" />
+                <el-tag v-if="line.product_type" size="small"
+                  :type="line.product_type === 'package' ? 'warning' : (line.product_type === 'service' ? 'success' : 'info')"
+                  style="flex:none">{{ lineTypeLabel(line.product_type) }}</el-tag>
+                <el-input :model-value="line.product_label || ''" readonly :placeholder="$t('选择产品 / 服务 / 套餐')" style="flex:1" />
                 <el-button @click="openItemPicker(index)">{{ $t('选择') }}</el-button>
                 <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:120px" />
                 <span style="width:140px;text-align:right">{{ money(line.unit_price) }}</span>
@@ -299,7 +305,7 @@ onMounted(async () => { await loadOptions(); });
       </ScrollTable>
     </el-dialog>
 
-    <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品')" @select="chooseProduct" />
+    <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品 / 服务 / 套餐')" @select="chooseProduct" />
 
     <el-dialog v-model="detailDialog" :title="$t('销售单详情')" width="700px">
       <template v-if="detail">

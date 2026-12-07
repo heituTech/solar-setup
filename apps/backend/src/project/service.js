@@ -56,6 +56,8 @@ async function listCustomers(db, query, user) {
   const where = [];
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
+  // 店员只能查询本人创建的客户档案；店长/管理员可查看全部
+  if (user.role === 'store_clerk') { where.push('c.created_by = ?'); params.push(user.id); }
   if (query.keyword) {
     where.push('(c.code LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)');
     const like = `%${query.keyword}%`;
@@ -75,12 +77,134 @@ async function listCustomers(db, query, user) {
   }, 'c.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM customers c ${clause}`, params);
   const [items] = await db.query(
-    `SELECT c.*, s.name AS store_name FROM customers c
+    `SELECT c.*, s.name AS store_name,
+            (SELECT r.status FROM customer_delete_requests r
+             WHERE r.customer_id = c.id AND r.status = 'pending'
+             ORDER BY r.id DESC LIMIT 1) AS delete_request_status
+     FROM customers c
      LEFT JOIN stores s ON s.id = c.store_id
      ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items.map((item) => maskCustomerForClerk(item, user)), total, page, pageSize);
+}
+
+// ---------------------------------------------------------------------------
+// 客户删除申请与审批
+// ---------------------------------------------------------------------------
+/** 店员申请硬删除本人创建的客户档案；同一客户同时只允许一条待审批申请。 */
+async function requestCustomerDelete(db, id, payload, user) {
+  if (user.role !== 'store_clerk') fail('delete_request_forbidden', 403);
+  const [rows] = await db.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) notFound('customer_not_found');
+  const customer = rows[0];
+  if (Number(customer.created_by) !== Number(user.id)) fail('customer_forbidden', 403);
+  const [pending] = await db.query(
+    "SELECT id FROM customer_delete_requests WHERE customer_id = ? AND status = 'pending' LIMIT 1", [id]
+  );
+  if (pending.length) fail('delete_request_exists', 409);
+  const reason = str(payload.reason, { max: 500 });
+  return withTransaction(db, async (conn) => {
+    const [inserted] = await conn.query(
+      `INSERT INTO customer_delete_requests
+       (customer_id, customer_code, customer_name, store_id, reason, requested_by, requested_by_name)
+       VALUES (?,?,?,?,?,?,?)`,
+      [customer.id, customer.code, customer.name, customer.store_id, reason, user.id, user.name]
+    );
+    await record(conn, {
+      module: 'project', entity: 'customer', entityId: customer.id, action: 'delete_request',
+      actor: { id: user.id, name: user.name }, before: customer, after: { reason },
+    });
+    return {
+      id: inserted.insertId,
+      status: 'pending',
+      customer_id: Number(customer.id),
+      customer_name: customer.name,
+      store_id: customer.store_id ? Number(customer.store_id) : null,
+    };
+  });
+}
+
+/** 删除申请列表：店长仅本店，管理员全部。 */
+async function listCustomerDeleteRequests(db, query, user) {
+  const { page, pageSize, offset } = pageParams(query);
+  const where = [];
+  const params = [];
+  const filter = storeFilter(user, 'r.store_id');
+  if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
+  const status = str(query.status, { max: 20 }) || 'pending';
+  where.push('r.status = ?');
+  params.push(status);
+  if (query.keyword) {
+    where.push('(r.customer_code LIKE ? OR r.customer_name LIKE ? OR r.requested_by_name LIKE ?)');
+    const like = `%${query.keyword}%`;
+    params.push(like, like, like);
+  }
+  const clause = `WHERE ${where.join(' AND ')}`;
+  const order = sortClause(query, {
+    id: 'r.id',
+    customer_code: 'r.customer_code',
+    customer_name: 'r.customer_name',
+    requested_by_name: 'r.requested_by_name',
+    created_at: 'r.created_at',
+  }, 'r.id DESC');
+  const [[{ total }]] = await db.query(
+    `SELECT COUNT(*) AS total FROM customer_delete_requests r ${clause}`, params
+  );
+  const [items] = await db.query(
+    `SELECT r.*, s.name AS store_name FROM customer_delete_requests r
+     LEFT JOIN stores s ON s.id = r.store_id
+     ${clause} ${order} LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+  return paged(items, total, page, pageSize);
+}
+
+/** 审批通过时硬删除客户；驳回只关闭申请。店长限本店。 */
+async function reviewCustomerDeleteRequest(db, id, approve, payload, user) {
+  const remark = str(payload.remark, { max: 500 });
+  const result = await withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM customer_delete_requests WHERE id = ? FOR UPDATE', [id]
+    );
+    if (!rows.length) notFound('delete_request_not_found');
+    const request = rows[0];
+    if (request.status !== 'pending') fail('delete_request_processed', 409);
+    if (user.role !== 'admin' && Number(request.store_id) !== Number(user.store_id)) {
+      fail('store_forbidden', 403);
+    }
+    const [customers] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [request.customer_id]);
+    const customer = customers[0] || null;
+    if (approve && customer) {
+      await conn.query('DELETE FROM customers WHERE id = ?', [request.customer_id]);
+      await record(conn, {
+        module: 'project', entity: 'customer', entityId: request.customer_id, action: 'delete',
+        actor: { id: user.id, name: user.name }, before: customer,
+        remark: remark || request.reason || null,
+      });
+    }
+    const status = approve ? 'approved' : 'rejected';
+    await conn.query(
+      `UPDATE customer_delete_requests
+       SET status = ?, reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(), review_remark = ?
+       WHERE id = ?`,
+      [status, user.id, user.name, remark || null, id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'customer', entityId: request.customer_id,
+      action: approve ? 'delete_approve' : 'delete_reject',
+      actor: { id: user.id, name: user.name },
+      after: { request_id: Number(id), status, remark: remark || null },
+    });
+    return { request, status };
+  });
+  return {
+    id: Number(id),
+    status: result.status,
+    customer_id: Number(result.request.customer_id),
+    customer_name: result.request.customer_name,
+    requested_by: Number(result.request.requested_by),
+  };
 }
 
 async function createCustomer(conn, payload, actor) {
@@ -804,6 +928,7 @@ async function statusSummary(db, user) {
 module.exports = {
   STATUS,
   listCustomers, createCustomer, updateCustomer, deleteCustomer, getCustomerOrders,
+  requestCustomerDelete, listCustomerDeleteRequests, reviewCustomerDeleteRequest,
   listProjects, getProjectRaw, getProject, getProjectByNo, getProjectBundle, createFromOrder,
   createOpportunity, updateProjectBasics,
   saveSurvey, submitSurvey,

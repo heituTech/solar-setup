@@ -75,6 +75,57 @@ async function listCustomers(ctx) {
   ctx.body = await projectService.listCustomers(ctx.app.db, ctx.query, ctx.state.user);
 }
 
+async function requestCustomerDelete(ctx) {
+  const user = ctx.state.user;
+  const result = await projectService.requestCustomerDelete(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, user
+  );
+  const content = `${user.name} 申请删除客户「${result.customer_name}」`;
+  await notificationService.dispatch(ctx.app, {
+    roles: ['store_manager'], storeId: result.store_id,
+    title: '客户删除申请', content, type: 'approval',
+    bizType: 'customer_delete_request', bizId: result.id,
+  });
+  await notificationService.dispatch(ctx.app, {
+    roles: ['admin'],
+    title: '客户删除申请', content, type: 'approval',
+    bizType: 'customer_delete_request', bizId: result.id,
+  });
+  ctx.status = 201;
+  ctx.body = result;
+}
+
+async function listCustomerDeleteRequests(ctx) {
+  ctx.body = await projectService.listCustomerDeleteRequests(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+async function approveCustomerDeleteRequest(ctx) {
+  const result = await projectService.reviewCustomerDeleteRequest(
+    ctx.app.db, Number(ctx.params.id), true, ctx.request.body || {}, ctx.state.user
+  );
+  await notificationService.dispatch(ctx.app, {
+    userIds: [result.requested_by],
+    title: '客户删除申请已通过',
+    content: `您申请删除的客户「${result.customer_name}」已通过审批并删除`,
+    type: 'approval', bizType: 'customer_delete_request', bizId: result.id,
+  });
+  ctx.body = result;
+}
+
+async function rejectCustomerDeleteRequest(ctx) {
+  const { remark } = ctx.request.body || {};
+  const result = await projectService.reviewCustomerDeleteRequest(
+    ctx.app.db, Number(ctx.params.id), false, ctx.request.body || {}, ctx.state.user
+  );
+  await notificationService.dispatch(ctx.app, {
+    userIds: [result.requested_by],
+    title: '客户删除申请已驳回',
+    content: `您申请删除的客户「${result.customer_name}」已被驳回${remark ? `：${remark}` : ''}`,
+    type: 'approval', bizType: 'customer_delete_request', bizId: result.id,
+  });
+  ctx.body = result;
+}
+
 async function createCustomer(ctx) {
   // 保留 role 供服务层判断管理员；store_id 取登录用户归属
   const actor = { ...ctx.state.user };
@@ -207,6 +258,12 @@ function mount(router, app) {
   router.post('/pv/api/erp/project/customers', app.auth, storeTeam, createCustomer);
   router.patch('/pv/api/erp/project/customers/:id', app.auth, storeTeam, updateCustomer);
   router.delete('/pv/api/erp/project/customers/:id', app.auth, roles('admin'), deleteCustomer);
+
+  // 客户删除申请与审批（店员申请，店长/管理员审批）
+  router.post('/pv/api/erp/project/customers/:id/delete-request', app.auth, roles('store_clerk'), requestCustomerDelete);
+  router.get('/pv/api/erp/project/customer-delete-requests', app.auth, managers, listCustomerDeleteRequests);
+  router.post('/pv/api/erp/project/customer-delete-requests/:id/approve', app.auth, managers, approveCustomerDeleteRequest);
+  router.post('/pv/api/erp/project/customer-delete-requests/:id/reject', app.auth, managers, rejectCustomerDeleteRequest);
 
   router.get('/pv/api/erp/project/projects', app.auth, listProjects);
   router.get('/pv/api/erp/project/dashboard', app.auth, dashboard);

@@ -81,10 +81,9 @@ function updateActionVisibility() {
   const root = table?.$el;
   const columns = table?.store?.states?.columns?.value;
   if (!root || !Array.isArray(columns)) return;
-  const actionIds = new Set(
-    columns.filter((column) => String(column.className || '').split(/\s+/).includes('col-actions')).map((column) => column.id),
-  );
-  if (!actionIds.size) return;
+  const targets = columns.filter((column) => String(column.className || '').split(/\s+/).includes('col-actions'));
+  if (!targets.length) return;
+  const actionIds = new Set(targets.map((column) => column.id));
   const cells = Array.from(root.querySelectorAll('td.col-actions'));
   if (!cells.length) return;
   let hasActions = false;
@@ -101,6 +100,18 @@ function updateActionVisibility() {
   root.querySelectorAll('colgroup > col').forEach((col) => {
     if (actionIds.has(col.getAttribute('name'))) col.classList.toggle('action-col-hidden', !hasActions);
   });
+  // 仅靠 CSS 隐藏列时，表格布局仍按原宽度为操作列留白；无操作时把列宽归零，
+  // 让其余数据列自动铺满右侧。有操作时由 fitActionColumns 重新计算宽度。
+  if (!hasActions) {
+    let changed = false;
+    targets.forEach((column) => {
+      if (Number(column.width) !== 0) {
+        column.width = 0;
+        changed = true;
+      }
+    });
+    if (changed) table.doLayout();
+  }
 }
 
 // 操作列宽度自适应内容；手机端折叠为 ⋯，固定窄宽度

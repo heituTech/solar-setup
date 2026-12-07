@@ -30,4 +30,6 @@ export default {
   销售单详情: 'Sales Order Details',
   单号: 'Order No.',
   '单号 / 客户 / 电话': 'Order No. / Customer / Phone',
+  '选择产品 / 服务 / 套餐': 'Select product / service / package',
+  '请至少选择一项产品、服务或套餐': 'Please select at least one product, service, or package',
 };

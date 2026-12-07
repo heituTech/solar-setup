@@ -147,10 +147,12 @@ function onCustomerSelect(item) {
   customerNoMatch.value = false;
   form.value.customer_id = item.id;
   form.value.create_customer = false;
-  if (item.phone) form.value.phone = item.phone;
-  if (item.telegram) form.value.telegram = item.telegram;
-  if (item.whatsapp) form.value.whatsapp = item.whatsapp;
-  if (item.wechat) form.value.wechat = item.wechat;
+  // 选中已有客户后，用客户主档信息自动填充线索表单
+  form.value.contact_name = item.value;
+  form.value.phone = item.phone || '';
+  form.value.telegram = item.telegram || '';
+  form.value.whatsapp = item.whatsapp || '';
+  form.value.wechat = item.wechat || '';
 }
 
 function onCustomerInput(value) {

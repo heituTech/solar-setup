@@ -13,6 +13,17 @@ body {
 .card-value { font-size: 24px; font-weight: 600; margin-top: 6px; }
 .muted { color: #909399; font-size: 12px; }
 .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+/* 页头功能按钮组：桌面端横向排列，手机端由下方媒体查询改为两列 */
+.header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.header-actions .el-button { margin-left: 0; }
+/* 按钮内文字超长时横向滚动（需配合 MarqueeButton 使用） */
+.marquee-viewport { display: inline-block; max-width: 100%; overflow: hidden; white-space: nowrap; vertical-align: middle; }
+.marquee-content { display: inline-block; white-space: nowrap; }
+.marquee-content.is-scrolling { animation: marquee-scroll 6s linear infinite; }
+@keyframes marquee-scroll {
+  0%, 12% { transform: translateX(0); }
+  88%, 100% { transform: translateX(var(--marquee-distance, 0)); }
+}
 .mt12 { margin-top: 12px; }
 .mt8 { margin-top: 8px; }
 .req { color: #f56c6c; margin-left: 2px; }
@@ -67,6 +78,32 @@ body {
   .page { padding: 12px; }
   .page-header { flex-direction: column; align-items: stretch; gap: 8px; }
   .page-title { font-size: 16px; }
+  /* 页头按钮：统一加高、留足点击区域，避免手机误触 */
+  .page-header > .el-button {
+    width: 100%;
+    margin: 0 !important;
+    min-height: 46px;
+    height: auto;
+    padding: 8px 14px;
+    font-size: 15px;
+  }
+  /* 同类功能按钮一行两个 */
+  .page-header > .header-actions,
+  .page-header > .row-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .page-header > .header-actions .el-button,
+  .page-header > .row-actions .el-button {
+    width: 100%;
+    margin: 0 !important;
+    min-height: 46px;
+    height: auto;
+    padding: 8px 10px;
+    font-size: 14px;
+  }
   .row-actions .el-button { margin-left: 0; }
   /* 手机端操作列折叠：默认只显示 ⋯，点击整格弹出底部操作面板 */
   td.col-actions .cell {
@@ -166,8 +203,47 @@ body {
   .chat-box { height: calc(100vh - 200px); }
   .login-page { padding: 16px; align-items: flex-start; padding-top: 32px; }
   .login-card { padding: 20px; }
-  .el-dialog { max-width: calc(100vw - 24px); }
-  .el-message-box { max-width: calc(100vw - 32px); }
+  /* 弹窗统一手机端自适应：宽度占满可视区域，内容超高时内部滚动 */
+  .el-dialog {
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px) !important;
+    margin: 12px auto !important;
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    display: flex;
+    flex-direction: column;
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .el-dialog__header { padding: 12px 14px 8px; }
+  .el-dialog__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 12px 14px;
+    overflow-y: auto;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .el-dialog__footer { padding: 8px 14px 12px; }
+  .el-dialog__footer .el-button { min-height: 44px; }
+  /* 抽屉（客户/线索详情）同样占满手机屏幕宽度，避免固定宽度导致内容被裁切 */
+  .el-overlay .el-drawer,
+  .el-drawer {
+    width: 100% !important;
+    max-width: 100vw !important;
+  }
+  .el-drawer__header { margin-bottom: 0; padding: 12px 14px 8px; }
+  .el-drawer__body {
+    padding: 12px 14px;
+    overflow-y: auto;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .el-drawer__footer { padding: 8px 14px 12px; }
+  .el-message-box {
+    width: calc(100vw - 32px) !important;
+    max-width: calc(100vw - 32px) !important;
+  }
   /* 单据明细行：手机端自动换行，避免横向溢出 */
   .line-row { flex-wrap: wrap; }
   .line-row > .el-input-number { width: 96px !important; }

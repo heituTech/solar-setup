@@ -2,9 +2,9 @@
   <div class="page">
     <div class="page-header">
       <div class="page-title">{{ $t('门店月度目标') }}</div>
-      <div>
-        <el-button @click="exportCsv">{{ $t('导出报表') }}</el-button>
-        <el-button type="primary" @click="openCreate">+ {{ $t('新增月度目标') }}</el-button>
+      <div class="header-actions">
+        <MarqueeButton @click="exportCsv">{{ $t('导出报表') }}</MarqueeButton>
+        <MarqueeButton type="primary" @click="openCreate">+ {{ $t('新增月度目标') }}</MarqueeButton>
       </div>
     </div>
 
@@ -251,6 +251,7 @@ import { get, post, patch, del, getToken } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
+import MarqueeButton from '@/components/MarqueeButton.vue';
 
 const auth = useAuthStore();
 const currentMonth = new Date().toISOString().slice(0, 7);

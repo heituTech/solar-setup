@@ -254,4 +254,13 @@ export default {
   响应时长: 'Response Time',
   最低分不能高于最高分: 'Min score cannot be greater than max score',
   '例如：A级高价值重点客户': 'e.g. Grade A - High-Value Key Customer',
+
+  // 线索认领流转
+  认领状态: 'Claim Status',
+  待店长认领: 'Awaiting Store Manager',
+  待店员认领: 'Awaiting Clerk',
+  已分配: 'Assigned',
+  删除线索: 'Delete Lead',
+  '确认认领线索「{name}」？认领后将流转给本店店员认领。': 'Claim lead "{name}"? It will then be released to this store\'s clerks to claim.',
+  '确认删除线索「{name}」？删除后不可恢复。': 'Delete lead "{name}"? This cannot be undone.',
 };

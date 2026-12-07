@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import {
-  Aim, ArrowDown, Bell, Box, Expand, Fold, Goods, Grid, Key, Lock,
+  Aim, ArrowDown, Bell, Box, Checked, Expand, Fold, Goods, Grid, Key, Lock,
   MagicStick, Odometer, PriceTag, Shop, SwitchButton, Tickets, Tools, TrendCharts, User, UserFilled, Wallet,
 } from '@element-plus/icons-vue';
 import { useAuthStore } from '@/stores/auth';
@@ -46,6 +46,7 @@ const MENUS = [
   { path: '/inventory', label: '库存领料', icon: Box, perm: 'page:inventory' },
   { path: '/finance', label: '财务应收', icon: Wallet, roles: ['admin', 'store_manager'], perm: 'page:finance' },
   { path: '/targets', label: '门店目标', icon: TrendCharts, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:targets' },
+  { path: '/approvals', label: '审批管理', icon: Checked, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:approvals' },
   { path: '/master', label: '主数据', icon: Grid, roles: ['admin'], perm: 'page:master' },
   { path: '/pdm', label: '产品数据', icon: Goods, roles: ['admin'], perm: 'page:pdm' },
   { path: '/users', label: '账号管理', icon: UserFilled, roles: ['admin'], perm: 'page:users' },

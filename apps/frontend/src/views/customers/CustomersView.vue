@@ -1,5 +1,6 @@
 <script setup>
 import { computed, reactive, ref, watch, onMounted } from 'vue';
+import { useRoute } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
@@ -10,6 +11,7 @@ import PhoneInput from '@/components/PhoneInput.vue';
 import MarqueeButton from '@/components/MarqueeButton.vue';
 
 const auth = useAuthStore();
+const route = useRoute();
 const options = ref({ stores: [], levels: [] });
 const owners = ref([]);
 const ownersLoading = ref(false);
@@ -402,6 +404,8 @@ onMounted(async () => {
     get('/project/customer-levels/options'),
   ]);
   options.value = { ...master, levels: levels.items || [] };
+  // 从审批管理等页面跳转时直接打开客户详情
+  if (route.query.customer_id) openDetail({ id: Number(route.query.customer_id) });
 });
 </script>
 

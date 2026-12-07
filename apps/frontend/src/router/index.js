@@ -20,6 +20,7 @@ const routes = [
       { path: 'inventory', component: () => import('@/views/inventory/InventoryView.vue'), meta: { title: '库存领料', perm: 'page:inventory' } },
       { path: 'finance', component: () => import('@/views/finance/FinanceView.vue'), meta: { title: '财务应收', roles: ['admin', 'store_manager'], perm: 'page:finance' } },
       { path: 'targets', component: () => import('@/views/targets/MonthlyTargetsView.vue'), meta: { title: '门店目标', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:targets' } },
+      { path: 'approvals', component: () => import('@/views/approvals/ApprovalsView.vue'), meta: { title: '审批管理', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:approvals' } },
       { path: 'master', component: () => import('@/views/master/MasterDataView.vue'), meta: { title: '主数据', roles: ['admin'], perm: 'page:master' } },
       { path: 'pdm', component: () => import('@/views/pdm/PdmView.vue'), meta: { title: '产品数据（PDM）', roles: ['admin'], perm: 'page:pdm' } },
       { path: 'users', component: () => import('@/views/auth/UsersView.vue'), meta: { title: '账号管理', roles: ['admin'], perm: 'page:users' } },

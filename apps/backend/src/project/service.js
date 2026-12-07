@@ -79,7 +79,7 @@ async function listCustomers(db, query, user) {
   const [items] = await db.query(
     `SELECT c.*, s.name AS store_name,
             (SELECT r.status FROM customer_delete_requests r
-             WHERE r.customer_id = c.id AND r.status = 'pending'
+             WHERE r.customer_id = c.id AND r.status IN ('pending_manager','pending_admin')
              ORDER BY r.id DESC LIMIT 1) AS delete_request_status
      FROM customers c
      LEFT JOIN stores s ON s.id = c.store_id
@@ -100,7 +100,7 @@ async function requestCustomerDelete(db, id, payload, user) {
   const customer = rows[0];
   if (Number(customer.created_by) !== Number(user.id)) fail('customer_forbidden', 403);
   const [pending] = await db.query(
-    "SELECT id FROM customer_delete_requests WHERE customer_id = ? AND status = 'pending' LIMIT 1", [id]
+    "SELECT id FROM customer_delete_requests WHERE customer_id = ? AND status IN ('pending_manager','pending_admin') LIMIT 1", [id]
   );
   if (pending.length) fail('delete_request_exists', 409);
   const reason = str(payload.reason, { max: 500 });
@@ -117,7 +117,7 @@ async function requestCustomerDelete(db, id, payload, user) {
     });
     return {
       id: inserted.insertId,
-      status: 'pending',
+      status: 'pending_manager',
       customer_id: Number(customer.id),
       customer_name: customer.name,
       store_id: customer.store_id ? Number(customer.store_id) : null,
@@ -132,7 +132,8 @@ async function listCustomerDeleteRequests(db, query, user) {
   const params = [];
   const filter = storeFilter(user, 'r.store_id');
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
-  const status = str(query.status, { max: 20 }) || 'pending';
+  const status = str(query.status, { max: 20 })
+    || (user.role === 'admin' ? 'pending_admin' : 'pending_manager');
   where.push('r.status = ?');
   params.push(status);
   if (query.keyword) {
@@ -160,7 +161,7 @@ async function listCustomerDeleteRequests(db, query, user) {
   return paged(items, total, page, pageSize);
 }
 
-/** 审批通过时硬删除客户；驳回只关闭申请。店长限本店。 */
+/** 两级审批：店长先审批（限本店），通过后转管理员终审并硬删除客户；任一级驳回即关闭申请。 */
 async function reviewCustomerDeleteRequest(db, id, approve, payload, user) {
   const remark = str(payload.remark, { max: 500 });
   const result = await withTransaction(db, async (conn) => {
@@ -169,40 +170,69 @@ async function reviewCustomerDeleteRequest(db, id, approve, payload, user) {
     );
     if (!rows.length) notFound('delete_request_not_found');
     const request = rows[0];
-    if (request.status !== 'pending') fail('delete_request_processed', 409);
-    if (user.role !== 'admin' && Number(request.store_id) !== Number(user.store_id)) {
-      fail('store_forbidden', 403);
+    if (!['pending_manager', 'pending_admin'].includes(request.status)) {
+      fail('delete_request_processed', 409);
+    }
+    const isAdmin = user.role === 'admin';
+    if (isAdmin) {
+      if (request.status !== 'pending_admin') fail('delete_request_manager_approval_required', 409);
+    } else {
+      if (request.status !== 'pending_manager') fail('delete_request_admin_approval_required', 409);
+      if (Number(request.store_id) !== Number(user.store_id)) fail('store_forbidden', 403);
     }
     const [customers] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [request.customer_id]);
     const customer = customers[0] || null;
-    if (approve && customer) {
-      await conn.query('DELETE FROM customers WHERE id = ?', [request.customer_id]);
+
+    if (isAdmin) {
+      // 管理员终审：通过后硬删除客户
+      if (approve && customer) {
+        await conn.query('DELETE FROM customers WHERE id = ?', [request.customer_id]);
+        await record(conn, {
+          module: 'project', entity: 'customer', entityId: request.customer_id, action: 'delete',
+          actor: { id: user.id, name: user.name }, before: customer,
+          remark: remark || request.reason || null,
+        });
+      }
+      const status = approve ? 'approved' : 'rejected';
+      await conn.query(
+        `UPDATE customer_delete_requests
+         SET status = ?, reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(), review_remark = ?
+         WHERE id = ?`,
+        [status, user.id, user.name, remark || null, id]
+      );
       await record(conn, {
-        module: 'project', entity: 'customer', entityId: request.customer_id, action: 'delete',
-        actor: { id: user.id, name: user.name }, before: customer,
-        remark: remark || request.reason || null,
+        module: 'project', entity: 'customer', entityId: request.customer_id,
+        action: approve ? 'delete_approve' : 'delete_reject',
+        actor: { id: user.id, name: user.name },
+        after: { request_id: Number(id), stage: 'admin', status, remark: remark || null },
       });
+      return { request, status, stage: 'admin' };
     }
-    const status = approve ? 'approved' : 'rejected';
+
+    // 店长审批：通过后流转至待管理员审批
+    const status = approve ? 'pending_admin' : 'rejected';
     await conn.query(
       `UPDATE customer_delete_requests
-       SET status = ?, reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(), review_remark = ?
+       SET status = ?, manager_reviewed_by = ?, manager_reviewed_by_name = ?,
+           manager_reviewed_at = NOW(), manager_review_remark = ?
        WHERE id = ?`,
       [status, user.id, user.name, remark || null, id]
     );
     await record(conn, {
       module: 'project', entity: 'customer', entityId: request.customer_id,
-      action: approve ? 'delete_approve' : 'delete_reject',
+      action: approve ? 'delete_manager_approve' : 'delete_manager_reject',
       actor: { id: user.id, name: user.name },
-      after: { request_id: Number(id), status, remark: remark || null },
+      after: { request_id: Number(id), stage: 'manager', status, remark: remark || null },
     });
-    return { request, status };
+    return { request, status, stage: 'manager' };
   });
   return {
     id: Number(id),
     status: result.status,
+    stage: result.stage,
     customer_id: Number(result.request.customer_id),
     customer_name: result.request.customer_name,
+    store_id: result.request.store_id ? Number(result.request.store_id) : null,
     requested_by: Number(result.request.requested_by),
   };
 }

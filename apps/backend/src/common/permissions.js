@@ -29,6 +29,7 @@ const PAGE_CATALOG = [
   { code: 'page:aftersales', module: 'aftersales', name: '售后服务', roles: null },
   { code: 'page:inventory', module: 'inventory', name: '库存领料', roles: null },
   { code: 'page:finance', module: 'finance', name: '财务应收', roles: ['store_manager'] },
+  { code: 'page:targets', module: 'targets', name: '门店目标', roles: ['store_manager'] },
   { code: 'page:master', module: 'master', name: '主数据', roles: [] },
   { code: 'page:pdm', module: 'pdm', name: '产品数据', roles: [] },
   { code: 'page:users', module: 'users', name: '账号管理', roles: [] },
@@ -154,7 +155,8 @@ async function upsertPermission(db, row) {
 
 const MODULE_LABELS = {
   auth: '账号与权限', master: '主数据', pdm: '产品数据', project: '项目/客户', sales: '销售',
-  inventory: '库存', finance: '财务', aftersales: '售后', notification: '消息', agent: 'AI 助手', common: '公共',
+  inventory: '库存', finance: '财务', targets: '门店目标', aftersales: '售后', notification: '消息',
+  agent: 'AI 助手', common: '公共',
 };
 
 /** 启动时同步目录：页面来自 PAGE_CATALOG，接口来自路由表。 */

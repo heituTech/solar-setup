@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref } from 'vue';
+import { onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { get } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
@@ -9,6 +9,16 @@ const router = useRouter();
 const auth = useAuthStore();
 const data = ref({ statuses: [], sales_today: {}, receipts_today: {}, low_stock: 0, low_stock_items: [], outstanding: 0, outstanding_items: [] });
 const loading = ref(false);
+const targetLoading = ref(false);
+const target = ref(null);
+const stores = ref([]);
+const targetMonth = ref(new Date().toISOString().slice(0, 7));
+const targetStoreId = ref(auth.isAdmin ? null : auth.user?.store_id || null);
+
+const TIER_LABEL = { conservative: '保底', standard: '标准', challenge: '冲刺' };
+const fmt = (value) => (value === null || value === undefined ? '-' : Number(value).toFixed(2));
+const rateType = (value) => (Number(value) >= 100 ? 'success' : Number(value) >= 60 ? 'warning' : 'danger');
+const progressStatus = (value) => (Number(value) >= 100 ? 'success' : Number(value) >= 60 ? 'warning' : 'exception');
 
 const STAGE = {
   created: '待勘测', surveying: '勘测中', surveyed: '已勘测', quoted: '已报价',
@@ -21,7 +31,29 @@ async function load() {
   loading.value = true;
   try { data.value = await get('/project/dashboard'); } finally { loading.value = false; }
 }
-onMounted(load);
+
+async function loadTarget() {
+  const params = new URLSearchParams({ year_month: targetMonth.value });
+  if (targetStoreId.value) params.set('store_id', targetStoreId.value);
+  targetLoading.value = true;
+  try {
+    target.value = await get(`/project/monthly-targets/summary?${params.toString()}`);
+  } finally {
+    targetLoading.value = false;
+  }
+}
+
+watch([targetMonth, targetStoreId], loadTarget);
+
+onMounted(async () => {
+  load();
+  if (auth.isAdmin) {
+    const master = await get('/master/options');
+    stores.value = master.stores || [];
+    if (!targetStoreId.value && stores.value.length) targetStoreId.value = stores.value[0].id;
+  }
+  loadTarget();
+});
 </script>
 
 <template>
@@ -43,6 +75,91 @@ onMounted(load);
       <el-card shadow="never"><div class="muted">{{ $t('待收款合计') }}</div><div class="card-value" style="color:#e6a23c">{{ money(data.outstanding) }}</div><div class="muted">{{ $t('含逾期款项') }}</div></el-card>
       <el-card shadow="never"><div class="muted">{{ $t('库存预警') }}</div><div class="card-value" :style="{ color: data.low_stock ? '#f56c6c' : '#67c23a' }">{{ data.low_stock }}</div><div class="muted">{{ $t('低于安全库存') }}</div></el-card>
     </div>
+
+    <el-card class="mt12" shadow="never" v-loading="targetLoading">
+      <template #header>
+        <div class="target-header">
+          <span>{{ $t('门店月度目标') }}</span>
+          <div class="row-actions">
+            <el-select
+              v-if="auth.isAdmin" v-model="targetStoreId" size="small"
+              :placeholder="$t('门店')" style="width:170px"
+            >
+              <el-option v-for="store in stores" :key="store.id" :value="store.id" :label="store.name" />
+            </el-select>
+            <el-date-picker
+              v-model="targetMonth" type="month" value-format="YYYY-MM"
+              size="small" style="width:130px"
+            />
+          </div>
+        </div>
+      </template>
+      <template v-if="target">
+        <div v-if="!target.has_target" class="muted">{{ $t('本月尚未设置门店目标，请到「门店目标」维护。') }}</div>
+        <template v-else>
+          <div class="target-grid">
+            <div class="target-item">
+              <div class="muted">{{ $t('折算成交') }}</div>
+              <div class="target-value">
+                <strong>{{ fmt(target.actual.converted_deal) }}</strong>
+                <span class="muted"> / {{ fmt(target.effective_target.converted_deal) }}</span>
+              </div>
+              <el-progress
+                :percentage="Math.min(100, Number(target.achievement.converted_deal) || 0)"
+                :show-text="false" :stroke-width="8" :status="progressStatus(target.achievement.converted_deal)"
+              />
+              <el-tag size="small" :type="rateType(target.achievement.converted_deal)">
+                {{ fmt(target.achievement.converted_deal) }}%
+              </el-tag>
+            </div>
+            <div class="target-item">
+              <div class="muted">{{ $t('新增客户（折算）') }}</div>
+              <div class="target-value">
+                <strong>{{ fmt(target.actual.new_customer) }}</strong>
+                <span class="muted"> / {{ fmt(target.effective_target.new_customer) }}</span>
+              </div>
+              <el-progress
+                :percentage="Math.min(100, Number(target.achievement.new_customer) || 0)"
+                :show-text="false" :stroke-width="8" :status="progressStatus(target.achievement.new_customer)"
+              />
+              <el-tag size="small" :type="rateType(target.achievement.new_customer)">
+                {{ fmt(target.achievement.new_customer) }}%
+              </el-tag>
+            </div>
+            <div class="target-item">
+              <div class="muted">{{ $t('有效线索') }}</div>
+              <div class="target-value">
+                <strong>{{ target.actual.valid_lead }}</strong>
+                <span class="muted"> / {{ target.effective_target.valid_lead }}</span>
+              </div>
+              <el-progress
+                :percentage="Math.min(100, Number(target.achievement.valid_lead) || 0)"
+                :show-text="false" :stroke-width="8" :status="progressStatus(target.achievement.valid_lead)"
+              />
+              <el-tag size="small" :type="rateType(target.achievement.valid_lead)">
+                {{ fmt(target.achievement.valid_lead) }}%
+              </el-tag>
+            </div>
+            <div class="target-item">
+              <div class="muted">{{ $t('转化率（基准 / 实际）') }}</div>
+              <div class="target-value">
+                <strong>{{ fmt(target.actual.conversion_rate) }}%</strong>
+                <span class="muted"> / {{ fmt(target.target.baseline_conversion_rate) }}%</span>
+              </div>
+              <div class="muted">
+                {{ $t('成交单数') }} {{ target.actual.deal_count }} · {{ $t('新增客户数') }} {{ target.actual.new_customer_count }}
+              </div>
+            </div>
+          </div>
+          <div class="target-foot muted">
+            {{ target.store_name }} · {{ target.year_month }} ·
+            {{ $t(target.target.season_type === 'off' ? '淡季' : '旺季') }}（×{{ target.target.season_coefficient }}）·
+            {{ $t(TIER_LABEL[target.target.target_tier] || target.target.target_tier) }} ·
+            {{ $t('最后调整') }} {{ target.target.updated_by_name || '-' }} {{ target.target.updated_at || '' }}
+          </div>
+        </template>
+      </template>
+    </el-card>
 
     <el-row :gutter="12">
       <el-col :xs="24" :md="12">
@@ -76,3 +193,17 @@ onMounted(load);
     </el-card>
   </div>
 </template>
+
+<style scoped>
+.target-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.target-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.target-item {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 12px; border: 1px solid #f0f0f0; border-radius: 6px;
+}
+.target-value strong { font-size: 22px; }
+.target-foot { margin-top: 12px; font-size: 12px; }
+@media (max-width: 900px) {
+  .target-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>

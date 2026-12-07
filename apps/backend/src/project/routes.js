@@ -126,8 +126,18 @@ async function listLeadOwners(ctx) {
 }
 
 async function createLead(ctx) {
-  ctx.body = await projectService.createLead(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+  const lead = await projectService.createLead(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+  ctx.body = lead;
   ctx.status = 201;
+  // 管理员发布到公共池（待店长认领）时通知该门店全部店长
+  if (lead.claim_stage === 'manager') {
+    await notificationService.dispatch(ctx.app, {
+      roles: ['store_manager'], storeId: lead.store_id,
+      title: '公共池新线索待认领',
+      content: `管理员发布了新线索「${lead.contact_name}」（${lead.lead_no}），请及时认领。`,
+      type: 'lead', bizType: 'lead', bizId: lead.id,
+    });
+  }
 }
 
 async function claimLead(ctx) {
@@ -139,9 +149,19 @@ async function getLeadDetail(ctx) {
 }
 
 async function updateLead(ctx) {
-  ctx.body = await projectService.updateLead(
+  const lead = await projectService.updateLead(
     ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
   );
+  ctx.body = lead;
+  // 店长把线索分配给店员时通知对应店员
+  if (ctx.state.user.role === 'store_manager' && lead.owner_assigned_clerk_id) {
+    await notificationService.dispatch(ctx.app, {
+      userIds: [lead.owner_assigned_clerk_id],
+      title: '线索已分配给你',
+      content: `店长已将线索「${lead.contact_name}」（${lead.lead_no}）分配给你，请及时跟进。`,
+      type: 'lead', bizType: 'lead', bizId: lead.id,
+    });
+  }
 }
 
 async function deleteLead(ctx) {

@@ -1,6 +1,7 @@
 'use strict';
 
 const { pageParams, paged, notFound, sortClause } = require('../common/http');
+const { sendMail } = require('../common/mailer');
 
 /**
  * 站内消息 + 可选企业微信/飞书外发。
@@ -44,6 +45,30 @@ async function pushExternal(app, text) {
   }
 }
 
+/** 站内消息同步发送邮件：接收者未维护邮箱时自动跳过，邮件失败不影响业务。 */
+async function emailRecipients(app, userIds, title, content) {
+  if (!userIds.length) return;
+  try {
+    const [users] = await app.db.query(
+      `SELECT id, email FROM users
+       WHERE id IN (${userIds.map(() => '?').join(',')}) AND email IS NOT NULL AND email <> ''`,
+      userIds
+    );
+    if (!users.length) return;
+    const text = [title, content].filter(Boolean).join('\n\n');
+    const results = await Promise.allSettled(users.map((user) => sendMail({
+      to: user.email, subject: `【Solar ERP】${title}`, text,
+    })));
+    results.forEach((result) => {
+      if (result.status === 'rejected' && app.logger) {
+        app.logger.warn('notify email failed: %s', result.reason && result.reason.message);
+      }
+    });
+  } catch (error) {
+    if (app.logger) app.logger.warn('notify email failed: %s', error.message);
+  }
+}
+
 async function dispatch(app, payload) {
   const {
     userIds = [], roles = [], storeId = null,
@@ -57,6 +82,7 @@ async function dispatch(app, payload) {
      ${values.map(() => '(?,?,?,?,?,?,?,?)').join(',')}`,
     values.flat()
   );
+  emailRecipients(app, targets, title, content).catch(() => {});
   if (external) pushExternal(app, `【${title}】\n${content || ''}`).catch(() => {});
   return { sent: targets.length };
 }

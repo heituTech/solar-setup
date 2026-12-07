@@ -1276,6 +1276,7 @@ async function updateLead(db, id, payload, user) {
   }
   // 线索所属门店仅系统管理员可修改；门店变更后回到新门店的店员认领池
   let storeChanged = false;
+  let assignedClerkId = null;
   if (payload.store_id !== undefined && Number(payload.store_id) !== Number(lead.store_id)) {
     if (!isAdmin(user)) fail('lead_store_change_forbidden', 403);
     const newStoreId = Number(payload.store_id || 0);
@@ -1305,6 +1306,9 @@ async function updateLead(db, id, payload, user) {
         const owner = await resolveLeadOwner(db, payload, user);
         sets.push('owner_user_id = ?', 'owner_user_name = ?', "claim_stage = 'claimed'");
         params.push(owner.id, owner.name);
+        if (owner.role === 'store_clerk' && Number(owner.id) !== Number(lead.owner_user_id)) {
+          assignedClerkId = Number(owner.id);
+        }
         // 管理员跨门店指派时同步线索归属门店，保证数据权限一致
         if (isAdmin(user) && owner.store_id) {
           sets.push('store_id = ?');
@@ -1327,7 +1331,7 @@ async function updateLead(db, id, payload, user) {
   if (!sets.length) badRequest('nothing_to_update');
   params.push(lead.id);
 
-  return withTransaction(db, async (conn) => {
+  const updated = await withTransaction(db, async (conn) => {
     await conn.query(`UPDATE leads SET ${sets.join(', ')} WHERE id = ?`, params);
     const [afterRows] = await conn.query('SELECT * FROM leads WHERE id = ?', [lead.id]);
     await record(conn, {
@@ -1336,6 +1340,8 @@ async function updateLead(db, id, payload, user) {
     });
     return afterRows[0];
   });
+  if (assignedClerkId) updated.owner_assigned_clerk_id = assignedClerkId;
+  return updated;
 }
 
 /** 删除线索：管理员全部；店长本门店全部；店员本人负责的线索。 */

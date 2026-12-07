@@ -83,12 +83,7 @@ async function requestCustomerDelete(ctx) {
   const content = `${user.name} 申请删除客户「${result.customer_name}」`;
   await notificationService.dispatch(ctx.app, {
     roles: ['store_manager'], storeId: result.store_id,
-    title: '客户删除申请', content, type: 'approval',
-    bizType: 'customer_delete_request', bizId: result.id,
-  });
-  await notificationService.dispatch(ctx.app, {
-    roles: ['admin'],
-    title: '客户删除申请', content, type: 'approval',
+    title: '客户删除申请（待店长审批）', content, type: 'approval',
     bizType: 'customer_delete_request', bizId: result.id,
   });
   ctx.status = 201;
@@ -103,12 +98,28 @@ async function approveCustomerDeleteRequest(ctx) {
   const result = await projectService.reviewCustomerDeleteRequest(
     ctx.app.db, Number(ctx.params.id), true, ctx.request.body || {}, ctx.state.user
   );
-  await notificationService.dispatch(ctx.app, {
-    userIds: [result.requested_by],
-    title: '客户删除申请已通过',
-    content: `您申请删除的客户「${result.customer_name}」已通过审批并删除`,
-    type: 'approval', bizType: 'customer_delete_request', bizId: result.id,
-  });
+  if (result.status === 'pending_admin') {
+    // 店长已通过，转系统管理员终审
+    await notificationService.dispatch(ctx.app, {
+      roles: ['admin'],
+      title: '客户删除申请（待管理员终审）',
+      content: `客户「${result.customer_name}」的删除申请已通过店长审批，待管理员终审`,
+      type: 'approval', bizType: 'customer_delete_request', bizId: result.id,
+    });
+    await notificationService.dispatch(ctx.app, {
+      userIds: [result.requested_by],
+      title: '客户删除申请已通过店长审批',
+      content: `您申请删除的客户「${result.customer_name}」已通过店长审批，等待管理员终审`,
+      type: 'approval', bizType: 'customer_delete_request', bizId: result.id,
+    });
+  } else {
+    await notificationService.dispatch(ctx.app, {
+      userIds: [result.requested_by],
+      title: '客户删除申请已通过',
+      content: `您申请删除的客户「${result.customer_name}」已通过审批并删除`,
+      type: 'approval', bizType: 'customer_delete_request', bizId: result.id,
+    });
+  }
   ctx.body = result;
 }
 

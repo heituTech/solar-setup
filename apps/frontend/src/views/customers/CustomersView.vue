@@ -22,11 +22,15 @@ const detailLoading = ref(false);
 const detail = ref(null);
 const approvalDialog = ref(false);
 const approvalTableRef = ref(null);
-const approvalFilters = reactive({ status: 'pending', keyword: '' });
+const approvalFilters = reactive({
+  status: auth.isAdmin ? 'pending_admin' : 'pending_manager',
+  keyword: '',
+});
 const reviewing = ref(false);
 
 const REQUEST_STATUS = {
-  pending: '审批中',
+  pending_manager: '待店长审批',
+  pending_admin: '待管理员审批',
   approved: '已通过',
   rejected: '已驳回',
 };
@@ -99,7 +103,7 @@ async function requestDelete(row) {
   let reason;
   try {
     ({ value: reason } = await ElMessageBox.prompt(
-      t('申请删除客户「{name}」？需店长或管理员审批后才会删除。', { name: row.name }),
+      t('申请删除客户「{name}」？需店长和系统管理员两级审批通过后才会删除。', { name: row.name }),
       t('申请删除客户'),
       {
         confirmButtonText: t('提交申请'),
@@ -134,17 +138,20 @@ function openApprovals() {
 function loadApprovals() { approvalTableRef.value?.reload(); }
 
 async function approveRequest(row) {
+  const adminStage = row.status === 'pending_admin';
   try {
     await ElMessageBox.confirm(
-      t('确认通过删除客户「{name}」？审批通过后将永久删除且不可恢复。', { name: row.customer_name }),
-      t('通过审批'),
-      { confirmButtonText: t('通过并删除'), cancelButtonText: t('取消'), type: 'warning' },
+      adminStage
+        ? t('确认通过删除客户「{name}」？终审通过后将永久删除且不可恢复。', { name: row.customer_name })
+        : t('确认通过客户「{name}」的删除申请？通过后将转交系统管理员终审。', { name: row.customer_name }),
+      t(adminStage ? '管理员终审' : '店长审批'),
+      { confirmButtonText: t(adminStage ? '通过并删除' : '通过并转交'), cancelButtonText: t('取消'), type: 'warning' },
     );
   } catch { return; }
   reviewing.value = true;
   try {
-    await post(`/project/customer-delete-requests/${row.id}/approve`);
-    ElMessage.success(t('已通过并删除'));
+    const result = await post(`/project/customer-delete-requests/${row.id}/approve`);
+    ElMessage.success(t(result.status === 'pending_admin' ? '已通过，待管理员终审' : '已通过并删除'));
     loadApprovals();
     await load();
   } catch (error) {
@@ -255,7 +262,7 @@ onMounted(async () => { options.value = await get('/master/options'); });
         <template #default="{ row }">
           <el-button v-if="!row.masked" size="small" text type="primary" @click="openDetail(row)">{{ $t('查看') }}</el-button>
           <el-button v-if="!row.masked" size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
-          <el-tag v-if="row.delete_request_status === 'pending'" size="small" type="warning">{{ $t('删除审批中') }}</el-tag>
+          <el-tag v-if="String(row.delete_request_status || '').startsWith('pending')" size="small" type="warning">{{ $t('删除审批中') }}</el-tag>
           <el-button
             v-else-if="auth.role === 'store_clerk' && isOwnCustomer(row)"
             size="small" text type="danger" @click="requestDelete(row)"
@@ -335,8 +342,9 @@ onMounted(async () => { options.value = await get('/master/options'); });
     <!-- 客户删除审批 -->
     <el-dialog v-model="approvalDialog" :title="$t('客户删除审批')" width="920px">
       <div class="filters">
-        <el-select v-model="approvalFilters.status" style="width:140px" @change="loadApprovals">
-          <el-option :label="$t('审批中')" value="pending" />
+        <el-select v-model="approvalFilters.status" style="width:160px" @change="loadApprovals">
+          <el-option :label="$t('待店长审批')" value="pending_manager" />
+          <el-option :label="$t('待管理员审批')" value="pending_admin" />
           <el-option :label="$t('已通过')" value="approved" />
           <el-option :label="$t('已驳回')" value="rejected" />
         </el-select>
@@ -361,13 +369,14 @@ onMounted(async () => { options.value = await get('/master/options'); });
             </el-tag>
           </template>
         </el-table-column>
+        <el-table-column prop="manager_reviewed_by_name" :label="$t('店长审批人')" min-width="110" />
         <el-table-column :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
           <template #default="{ row }">
-            <template v-if="row.status === 'pending'">
+            <template v-if="(auth.isAdmin && row.status === 'pending_admin') || (!auth.isAdmin && row.status === 'pending_manager')">
               <el-button size="small" text type="success" :loading="reviewing" @click="approveRequest(row)">{{ $t('通过') }}</el-button>
               <el-button size="small" text type="danger" :loading="reviewing" @click="rejectRequest(row)">{{ $t('驳回') }}</el-button>
             </template>
-            <span v-else class="muted">{{ row.reviewed_by_name || '-' }}</span>
+            <span v-else class="muted">{{ row.reviewed_by_name || row.manager_reviewed_by_name || '-' }}</span>
           </template>
         </el-table-column>
       </ScrollTable>

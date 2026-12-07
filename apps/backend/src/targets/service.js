@@ -63,8 +63,10 @@ async function activeStatuses(db, domain, category) {
   return rows.map((row) => row.status);
 }
 
-async function actualsOf(db, storeId, month) {
+async function actualsOf(db, storeId, month, userId = null) {
   const { start, end } = monthRange(month);
+  const leadOwner = userId ? ' AND owner_user_id = ?' : '';
+  const leadOwnerParams = userId ? [userId] : [];
 
   const leadStatuses = await activeStatuses(db, 'lead', 'valid_lead');
   let validLeadCount = 0;
@@ -72,13 +74,15 @@ async function actualsOf(db, storeId, month) {
     const marks = leadStatuses.map(() => '?').join(',');
     const [[row]] = await db.query(
       `SELECT COUNT(*) AS total FROM leads
-       WHERE store_id = ? AND created_at >= ? AND created_at < ? AND status IN (${marks})`,
-      [storeId, start, end, ...leadStatuses]
+       WHERE store_id = ? AND created_at >= ? AND created_at < ?${leadOwner} AND status IN (${marks})`,
+      [storeId, start, end, ...leadOwnerParams, ...leadStatuses]
     );
     validLeadCount = Number(row.total) || 0;
   }
 
   const customerRules = await activeStatuses(db, 'customer', 'new_customer');
+  const customerOwner = userId ? ' AND c.owner_user_id = ?' : '';
+  const customerOwnerParams = userId ? [userId] : [];
   let newCustomerCount = 0;
   let newCustomerWeighted = 0;
   if (customerRules.length) {
@@ -90,14 +94,16 @@ async function actualsOf(db, storeId, month) {
          ON cr.level_id = c.customer_level_id
         AND cr.customer_type = COALESCE(c.customer_type, 'residential')
         AND cr.status = 'active'
-       WHERE c.store_id = ? AND c.created_at >= ? AND c.created_at < ?`,
-      [storeId, start, end]
+       WHERE c.store_id = ? AND c.created_at >= ? AND c.created_at < ?${customerOwner}`,
+      [storeId, start, end, ...customerOwnerParams]
     );
     newCustomerCount = Number(row.total) || 0;
     newCustomerWeighted = round2(row.weighted);
   }
 
   const dealStatuses = await activeStatuses(db, 'order', 'deal');
+  const dealOwner = userId ? ' AND o.created_by = ?' : '';
+  const dealOwnerParams = userId ? [userId] : [];
   let dealCount = 0;
   let dealWeighted = 0;
   if (dealStatuses.length) {
@@ -113,9 +119,9 @@ async function actualsOf(db, storeId, month) {
         AND cr.status = 'active'
        WHERE o.store_id = ?
          AND COALESCE(o.confirmed_at, o.created_at) >= ?
-         AND COALESCE(o.confirmed_at, o.created_at) < ?
+         AND COALESCE(o.confirmed_at, o.created_at) < ?${dealOwner}
          AND o.status IN (${marks})`,
-      [storeId, start, end, ...dealStatuses]
+      [storeId, start, end, ...dealOwnerParams, ...dealStatuses]
     );
     dealCount = Number(row.total) || 0;
     dealWeighted = round2(row.weighted);
@@ -182,6 +188,83 @@ async function buildSummary(db, store, month, target) {
       new_customer: rate(actuals.new_customer_weighted, effective.new_customer),
       valid_lead: rate(actuals.valid_lead_count, effective.valid_lead),
     },
+  };
+}
+
+function buildStaffSummary(user, month, target, actuals) {
+  const effective = target ? {
+    converted_deal: Number(target.converted_deal_target),
+    new_customer: Number(target.new_customer_target),
+    valid_lead: Number(target.valid_lead_target),
+  } : { converted_deal: 0, new_customer: 0, valid_lead: 0 };
+
+  return {
+    user_id: Number(user.id),
+    user_name: user.name,
+    year_month: month,
+    has_target: Boolean(target),
+    target: target ? {
+      id: Number(target.id),
+      converted_deal: Number(target.converted_deal_target),
+      new_customer: Number(target.new_customer_target),
+      valid_lead: Number(target.valid_lead_target),
+      updated_by_name: target.updated_by_name || '',
+      updated_at: target.updated_at,
+    } : null,
+    effective_target: effective,
+    actual: {
+      converted_deal: actuals.deal_weighted,
+      deal_count: actuals.deal_count,
+      new_customer: actuals.new_customer_weighted,
+      new_customer_count: actuals.new_customer_count,
+      valid_lead: actuals.valid_lead_count,
+      conversion_rate: actuals.conversion_rate,
+    },
+    achievement: {
+      converted_deal: rate(actuals.deal_weighted, effective.converted_deal),
+      new_customer: rate(actuals.new_customer_weighted, effective.new_customer),
+      valid_lead: rate(actuals.valid_lead_count, effective.valid_lead),
+    },
+  };
+}
+
+async function staffSummaries(db, storeId, month) {
+  const [users] = await db.query(
+    "SELECT id, name FROM users WHERE store_id = ? AND role = 'store_clerk' AND status = 'active' ORDER BY name ASC, id ASC",
+    [storeId]
+  );
+  if (!users.length) return [];
+  const [targets] = await db.query(
+    'SELECT * FROM staff_monthly_targets WHERE store_id = ? AND target_month = ?',
+    [storeId, month]
+  );
+  const targetMap = new Map(targets.map((row) => [Number(row.user_id), row]));
+  const members = [];
+  for (const staff of users) {
+    const actuals = await actualsOf(db, storeId, month, staff.id);
+    members.push(buildStaffSummary(staff, month, targetMap.get(Number(staff.id)) || null, actuals));
+  }
+  return members;
+}
+
+async function selfTargetSummary(db, user, month) {
+  const storeId = Number(user.store_id || 0);
+  if (!storeId) {
+    return {
+      scope: 'self', user_id: Number(user.id), user_name: user.name, ...emptySummary(month),
+    };
+  }
+  const store = await storeOf(db, storeId);
+  const [rows] = await db.query(
+    'SELECT * FROM staff_monthly_targets WHERE store_id = ? AND user_id = ? AND target_month = ? LIMIT 1',
+    [storeId, user.id, month]
+  );
+  const actuals = await actualsOf(db, storeId, month, user.id);
+  return {
+    scope: 'self',
+    store_id: Number(store.id),
+    store_name: store.name,
+    ...buildStaffSummary({ id: user.id, name: user.name }, month, rows[0] || null, actuals),
   };
 }
 
@@ -257,6 +340,8 @@ function emptySummary(month) {
 
 async function targetSummary(db, query, user) {
   const month = monthOf(query.year_month || query.month);
+  // 店员仅可查看自己的销售目标与完成度
+  if (user.role === 'store_clerk') return selfTargetSummary(db, user, month);
   let storeId = targetStoreId(user, query.store_id, { required: false });
   if (!storeId) {
     if (!isAdmin(user)) return emptySummary(month);
@@ -269,7 +354,9 @@ async function targetSummary(db, query, user) {
     'SELECT * FROM store_monthly_targets WHERE store_id = ? AND target_month = ? LIMIT 1',
     [storeId, month]
   );
-  return buildSummary(db, store, month, rows[0] || null);
+  const summary = await buildSummary(db, store, month, rows[0] || null);
+  summary.members = await staffSummaries(db, storeId, month);
+  return summary;
 }
 
 function targetPayload(body, before = null) {
@@ -361,6 +448,54 @@ async function updateTarget(db, id, payload, user) {
       action: 'update', actor: { id: user.id, name: user.name }, before, after: afterRows[0],
     });
     return afterRows[0];
+  });
+}
+
+async function saveStaffTarget(db, payload, user) {
+  const storeId = targetStoreId(user, payload.store_id);
+  const userId = Number(payload.user_id || 0);
+  if (!userId) badRequest('staff_required');
+  const [staffRows] = await db.query(
+    'SELECT id, name, store_id, role, status FROM users WHERE id = ? LIMIT 1',
+    [userId]
+  );
+  const staff = staffRows[0];
+  if (!staff || staff.role !== 'store_clerk' || staff.status !== 'active'
+    || Number(staff.store_id) !== Number(storeId)) {
+    badRequest('staff_invalid');
+  }
+  const month = monthOf(payload.year_month);
+  const converted = numberField(payload.converted_deal_target, { field: 'converted_deal_target' });
+  const newCustomer = numberField(payload.new_customer_target, { field: 'new_customer_target' });
+  const validLead = Math.round(numberField(payload.valid_lead_target, {
+    field: 'valid_lead_target', max: 1000000,
+  }));
+
+  return withTransaction(db, async (conn) => {
+    await conn.query(
+      `INSERT INTO staff_monthly_targets
+         (store_id, user_id, target_month, converted_deal_target, new_customer_target,
+          valid_lead_target, created_by, created_by_name, updated_by, updated_by_name)
+       VALUES (?,?,?,?,?,?,?,?,?,?)
+       ON DUPLICATE KEY UPDATE
+         converted_deal_target = VALUES(converted_deal_target),
+         new_customer_target = VALUES(new_customer_target),
+         valid_lead_target = VALUES(valid_lead_target),
+         updated_by = VALUES(updated_by),
+         updated_by_name = VALUES(updated_by_name)`,
+      [storeId, userId, month, converted, newCustomer, validLead,
+        user.id || null, user.name || null, user.id || null, user.name || null]
+    );
+    const [rows] = await conn.query(
+      'SELECT * FROM staff_monthly_targets WHERE store_id = ? AND user_id = ? AND target_month = ? LIMIT 1',
+      [storeId, userId, month]
+    );
+    await record(conn, {
+      module: 'targets', entity: 'staff_monthly_target', entityId: rows[0].id,
+      action: 'upsert', actor: { id: user.id, name: user.name },
+      after: { ...rows[0], staff_name: staff.name },
+    });
+    return rows[0];
   });
 }
 
@@ -542,7 +677,7 @@ async function settings(db) {
 }
 
 module.exports = {
-  listTargets, targetSummary, createTarget, updateTarget, removeTarget, exportTargets,
+  listTargets, targetSummary, createTarget, updateTarget, removeTarget, exportTargets, saveStaffTarget,
   listConversionRules, updateConversionRule,
   listStatusRules, createStatusRule, updateStatusRule, removeStatusRule,
   settings,

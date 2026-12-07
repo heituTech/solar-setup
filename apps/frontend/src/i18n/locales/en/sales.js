@@ -263,4 +263,13 @@ export default {
   删除线索: 'Delete Lead',
   '确认认领线索「{name}」？认领后将流转给本店店员认领。': 'Claim lead "{name}"? It will then be released to this store\'s clerks to claim.',
   '确认删除线索「{name}」？删除后不可恢复。': 'Delete lead "{name}"? This cannot be undone.',
+  我的销售目标: 'My Sales Targets',
+  本店整体目标: 'Store Overall Targets',
+  店员目标: 'Staff Targets',
+  设置目标: 'Set Target',
+  设置店员目标: 'Set Staff Target',
+  目标: 'Target',
+  实际: 'Actual',
+  店员: 'Store Clerk',
+  本月尚未设置目标: 'No target has been set for this month',
 };

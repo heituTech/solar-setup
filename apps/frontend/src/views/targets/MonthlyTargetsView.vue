@@ -2,7 +2,7 @@
   <div class="page">
     <div class="page-header">
       <div class="page-title">{{ $t('门店月度目标') }}</div>
-      <div class="header-actions">
+      <div v-if="!isClerk" class="header-actions">
         <MarqueeButton @click="exportCsv">{{ $t('导出报表') }}</MarqueeButton>
         <MarqueeButton type="primary" @click="openCreate">+ {{ $t('新增月度目标') }}</MarqueeButton>
       </div>
@@ -24,7 +24,54 @@
           <el-button @click="load">{{ $t('查询') }}</el-button>
         </div>
 
-        <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 390px)">
+        <!-- 目标完成情况：店员仅看本人，店长/管理员看门店整体与店员明细 -->
+        <div v-if="summary" class="summary-panel">
+          <div class="summary-title">
+            {{ isClerk ? $t('我的销售目标') : $t('本店整体目标') }}
+            <span class="muted">{{ summary.store_name }} · {{ summary.year_month }}</span>
+          </div>
+          <el-alert
+            v-if="!summary.has_target"
+            :title="$t('本月尚未设置目标')"
+            type="info" :closable="false" show-icon
+          />
+          <div class="summary-grid">
+            <div v-for="card in SUMMARY_METRICS" :key="card.key" class="summary-card">
+              <div class="summary-label">{{ $t(card.label) }}</div>
+              <div class="summary-line"><span class="muted">{{ $t('目标') }}</span> {{ fmtMetric(summary.effective_target[card.key], card.key) }}</div>
+              <div class="summary-line"><span class="muted">{{ $t('实际') }}</span> {{ fmtMetric(summary.actual[card.key], card.key) }}</div>
+              <el-tag size="small" :type="rateType(summary.achievement[card.key])">
+                {{ fmt(summary.achievement[card.key]) }}%
+              </el-tag>
+            </div>
+          </div>
+
+          <div v-if="!isClerk" class="members-block">
+            <div class="block-title">{{ $t('店员目标') }}</div>
+            <el-table :data="summary.members || []" size="small" border>
+              <el-table-column prop="user_name" :label="$t('店员')" min-width="110" />
+              <el-table-column
+                v-for="card in SUMMARY_METRICS" :key="card.key"
+                :label="$t(card.label)" min-width="170"
+              >
+                <template #default="{ row }">
+                  <div class="metric">
+                    <span>{{ fmtMetric(row.effective_target[card.key], card.key) }}</span>
+                    <span class="muted">/ {{ fmtMetric(row.actual[card.key], card.key) }}</span>
+                    <el-tag size="small" :type="rateType(row.achievement[card.key])">{{ fmt(row.achievement[card.key]) }}%</el-tag>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column :label="$t('操作')" width="110" fixed="right" class-name="col-actions">
+                <template #default="{ row }">
+                  <el-button size="small" text type="primary" @click="openStaff(row)">{{ $t('设置目标') }}</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
+        </div>
+
+        <ScrollTable v-if="!isClerk" ref="tableRef" :loader="fetchPage" height="calc(100vh - 390px)">
           <el-table-column prop="store_name" :label="$t('门店')" min-width="130" sortable="custom" />
           <el-table-column prop="year_month" :label="$t('年月')" width="100" sortable="custom" />
           <el-table-column :label="$t('季节')" width="90">
@@ -241,11 +288,36 @@
         <el-button type="primary" :loading="saving" @click="saveStatusRule">{{ $t('保存') }}</el-button>
       </template>
     </el-dialog>
+
+    <!-- 店员个人目标设置 -->
+    <el-dialog v-model="staffDialog" :title="$t('设置店员目标')" width="480px">
+      <el-form label-position="top">
+        <el-form-item :label="$t('店员')">
+          <el-input :model-value="staffForm.user_name" disabled />
+        </el-form-item>
+        <el-form-item :label="$t('年月')">
+          <el-input :model-value="staffForm.year_month" disabled />
+        </el-form-item>
+        <el-form-item :label="$t('折算成交目标')">
+          <el-input-number v-model="staffForm.converted_deal_target" :min="0" :precision="2" style="width:100%" />
+        </el-form-item>
+        <el-form-item :label="$t('新增客户目标')">
+          <el-input-number v-model="staffForm.new_customer_target" :min="0" :precision="2" style="width:100%" />
+        </el-form-item>
+        <el-form-item :label="$t('有效线索目标')">
+          <el-input-number v-model="staffForm.valid_lead_target" :min="0" :precision="0" style="width:100%" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="staffDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" :loading="saving" @click="saveStaffTarget">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del, getToken } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
@@ -255,9 +327,13 @@ import MarqueeButton from '@/components/MarqueeButton.vue';
 
 const auth = useAuthStore();
 const currentMonth = new Date().toISOString().slice(0, 7);
+const isClerk = computed(() => auth.role === 'store_clerk');
 const activeTab = ref('targets');
 const stores = ref([]);
 const tableRef = ref(null);
+const summary = ref(null);
+const staffDialog = ref(false);
+const staffForm = ref({});
 const filters = reactive({
   year_month: currentMonth,
   store_id: auth.isAdmin ? null : auth.user?.store_id || null,
@@ -289,8 +365,17 @@ const CATEGORIES = [
   { value: 'deal', label: '成交' },
   { value: 'exclude', label: '不计入' },
 ];
+const SUMMARY_METRICS = [
+  { key: 'converted_deal', label: '折算成交' },
+  { key: 'new_customer', label: '新增客户（折算）' },
+  { key: 'valid_lead', label: '有效线索' },
+];
 
 const fmt = (value) => (value === null || value === undefined ? '-' : Number(value).toFixed(2));
+const fmtMetric = (value, key) => {
+  if (value === null || value === undefined) return '-';
+  return key === 'valid_lead' ? String(Math.round(Number(value))) : Number(value).toFixed(2);
+};
 const rateType = (value) => (Number(value) >= 100 ? 'success' : Number(value) >= 60 ? 'warning' : 'danger');
 const tierLabel = (value) => t((TIERS.find((item) => item.value === value) || {}).label || value || '-');
 const domainLabel = (value) => t((DOMAINS.find((item) => item.value === value) || {}).label || value || '-');
@@ -303,7 +388,45 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
   if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
   return get(`/project/monthly-targets?${params.toString()}`);
 }
-function load() { tableRef.value?.reload(); }
+function load() {
+  if (!isClerk.value) tableRef.value?.reload();
+  loadSummary();
+}
+
+async function loadSummary() {
+  if (auth.isAdmin && !filters.store_id) { summary.value = null; return; }
+  const params = new URLSearchParams();
+  if (filters.year_month) params.set('year_month', filters.year_month);
+  if (filters.store_id) params.set('store_id', filters.store_id);
+  summary.value = await get(`/project/monthly-targets/summary?${params.toString()}`);
+}
+
+function openStaff(member) {
+  staffForm.value = {
+    store_id: summary.value?.store_id || filters.store_id || undefined,
+    user_id: member.user_id,
+    user_name: member.user_name,
+    year_month: summary.value?.year_month || filters.year_month,
+    converted_deal_target: Number(member.target?.converted_deal) || 0,
+    new_customer_target: Number(member.target?.new_customer) || 0,
+    valid_lead_target: Number(member.target?.valid_lead) || 0,
+  };
+  staffDialog.value = true;
+}
+
+async function saveStaffTarget() {
+  saving.value = true;
+  try {
+    await post('/project/monthly-targets/staff', staffForm.value);
+    ElMessage.success(t('已保存'));
+    staffDialog.value = false;
+    await loadSummary();
+  } catch (error) {
+    ElMessage.error(error.message || t('保存失败'));
+  } finally {
+    saving.value = false;
+  }
+}
 
 function openCreate() {
   editingId.value = null;
@@ -479,6 +602,7 @@ onMounted(async () => {
   stores.value = master.stores || [];
   if (!filters.store_id && stores.value.length) filters.store_id = stores.value[0].id;
   if (auth.isAdmin) await loadSettings();
+  await loadSummary();
 });
 </script>
 
@@ -487,4 +611,21 @@ onMounted(async () => {
 .form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
 .form-row:nth-child(3) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .tab-hint { margin-bottom: 12px; font-size: 12px; }
+.summary-panel { margin-bottom: 14px; }
+.summary-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-weight: 600; }
+.summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
+.summary-card {
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--el-fill-color-lighter);
+  min-width: 0;
+}
+.summary-label { font-weight: 600; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.summary-line { font-size: 13px; line-height: 22px; }
+.block-title { font-weight: 600; margin: 10px 0 8px; }
+@media (max-width: 768px) {
+  .summary-grid { grid-template-columns: 1fr; }
+  .form-row, .form-row:nth-child(3) { grid-template-columns: 1fr; }
+}
 </style>

@@ -168,6 +168,7 @@ export default {
   售后服务: 'After-sales Service',
   库存领料: 'Inventory & Material',
   财务应收: 'Finance & Receivables',
+  门店目标: 'Store Targets',
   主数据: 'Master Data',
   账号管理: 'Account Management',
   'AI 助手': 'AI Assistant',

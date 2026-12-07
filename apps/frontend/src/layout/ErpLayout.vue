@@ -45,7 +45,7 @@ const MENUS = [
   { path: '/aftersales', label: '售后服务', icon: Tools, perm: 'page:aftersales' },
   { path: '/inventory', label: '库存领料', icon: Box, perm: 'page:inventory' },
   { path: '/finance', label: '财务应收', icon: Wallet, roles: ['admin', 'store_manager'], perm: 'page:finance' },
-  { path: '/targets', label: '门店目标', icon: TrendCharts, roles: ['admin', 'store_manager'], perm: 'page:targets' },
+  { path: '/targets', label: '门店目标', icon: TrendCharts, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:targets' },
   { path: '/master', label: '主数据', icon: Grid, roles: ['admin'], perm: 'page:master' },
   { path: '/pdm', label: '产品数据', icon: Goods, roles: ['admin'], perm: 'page:pdm' },
   { path: '/users', label: '账号管理', icon: UserFilled, roles: ['admin'], perm: 'page:users' },

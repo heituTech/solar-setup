@@ -26,6 +26,10 @@ async function remove(ctx) {
   ctx.body = await service.removeTarget(ctx.app.db, Number(ctx.params.id), ctx.state.user);
 }
 
+async function saveStaffTarget(ctx) {
+  ctx.body = await service.saveStaffTarget(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+}
+
 async function exportCsv(ctx) {
   const csv = await service.exportTargets(ctx.app.db, ctx.query, ctx.state.user);
   const month = String(ctx.query.year_month || new Date().toISOString().slice(0, 7));
@@ -64,6 +68,7 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/monthly-targets/export', app.auth, roles('admin', 'store_manager'), exportCsv);
   router.get('/pv/api/erp/project/monthly-targets', app.auth, roles('admin', 'store_manager'), list);
   router.post('/pv/api/erp/project/monthly-targets', app.auth, roles('admin', 'store_manager'), create);
+  router.post('/pv/api/erp/project/monthly-targets/staff', app.auth, roles('admin', 'store_manager'), saveStaffTarget);
   router.patch('/pv/api/erp/project/monthly-targets/:id', app.auth, roles('admin', 'store_manager'), update);
   router.delete('/pv/api/erp/project/monthly-targets/:id', app.auth, roles('admin'), remove);
 

@@ -4,10 +4,11 @@ const { withTransaction } = require('../common/db');
 const { nextCode, dayPeriod, monthPeriod } = require('../common/codes');
 const { record } = require('../common/audit');
 const {
-  badRequest, notFound, fail, money, qty, str, pageParams, paged, today, sortClause,
+  badRequest, notFound, fail, conflict, money, qty, str, pageParams, paged, today, sortClause,
 } = require('../common/http');
 const {
   storeFilter, projectFilter, assertProject, isAdmin, isEngineer, isCaptain,
+  leadFilter, assertLead,
 } = require('../common/scope');
 const pdmService = require('../pdm/service');
 
@@ -58,6 +59,11 @@ async function listCustomers(db, query, user) {
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
   // 店员只能查询本人创建的客户档案；店长/管理员可查看全部
   if (user.role === 'store_clerk') { where.push('c.created_by = ?'); params.push(user.id); }
+  if (query.customer_level_id) { where.push('c.customer_level_id = ?'); params.push(Number(query.customer_level_id)); }
+  if (query.customer_type) { where.push('c.customer_type = ?'); params.push(String(query.customer_type)); }
+  if (query.grid_type) { where.push('c.grid_type = ?'); params.push(String(query.grid_type)); }
+  if (query.risk_level) { where.push('c.risk_level = ?'); params.push(String(query.risk_level)); }
+  if (query.owner_user_id) { where.push('c.owner_user_id = ?'); params.push(Number(query.owner_user_id)); }
   if (query.keyword) {
     where.push('(c.code LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)');
     const like = `%${query.keyword}%`;
@@ -72,6 +78,9 @@ async function listCustomers(db, query, user) {
     email: 'c.email',
     address: 'c.address',
     source: 'c.source',
+    customer_level_name: 'c.customer_level_name',
+    total_score: 'c.total_score',
+    owner_user_name: 'c.owner_user_name',
     created_by_name: 'c.created_by_name',
     created_at: 'c.created_at',
   }, 'c.id DESC');
@@ -80,7 +89,13 @@ async function listCustomers(db, query, user) {
     `SELECT c.*, s.name AS store_name,
             (SELECT r.status FROM customer_delete_requests r
              WHERE r.customer_id = c.id AND r.status IN ('pending_manager','pending_admin')
-             ORDER BY r.id DESC LIMIT 1) AS delete_request_status
+             ORDER BY r.id DESC LIMIT 1) AS delete_request_status,
+            (SELECT r.status FROM customer_level_change_requests r
+             WHERE r.customer_id = c.id AND r.status = 'pending_manager'
+             ORDER BY r.id DESC LIMIT 1) AS level_request_status,
+            (SELECT r.status FROM customer_owner_change_requests r
+             WHERE r.customer_id = c.id AND r.status = 'pending_admin'
+             ORDER BY r.id DESC LIMIT 1) AS owner_request_status
      FROM customers c
      LEFT JOIN stores s ON s.id = c.store_id
      ${clause} ${order} LIMIT ? OFFSET ?`,
@@ -92,24 +107,29 @@ async function listCustomers(db, query, user) {
 // ---------------------------------------------------------------------------
 // 客户删除申请与审批
 // ---------------------------------------------------------------------------
-/** 店员申请硬删除本人创建的客户档案；同一客户同时只允许一条待审批申请。 */
+/** 店员/店长申请硬删除客户；店员需店长+管理员两级审批，店长直接进入管理员审批。 */
 async function requestCustomerDelete(db, id, payload, user) {
-  if (user.role !== 'store_clerk') fail('delete_request_forbidden', 403);
+  if (!['store_clerk', 'store_manager'].includes(user.role)) fail('delete_request_forbidden', 403);
   const [rows] = await db.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [id]);
   if (!rows.length) notFound('customer_not_found');
   const customer = rows[0];
-  if (Number(customer.created_by) !== Number(user.id)) fail('customer_forbidden', 403);
+  if (user.role === 'store_clerk') {
+    if (Number(customer.created_by) !== Number(user.id)) fail('customer_forbidden', 403);
+  } else if (Number(customer.store_id) !== Number(user.store_id)) {
+    fail('store_forbidden', 403);
+  }
   const [pending] = await db.query(
     "SELECT id FROM customer_delete_requests WHERE customer_id = ? AND status IN ('pending_manager','pending_admin') LIMIT 1", [id]
   );
   if (pending.length) fail('delete_request_exists', 409);
   const reason = str(payload.reason, { max: 500 });
+  const status = user.role === 'store_manager' ? 'pending_admin' : 'pending_manager';
   return withTransaction(db, async (conn) => {
     const [inserted] = await conn.query(
       `INSERT INTO customer_delete_requests
-       (customer_id, customer_code, customer_name, store_id, reason, requested_by, requested_by_name)
-       VALUES (?,?,?,?,?,?,?)`,
-      [customer.id, customer.code, customer.name, customer.store_id, reason, user.id, user.name]
+       (customer_id, customer_code, customer_name, store_id, reason, requested_by, requested_by_name, status)
+       VALUES (?,?,?,?,?,?,?,?)`,
+      [customer.id, customer.code, customer.name, customer.store_id, reason, user.id, user.name, status]
     );
     await record(conn, {
       module: 'project', entity: 'customer', entityId: customer.id, action: 'delete_request',
@@ -117,7 +137,7 @@ async function requestCustomerDelete(db, id, payload, user) {
     });
     return {
       id: inserted.insertId,
-      status: 'pending_manager',
+      status,
       customer_id: Number(customer.id),
       customer_name: customer.name,
       store_id: customer.store_id ? Number(customer.store_id) : null,
@@ -237,18 +257,208 @@ async function reviewCustomerDeleteRequest(db, id, approve, payload, user) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// 客户分级变更审批（店员申请，店长/管理员审批）
+// ---------------------------------------------------------------------------
+async function listCustomerLevelChangeRequests(db, query, user) {
+  const { page, pageSize, offset } = pageParams(query);
+  const where = [];
+  const params = [];
+  const filter = storeFilter(user, 'r.store_id');
+  if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
+  const status = str(query.status, { max: 20 }) || 'pending_manager';
+  where.push('r.status = ?');
+  params.push(status);
+  if (query.keyword) {
+    where.push('(r.customer_code LIKE ? OR r.customer_name LIKE ? OR r.requested_by_name LIKE ?)');
+    const like = `%${query.keyword}%`;
+    params.push(like, like, like);
+  }
+  const clause = `WHERE ${where.join(' AND ')}`;
+  const order = sortClause(query, {
+    id: 'r.id',
+    customer_code: 'r.customer_code',
+    customer_name: 'r.customer_name',
+    requested_by_name: 'r.requested_by_name',
+    created_at: 'r.created_at',
+  }, 'r.id DESC');
+  const [[{ total }]] = await db.query(
+    `SELECT COUNT(*) AS total FROM customer_level_change_requests r ${clause}`, params
+  );
+  const [items] = await db.query(
+    `SELECT r.*, s.name AS store_name FROM customer_level_change_requests r
+     LEFT JOIN stores s ON s.id = r.store_id
+     ${clause} ${order} LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+  return paged(items, total, page, pageSize);
+}
+
+async function reviewCustomerLevelChangeRequest(db, id, approve, payload, user) {
+  const remark = str(payload.remark, { max: 500 });
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM customer_level_change_requests WHERE id = ? FOR UPDATE', [id]
+    );
+    if (!rows.length) notFound('level_change_request_not_found');
+    const request = rows[0];
+    if (request.status !== 'pending_manager') fail('level_change_request_processed', 409);
+    if (user.role !== 'admin' && Number(request.store_id) !== Number(user.store_id)) {
+      fail('store_forbidden', 403);
+    }
+    const status = approve ? 'approved' : 'rejected';
+    if (approve) {
+      await conn.query(
+        'UPDATE customers SET customer_level_id = ?, customer_level_name = ? WHERE id = ?',
+        [request.new_level_id, request.new_level_name, request.customer_id]
+      );
+    }
+    await conn.query(
+      `UPDATE customer_level_change_requests
+       SET status = ?, reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(), review_remark = ?
+       WHERE id = ?`,
+      [status, user.id, user.name, remark || null, id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'customer', entityId: request.customer_id,
+      action: approve ? 'level_change_approve' : 'level_change_reject',
+      actor: { id: user.id, name: user.name },
+      after: { request_id: Number(id), status, level: request.new_level_name, remark: remark || null },
+    });
+    return { ...request, status, customer_name: request.customer_name, requested_by: request.requested_by };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 客户所属销售变更审批（店长申请，管理员审批）
+// ---------------------------------------------------------------------------
+async function listCustomerOwnerChangeRequests(db, query) {
+  const { page, pageSize, offset } = pageParams(query);
+  const where = [];
+  const params = [];
+  const status = str(query.status, { max: 20 }) || 'pending_admin';
+  where.push('r.status = ?');
+  params.push(status);
+  if (query.keyword) {
+    where.push('(r.customer_code LIKE ? OR r.customer_name LIKE ? OR r.requested_by_name LIKE ?)');
+    const like = `%${query.keyword}%`;
+    params.push(like, like, like);
+  }
+  const clause = `WHERE ${where.join(' AND ')}`;
+  const order = sortClause(query, {
+    id: 'r.id',
+    customer_code: 'r.customer_code',
+    customer_name: 'r.customer_name',
+    requested_by_name: 'r.requested_by_name',
+    created_at: 'r.created_at',
+  }, 'r.id DESC');
+  const [[{ total }]] = await db.query(
+    `SELECT COUNT(*) AS total FROM customer_owner_change_requests r ${clause}`, params
+  );
+  const [items] = await db.query(
+    `SELECT r.*, s.name AS store_name FROM customer_owner_change_requests r
+     LEFT JOIN stores s ON s.id = r.store_id
+     ${clause} ${order} LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+  return paged(items, total, page, pageSize);
+}
+
+async function reviewCustomerOwnerChangeRequest(db, id, approve, payload, user) {
+  const remark = str(payload.remark, { max: 500 });
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM customer_owner_change_requests WHERE id = ? FOR UPDATE', [id]
+    );
+    if (!rows.length) notFound('owner_change_request_not_found');
+    const request = rows[0];
+    if (request.status !== 'pending_admin') fail('owner_change_request_processed', 409);
+    const status = approve ? 'approved' : 'rejected';
+    if (approve) {
+      await conn.query(
+        'UPDATE customers SET owner_user_id = ?, owner_user_name = ? WHERE id = ?',
+        [request.new_owner_id, request.new_owner_name, request.customer_id]
+      );
+    }
+    await conn.query(
+      `UPDATE customer_owner_change_requests
+       SET status = ?, reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(), review_remark = ?
+       WHERE id = ?`,
+      [status, user.id, user.name, remark || null, id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'customer', entityId: request.customer_id,
+      action: approve ? 'owner_change_approve' : 'owner_change_reject',
+      actor: { id: user.id, name: user.name },
+      after: { request_id: Number(id), status, owner: request.new_owner_name, remark: remark || null },
+    });
+    return { ...request, status, customer_name: request.customer_name, requested_by: request.requested_by };
+  });
+}
+
+/** 客户所属销售候选：管理员按门店查询，门店角色固定本店。 */
+async function listCustomerOwners(db, query, user) {
+  const storeId = isAdmin(user) ? Number(query.store_id || 0) : Number(user.store_id || 0);
+  if (!storeId) badRequest('store_required');
+  const [items] = await db.query(
+    `SELECT u.id, u.name, u.username, u.role, u.store_id, s.name AS store_name
+     FROM users u LEFT JOIN stores s ON s.id = u.store_id
+     WHERE u.role IN ('store_manager','store_clerk') AND u.status = 'active' AND u.store_id = ?
+     ORDER BY u.role DESC, u.id`,
+    [storeId]
+  );
+  return { items };
+}
+
+/** 校验客户所属销售：必须是该门店在职店长/店员。 */
+async function resolveCustomerOwner(conn, storeId, ownerId) {
+  const id = parseId(ownerId);
+  if (!id) badRequest('owner_required');
+  const [rows] = await conn.query(
+    'SELECT id, name, role, store_id, status FROM users WHERE id = ? LIMIT 1', [id]
+  );
+  if (!rows.length) badRequest('owner_invalid');
+  const owner = rows[0];
+  if (!['store_manager', 'store_clerk'].includes(owner.role) || owner.status !== 'active') {
+    badRequest('owner_invalid');
+  }
+  if (Number(owner.store_id) !== Number(storeId)) badRequest('owner_store_mismatch');
+  return owner;
+}
+
 async function createCustomer(conn, payload, actor) {
   const name = str(payload.name, { required: true, max: 120, field: 'name' });
-  // 仅管理员可代选门店，门店角色固定归属本店
-  const storeId = isAdmin(actor) && payload.store_id ? Number(payload.store_id) : actor.store_id;
+  // 管理员创建时必须手选门店和所属销售；门店角色默认归属本店、创建人即所属销售
+  const storeId = isAdmin(actor) ? Number(payload.store_id || 0) : Number(actor.store_id || 0);
   if (!storeId) badRequest('store_required');
+  const owner = isAdmin(actor)
+    ? await resolveCustomerOwner(conn, storeId, payload.owner_user_id)
+    : { id: actor.id, name: actor.name };
+  if (!owner.id) badRequest('owner_required');
+
+  const score = hasScoreInput(payload) ? scorePayload(payload) : null;
+  const level = score
+    ? await resolveLevelByScore(conn, score.total_score)
+    : await resolveCustomerLevel(conn, payload.customer_level_id);
+  const customerType = tagValue(payload, 'customer_type', CUSTOMER_TYPES, {}, 'invalid_customer_type');
+  const gridType = tagValue(payload, 'grid_type', GRID_TYPES, {}, 'invalid_grid_type');
+  const riskLevel = tagValue(payload, 'risk_level', RISK_LEVELS, {}, 'invalid_risk_level');
   const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
   const [inserted] = await conn.query(
-    `INSERT INTO customers (code, store_id, name, phone, email, address, source, owner_user_id, created_by, created_by_name, remark)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO customers
+     (code, store_id, name, phone, email, address, source, customer_level_id, customer_level_name,
+      score_scale, score_urgency, score_payment, score_difficulty, total_score,
+      customer_type, grid_type, risk_level, owner_user_id, owner_user_name, created_by, created_by_name, remark)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [code, storeId, name, str(payload.phone, { max: 40 }), str(payload.email, { max: 120 }),
       str(payload.address, { max: 255 }), str(payload.source, { max: 40 }) || 'store',
-      actor.id || null, actor.id || null, actor.name || null, str(payload.remark, { max: 500 })]
+      level.id, level.name,
+      score ? score.score_scale : null, score ? score.score_urgency : null,
+      score ? score.score_payment : null, score ? score.score_difficulty : null,
+      score ? score.total_score : null,
+      customerType, gridType, riskLevel,
+      owner.id, owner.name || null, actor.id || null, actor.name || null,
+      str(payload.remark, { max: 500 })]
   );
   const [rows] = await conn.query('SELECT * FROM customers WHERE id = ?', [inserted.insertId]);
   await record(conn, {
@@ -258,17 +468,100 @@ async function createCustomer(conn, payload, actor) {
   return rows[0];
 }
 
+async function upsertLevelChangeRequest(conn, customer, level, user) {
+  const [existing] = await conn.query(
+    "SELECT id FROM customer_level_change_requests WHERE customer_id = ? AND status = 'pending_manager' LIMIT 1",
+    [customer.id]
+  );
+  if (existing.length) {
+    await conn.query(
+      `UPDATE customer_level_change_requests
+       SET new_level_id = ?, new_level_name = ?, requested_by = ?, requested_by_name = ?,
+           created_at = NOW()
+       WHERE id = ?`,
+      [level.id, level.name, user.id, user.name, existing[0].id]
+    );
+    return existing[0].id;
+  }
+  const [inserted] = await conn.query(
+    `INSERT INTO customer_level_change_requests
+     (customer_id, customer_code, customer_name, store_id, old_level_id, old_level_name,
+      new_level_id, new_level_name, requested_by, requested_by_name)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    [customer.id, customer.code, customer.name, customer.store_id,
+      customer.customer_level_id, customer.customer_level_name, level.id, level.name,
+      user.id, user.name]
+  );
+  return inserted.insertId;
+}
+
+async function upsertOwnerChangeRequest(conn, customer, owner, user) {
+  const [existing] = await conn.query(
+    "SELECT id FROM customer_owner_change_requests WHERE customer_id = ? AND status = 'pending_admin' LIMIT 1",
+    [customer.id]
+  );
+  if (existing.length) {
+    await conn.query(
+      `UPDATE customer_owner_change_requests
+       SET new_owner_id = ?, new_owner_name = ?, requested_by = ?, requested_by_name = ?,
+           created_at = NOW()
+       WHERE id = ?`,
+      [owner.id, owner.name, user.id, user.name, existing[0].id]
+    );
+    return existing[0].id;
+  }
+  const [inserted] = await conn.query(
+    `INSERT INTO customer_owner_change_requests
+     (customer_id, customer_code, customer_name, store_id, old_owner_id, old_owner_name,
+      new_owner_id, new_owner_name, requested_by, requested_by_name)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    [customer.id, customer.code, customer.name, customer.store_id,
+      customer.owner_user_id, customer.owner_user_name, owner.id, owner.name,
+      user.id, user.name]
+  );
+  return inserted.insertId;
+}
+
 async function updateCustomer(db, id, payload, user) {
   const [rows] = await db.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [id]);
   if (!rows.length) notFound('customer_not_found');
+  const before = rows[0];
   if (storeFilter(user, 'store_id').sql) {
     const filter = storeFilter(user, 'store_id');
-    if (Number(rows[0].store_id) !== Number(filter.params[0])) fail('store_forbidden', 403);
+    if (Number(before.store_id) !== Number(filter.params[0])) fail('store_forbidden', 403);
   }
   // 店员只能编辑本人创建的客户档案
-  if (user.role === 'store_clerk' && Number(rows[0].created_by) !== Number(user.id)) {
+  if (user.role === 'store_clerk' && Number(before.created_by) !== Number(user.id)) {
     fail('customer_forbidden', 403);
   }
+  const isClerk = user.role === 'store_clerk';
+  const isManager = user.role === 'store_manager';
+  const isAdminUser = user.role === 'admin';
+
+  // 目标分级：评分优先，其次手选
+  let desiredLevel = null;
+  let score = null;
+  if (hasScoreInput(payload)) {
+    score = scorePayload(payload, before);
+    desiredLevel = await resolveLevelByScore(db, score.total_score);
+  } else if (payload.customer_level_id !== undefined) {
+    desiredLevel = await resolveCustomerLevel(db, payload.customer_level_id);
+  }
+  const levelChanged = Boolean(desiredLevel)
+    && Number(desiredLevel.id) !== Number(before.customer_level_id);
+  // 店员改分级 → 店长审批；店长/管理员直接生效
+  const levelNeedsApproval = isClerk && levelChanged;
+
+  // 目标所属销售：管理员直接改；店长改需管理员审批
+  let desiredOwner = null;
+  let ownerChanged = false;
+  if (payload.owner_user_id !== undefined && (isAdminUser || isManager)
+    && Number(payload.owner_user_id) !== Number(before.owner_user_id)) {
+    desiredOwner = await resolveCustomerOwner(db, before.store_id, payload.owner_user_id);
+    ownerChanged = true;
+  }
+  const ownerNeedsApproval = isManager && ownerChanged;
+
   const allow = ['name', 'phone', 'email', 'address', 'remark'];
   const sets = [];
   const params = [];
@@ -278,15 +571,75 @@ async function updateCustomer(db, id, payload, user) {
       params.push(str(payload[field], { max: field === 'address' ? 255 : 120, field }));
     }
   }
-  if (!sets.length) badRequest('nothing_to_update');
-  params.push(id);
-  await db.query(`UPDATE customers SET ${sets.join(', ')} WHERE id = ?`, params);
-  const [afterRows] = await db.query('SELECT * FROM customers WHERE id = ?', [id]);
-  await withTransaction(db, (conn) => record(conn, {
-    module: 'project', entity: 'customer', entityId: id,
-    action: 'update', actor: { id: user.id, name: user.name }, before: rows[0], after: afterRows[0],
-  }));
-  return afterRows[0];
+  if (desiredLevel && !levelNeedsApproval) {
+    if (score) {
+      for (const field of SCORE_FIELDS) {
+        sets.push(`${field} = ?`);
+        params.push(score[field]);
+      }
+      sets.push('total_score = ?');
+      params.push(score.total_score);
+    }
+    sets.push('customer_level_id = ?');
+    params.push(desiredLevel.id);
+    sets.push('customer_level_name = ?');
+    params.push(desiredLevel.name);
+  }
+  if (isAdminUser && ownerChanged) {
+    sets.push('owner_user_id = ?', 'owner_user_name = ?');
+    params.push(desiredOwner.id, desiredOwner.name || null);
+  }
+  if (payload.customer_type !== undefined) {
+    sets.push('customer_type = ?');
+    params.push(tagValue(payload, 'customer_type', CUSTOMER_TYPES, before, 'invalid_customer_type'));
+  }
+  if (payload.grid_type !== undefined) {
+    sets.push('grid_type = ?');
+    params.push(tagValue(payload, 'grid_type', GRID_TYPES, before, 'invalid_grid_type'));
+  }
+  if (payload.risk_level !== undefined) {
+    sets.push('risk_level = ?');
+    params.push(tagValue(payload, 'risk_level', RISK_LEVELS, before, 'invalid_risk_level'));
+  }
+  if (!sets.length && !levelNeedsApproval && !ownerNeedsApproval) badRequest('nothing_to_update');
+
+  const afterRowExtras = {};
+  const afterRow = await withTransaction(db, async (conn) => {
+    if (sets.length) {
+      params.push(id);
+      await conn.query(`UPDATE customers SET ${sets.join(', ')} WHERE id = ?`, params);
+    }
+    if (levelNeedsApproval) {
+      const requestId = await upsertLevelChangeRequest(conn, before, desiredLevel, user);
+      afterRowExtras.level_request_id = requestId;
+      afterRowExtras.level_request_target_name = desiredLevel.name;
+      await record(conn, {
+        module: 'project', entity: 'customer', entityId: id, action: 'level_change_request',
+        actor: { id: user.id, name: user.name }, before,
+        after: { customer_level_id: desiredLevel.id, customer_level_name: desiredLevel.name },
+      });
+    }
+    if (ownerNeedsApproval) {
+      const requestId = await upsertOwnerChangeRequest(conn, before, desiredOwner, user);
+      afterRowExtras.owner_request_id = requestId;
+      afterRowExtras.owner_request_target_name = desiredOwner.name;
+      await record(conn, {
+        module: 'project', entity: 'customer', entityId: id, action: 'owner_change_request',
+        actor: { id: user.id, name: user.name }, before,
+        after: { owner_user_id: desiredOwner.id, owner_user_name: desiredOwner.name },
+      });
+    }
+    const [afterRows] = await conn.query('SELECT * FROM customers WHERE id = ?', [id]);
+    await record(conn, {
+      module: 'project', entity: 'customer', entityId: id,
+      action: 'update', actor: { id: user.id, name: user.name }, before, after: afterRows[0],
+    });
+    return afterRows[0];
+  });
+  Object.assign(afterRow, afterRowExtras);
+  if (levelNeedsApproval) afterRow.level_change_requested = true;
+  if (ownerNeedsApproval) afterRow.owner_change_requested = true;
+  return afterRow;
 }
 
 /** 客户档案详情：店长/管理员可查看任意客户；店员仅可查看本人创建的客户详情与订单。 */
@@ -308,7 +661,19 @@ async function getCustomerOrders(db, id, user) {
      ORDER BY o.id DESC`,
     [id]
   );
-  return { customer, orders };
+  const leadScope = leadFilter(user, 'l');
+  const leadWhere = ['l.customer_id = ?'];
+  const leadParams = [id];
+  if (leadScope.sql) { leadWhere.push(leadScope.sql); leadParams.push(...leadScope.params); }
+  const [leads] = await db.query(
+    `SELECT l.id, l.lead_no, l.contact_name, l.phone, l.intent, l.status,
+            l.owner_user_id, l.owner_user_name, l.created_at
+     FROM leads l
+     WHERE ${leadWhere.join(' AND ')}
+     ORDER BY l.id DESC`,
+    leadParams
+  );
+  return { customer, orders, leads };
 }
 
 /** 管理员硬删除客户档案（历史项目/订单保留当时的客户快照）。 */
@@ -323,6 +688,568 @@ async function deleteCustomer(db, id, user) {
     });
   });
   return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// 客户分级
+// ---------------------------------------------------------------------------
+const LEVEL_STATUS = ['active', 'inactive'];
+
+function parseId(value) {
+  const num = Number(value);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+function levelStatus(value, fallback = 'active') {
+  const status = str(value, { max: 20 });
+  return LEVEL_STATUS.includes(status) ? status : fallback;
+}
+
+/** 校验并返回客户分级（仅启用状态可被客户引用）。 */
+async function resolveCustomerLevel(db, value) {
+  const levelId = parseId(value);
+  if (!levelId) return { id: null, name: null };
+  const [rows] = await db.query(
+    "SELECT id, name FROM customer_levels WHERE id = ? AND status = 'active' LIMIT 1", [levelId]
+  );
+  if (!rows.length) badRequest('customer_level_not_found');
+  return { id: rows[0].id, name: rows[0].name };
+}
+
+// 客户评分：四个维度各 25 分，总分 100；按总分自动匹配 A/B/C/D 分级
+const SCORE_FIELDS = ['score_scale', 'score_urgency', 'score_payment', 'score_difficulty'];
+const CUSTOMER_TYPES = ['residential', 'commercial'];
+const GRID_TYPES = ['on_grid', 'off_grid', 'hybrid'];
+const RISK_LEVELS = ['low', 'medium', 'high'];
+
+function clampScore(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.min(25, Math.max(0, Math.round(num)));
+}
+
+function hasScoreInput(payload) {
+  return SCORE_FIELDS.some((field) => payload[field] !== undefined
+    && payload[field] !== null && payload[field] !== '');
+}
+
+/** 汇总四项评分；未传的维度按 0 分处理。 */
+function scorePayload(payload, before = {}) {
+  const values = {};
+  let total = 0;
+  for (const field of SCORE_FIELDS) {
+    const raw = payload[field] !== undefined ? payload[field] : before[field];
+    values[field] = clampScore(raw);
+    total += values[field];
+  }
+  values.total_score = total;
+  return values;
+}
+
+async function resolveLevelByScore(db, total) {
+  const [rows] = await db.query(
+    `SELECT id, name FROM customer_levels
+     WHERE status = 'active' AND min_score IS NOT NULL AND max_score IS NOT NULL
+       AND ? BETWEEN min_score AND max_score
+     ORDER BY min_score DESC LIMIT 1`,
+    [total]
+  );
+  return rows[0] ? { id: rows[0].id, name: rows[0].name } : { id: null, name: null };
+}
+
+function tagValue(payload, field, allowed, before, errorCode) {
+  if (payload[field] === undefined) return before[field] || null;
+  const value = str(payload[field], { max: 20 });
+  if (value && !allowed.includes(value)) badRequest(errorCode);
+  return value || null;
+}
+
+function optionalInt(value, min, max, errorCode) {
+  if (value === undefined || value === null || value === '') return null;
+  const num = Number(value);
+  if (!Number.isFinite(num)) badRequest(errorCode);
+  const int = Math.trunc(num);
+  if (int < min || int > max) badRequest(errorCode);
+  return int;
+}
+
+async function listCustomerLevels(db, query = {}) {
+  const { page, pageSize, offset } = pageParams(query);
+  const where = [];
+  const params = [];
+  if (query.keyword) {
+    where.push(`(l.code LIKE ? OR l.name LIKE ? OR l.name_en LIKE ? OR l.name_km LIKE ?
+      OR l.description LIKE ? OR l.description_zh LIKE ? OR l.description_en LIKE ? OR l.description_km LIKE ?)`);
+    const like = `%${query.keyword}%`;
+    params.push(like, like, like, like, like, like, like, like);
+  }
+  if (query.status) { where.push('l.status = ?'); params.push(String(query.status)); }
+  const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'l.id', code: 'l.code', name: 'l.name', sort: 'l.sort',
+    min_score: 'l.min_score', max_score: 'l.max_score',
+    customer_count: 'customer_count', status: 'l.status', created_at: 'l.created_at',
+  }, 'l.sort ASC, l.id ASC');
+  const [[{ total }]] = await db.query(
+    `SELECT COUNT(*) AS total FROM customer_levels l ${clause}`, params
+  );
+  const [items] = await db.query(
+    `SELECT l.*, (SELECT COUNT(*) FROM customers c WHERE c.customer_level_id = l.id) AS customer_count
+     FROM customer_levels l ${clause} ${order} LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+  return paged(items, total, page, pageSize);
+}
+
+async function customerLevelOptions(db) {
+  const [items] = await db.query(
+    `SELECT id, code, name, name_en, name_km, description, description_zh, description_en, description_km,
+            min_score, max_score, recommended_package, response_hours, schedule_policy
+     FROM customer_levels
+     WHERE status = 'active' ORDER BY sort ASC, id ASC`
+  );
+  return { items };
+}
+
+async function createCustomerLevel(db, payload, user) {
+  const name = str(payload.name, { required: true, max: 80, field: 'name' });
+  const nameEn = str(payload.name_en, { max: 120, field: 'name_en' });
+  const nameKm = str(payload.name_km, { max: 120, field: 'name_km' });
+  const description = str(payload.description, { max: 500, field: 'description' });
+  const descriptionZh = str(payload.description_zh, { max: 500, field: 'description_zh' });
+  const descriptionEn = str(payload.description_en, { max: 500, field: 'description_en' });
+  const descriptionKm = str(payload.description_km, { max: 500, field: 'description_km' });
+  const status = levelStatus(payload.status);
+  const sort = Number.isFinite(Number(payload.sort)) ? Math.trunc(Number(payload.sort)) : 0;
+  const minScore = optionalInt(payload.min_score, 0, 100, 'invalid_score_range');
+  const maxScore = optionalInt(payload.max_score, 0, 100, 'invalid_score_range');
+  if (minScore !== null && maxScore !== null && minScore > maxScore) badRequest('invalid_score_range');
+  const recommendedPackage = str(payload.recommended_package, { max: 80, field: 'recommended_package' });
+  const responseHours = optionalInt(payload.response_hours, 0, 720, 'invalid_response_hours');
+  const schedulePolicy = str(payload.schedule_policy, { max: 255, field: 'schedule_policy' });
+
+  return withTransaction(db, async (conn) => {
+    const [dup] = await conn.query('SELECT id FROM customer_levels WHERE name = ? LIMIT 1', [name]);
+    if (dup.length) conflict('customer_level_exists');
+    const code = await nextCode(conn, 'customer_level', 'LV', { width: 4 });
+    const [inserted] = await conn.query(
+      `INSERT INTO customer_levels
+       (code, name, name_en, name_km, description, description_zh, description_en, description_km,
+        sort, min_score, max_score, recommended_package, response_hours, schedule_policy,
+        status, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [code, name, nameEn, nameKm, description, descriptionZh, descriptionEn, descriptionKm,
+        sort, minScore, maxScore, recommendedPackage, responseHours, schedulePolicy,
+        status, user.id || null, user.name || null]
+    );
+    const [rows] = await conn.query('SELECT * FROM customer_levels WHERE id = ?', [inserted.insertId]);
+    await record(conn, {
+      module: 'project', entity: 'customer_level', entityId: inserted.insertId,
+      action: 'create', actor: { id: user.id, name: user.name }, after: rows[0],
+    });
+    return rows[0];
+  });
+}
+
+async function updateCustomerLevel(db, id, payload, user) {
+  const levelId = parseId(id);
+  if (!levelId) notFound('customer_level_not_found');
+  const [rows] = await db.query('SELECT * FROM customer_levels WHERE id = ? LIMIT 1', [levelId]);
+  if (!rows.length) notFound('customer_level_not_found');
+  const before = rows[0];
+
+  const sets = [];
+  const params = [];
+  let nextName = null;
+  if (payload.name !== undefined) {
+    nextName = str(payload.name, { required: true, max: 80, field: 'name' });
+    sets.push('name = ?');
+    params.push(nextName);
+  }
+  if (payload.name_en !== undefined) {
+    sets.push('name_en = ?');
+    params.push(str(payload.name_en, { max: 120, field: 'name_en' }));
+  }
+  if (payload.name_km !== undefined) {
+    sets.push('name_km = ?');
+    params.push(str(payload.name_km, { max: 120, field: 'name_km' }));
+  }
+  if (payload.description !== undefined) {
+    sets.push('description = ?');
+    params.push(str(payload.description, { max: 500, field: 'description' }));
+  }
+  if (payload.description_zh !== undefined) {
+    sets.push('description_zh = ?');
+    params.push(str(payload.description_zh, { max: 500, field: 'description_zh' }));
+  }
+  if (payload.description_en !== undefined) {
+    sets.push('description_en = ?');
+    params.push(str(payload.description_en, { max: 500, field: 'description_en' }));
+  }
+  if (payload.description_km !== undefined) {
+    sets.push('description_km = ?');
+    params.push(str(payload.description_km, { max: 500, field: 'description_km' }));
+  }
+  if (payload.min_score !== undefined || payload.max_score !== undefined) {
+    const minScore = payload.min_score !== undefined
+      ? optionalInt(payload.min_score, 0, 100, 'invalid_score_range') : before.min_score;
+    const maxScore = payload.max_score !== undefined
+      ? optionalInt(payload.max_score, 0, 100, 'invalid_score_range') : before.max_score;
+    if (minScore !== null && maxScore !== null && Number(minScore) > Number(maxScore)) {
+      badRequest('invalid_score_range');
+    }
+    if (payload.min_score !== undefined) { sets.push('min_score = ?'); params.push(minScore); }
+    if (payload.max_score !== undefined) { sets.push('max_score = ?'); params.push(maxScore); }
+  }
+  if (payload.recommended_package !== undefined) {
+    sets.push('recommended_package = ?');
+    params.push(str(payload.recommended_package, { max: 80, field: 'recommended_package' }));
+  }
+  if (payload.response_hours !== undefined) {
+    sets.push('response_hours = ?');
+    params.push(optionalInt(payload.response_hours, 0, 720, 'invalid_response_hours'));
+  }
+  if (payload.schedule_policy !== undefined) {
+    sets.push('schedule_policy = ?');
+    params.push(str(payload.schedule_policy, { max: 255, field: 'schedule_policy' }));
+  }
+  if (payload.sort !== undefined) {
+    sets.push('sort = ?');
+    params.push(Number.isFinite(Number(payload.sort)) ? Math.trunc(Number(payload.sort)) : 0);
+  }
+  if (payload.status !== undefined) {
+    sets.push('status = ?');
+    params.push(levelStatus(payload.status, before.status));
+  }
+  if (!sets.length) badRequest('nothing_to_update');
+  params.push(levelId);
+
+  return withTransaction(db, async (conn) => {
+    if (nextName) {
+      const [dup] = await conn.query(
+        'SELECT id FROM customer_levels WHERE name = ? AND id <> ? LIMIT 1', [nextName, levelId]
+      );
+      if (dup.length) conflict('customer_level_exists');
+    }
+    await conn.query(`UPDATE customer_levels SET ${sets.join(', ')} WHERE id = ?`, params);
+    // 名称冗余在客户档案上，改名时同步，保证列表/详情展示一致
+    if (nextName) {
+      await conn.query(
+        'UPDATE customers SET customer_level_name = ? WHERE customer_level_id = ?', [nextName, levelId]
+      );
+    }
+    const [afterRows] = await conn.query('SELECT * FROM customer_levels WHERE id = ?', [levelId]);
+    await record(conn, {
+      module: 'project', entity: 'customer_level', entityId: levelId,
+      action: 'update', actor: { id: user.id, name: user.name }, before, after: afterRows[0],
+    });
+    return afterRows[0];
+  });
+}
+
+async function deleteCustomerLevel(db, id, user) {
+  const levelId = parseId(id);
+  if (!levelId) notFound('customer_level_not_found');
+  const [rows] = await db.query('SELECT * FROM customer_levels WHERE id = ? LIMIT 1', [levelId]);
+  if (!rows.length) notFound('customer_level_not_found');
+  const [[{ total }]] = await db.query(
+    'SELECT COUNT(*) AS total FROM customers WHERE customer_level_id = ?', [levelId]
+  );
+  if (Number(total) > 0) conflict('customer_level_in_use');
+  await withTransaction(db, async (conn) => {
+    await conn.query('DELETE FROM customer_levels WHERE id = ?', [levelId]);
+    await record(conn, {
+      module: 'project', entity: 'customer_level', entityId: levelId,
+      action: 'delete', actor: { id: user.id, name: user.name }, before: rows[0],
+    });
+  });
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// 线索
+// ---------------------------------------------------------------------------
+const LEAD_STATUS = ['new', 'following', 'converted', 'lost'];
+
+function leadStatusOf(value, fallback = 'new') {
+  const status = str(value, { max: 20 });
+  return LEAD_STATUS.includes(status) ? status : fallback;
+}
+
+async function getLeadRaw(db, id) {
+  const leadId = parseId(id);
+  if (!leadId) notFound('lead_not_found');
+  const [rows] = await db.query('SELECT * FROM leads WHERE id = ? LIMIT 1', [leadId]);
+  if (!rows.length) notFound('lead_not_found');
+  return rows[0];
+}
+
+/** 负责人必须是本门店的店长/店员；店员只能把线索指定给本人。 */
+async function resolveLeadOwner(db, payload, user) {
+  let ownerId = parseId(payload.owner_user_id);
+  if (user.role === 'store_clerk') ownerId = user.id;
+  else if (!ownerId) ownerId = user.id;
+  const [rows] = await db.query(
+    "SELECT id, name, store_id, role FROM users WHERE id = ? AND status = 'active' LIMIT 1", [ownerId]
+  );
+  if (!rows.length) badRequest('lead_owner_not_found');
+  const owner = rows[0];
+  if (!['store_manager', 'store_clerk'].includes(owner.role)) badRequest('invalid_lead_owner');
+  if (user.role === 'store_manager' && Number(owner.store_id) !== Number(user.store_id)) {
+    fail('store_forbidden', 403);
+  }
+  return owner;
+}
+
+async function listLeads(db, query, user) {
+  const { page, pageSize, offset } = pageParams(query);
+  const filter = leadFilter(user, 'l');
+  const where = [];
+  const params = [];
+  if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
+  if (query.status) { where.push('l.status = ?'); params.push(String(query.status)); }
+  if (query.owner_user_id) { where.push('l.owner_user_id = ?'); params.push(Number(query.owner_user_id)); }
+  if (query.store_id && isAdmin(user)) { where.push('l.store_id = ?'); params.push(Number(query.store_id)); }
+  if (query.keyword) {
+    where.push('(l.lead_no LIKE ? OR l.contact_name LIKE ? OR l.phone LIKE ? OR l.intent LIKE ?)');
+    const like = `%${query.keyword}%`;
+    params.push(like, like, like, like);
+  }
+  const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 'l.id', lead_no: 'l.lead_no', contact_name: 'l.contact_name', phone: 'l.phone',
+    status: 'l.status', owner_user_name: 'l.owner_user_name', created_at: 'l.created_at',
+  }, 'l.id DESC');
+  const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM leads l ${clause}`, params);
+  const [items] = await db.query(
+    `SELECT l.*, s.name AS store_name, c.code AS customer_code
+     FROM leads l
+     LEFT JOIN stores s ON s.id = l.store_id
+     LEFT JOIN customers c ON c.id = l.customer_id
+     ${clause} ${order} LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+  return paged(items, total, page, pageSize);
+}
+
+async function listLeadOwners(db, user) {
+  const params = [];
+  let storeWhere = '';
+  if (!isAdmin(user)) { storeWhere = 'AND u.store_id = ?'; params.push(user.store_id); }
+  const [items] = await db.query(
+    `SELECT u.id, u.name, u.username, u.role, u.store_id, s.name AS store_name
+     FROM users u LEFT JOIN stores s ON s.id = u.store_id
+     WHERE u.role IN ('store_manager','store_clerk') AND u.status = 'active' ${storeWhere}
+     ORDER BY u.id`, params
+  );
+  return { items };
+}
+
+async function createLead(db, payload, user) {
+  const contactName = str(payload.contact_name, { required: true, max: 120, field: 'contact_name' });
+  const phone = str(payload.phone, { max: 40 });
+  const intent = str(payload.intent, { max: 1000, field: 'intent' });
+  const status = leadStatusOf(payload.status);
+  if (status === 'converted') badRequest('lead_convert_required');
+  const remark = str(payload.remark, { max: 500 });
+
+  return withTransaction(db, async (conn) => {
+    const owner = await resolveLeadOwner(conn, payload, user);
+    const storeId = owner.store_id || (isAdmin(user) && payload.store_id ? Number(payload.store_id) : user.store_id);
+    if (!storeId) badRequest('store_required');
+    const leadNo = await nextCode(conn, 'lead', 'LD', { period: dayPeriod(), separator: '-', width: 4 });
+    const [inserted] = await conn.query(
+      `INSERT INTO leads
+       (lead_no, store_id, contact_name, phone, intent, status, owner_user_id, owner_user_name,
+        remark, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      [leadNo, storeId, contactName, phone, intent, status, owner.id, owner.name,
+        remark, user.id, user.name]
+    );
+    const [rows] = await conn.query('SELECT * FROM leads WHERE id = ?', [inserted.insertId]);
+    await record(conn, {
+      module: 'project', entity: 'lead', entityId: inserted.insertId,
+      action: 'create', actor: { id: user.id, name: user.name }, after: rows[0],
+    });
+    return rows[0];
+  });
+}
+
+async function getLeadDetail(db, id, user) {
+  const lead = await getLeadRaw(db, id);
+  assertLead(user, lead);
+  const [followups] = await db.query(
+    `SELECT id, content, status, next_follow_at, created_by, created_by_name, created_at
+     FROM lead_followups WHERE lead_id = ? ORDER BY id DESC`, [lead.id]
+  );
+  const [stores] = lead.store_id
+    ? await db.query('SELECT name FROM stores WHERE id = ? LIMIT 1', [lead.store_id])
+    : [[]];
+  let customer = null;
+  if (lead.customer_id) {
+    const [rows] = await db.query(
+      'SELECT id, code, name, phone FROM customers WHERE id = ? LIMIT 1', [lead.customer_id]
+    );
+    customer = rows[0] || null;
+  }
+  return {
+    lead: { ...lead, store_name: stores[0] ? stores[0].name : null },
+    followups,
+    customer,
+  };
+}
+
+async function updateLead(db, id, payload, user) {
+  const lead = await getLeadRaw(db, id);
+  assertLead(user, lead);
+  if (lead.status === 'converted') fail('lead_already_converted', 409);
+
+  const sets = [];
+  const params = [];
+  if (payload.contact_name !== undefined) {
+    sets.push('contact_name = ?');
+    params.push(str(payload.contact_name, { required: true, max: 120, field: 'contact_name' }));
+  }
+  if (payload.phone !== undefined) {
+    sets.push('phone = ?');
+    params.push(str(payload.phone, { max: 40 }));
+  }
+  if (payload.intent !== undefined) {
+    sets.push('intent = ?');
+    params.push(str(payload.intent, { max: 1000, field: 'intent' }));
+  }
+  if (payload.status !== undefined) {
+    const status = leadStatusOf(payload.status, lead.status);
+    if (status === 'converted') badRequest('lead_convert_required');
+    sets.push('status = ?');
+    params.push(status);
+  }
+  if (payload.owner_user_id !== undefined) {
+    if (user.role === 'store_clerk' && Number(payload.owner_user_id) !== Number(lead.owner_user_id)) {
+      fail('lead_owner_change_forbidden', 403);
+    }
+    const owner = await resolveLeadOwner(db, payload, user);
+    sets.push('owner_user_id = ?', 'owner_user_name = ?');
+    params.push(owner.id, owner.name);
+    // 管理员跨门店指派时同步线索归属门店，保证数据权限一致
+    if (isAdmin(user) && owner.store_id) {
+      sets.push('store_id = ?');
+      params.push(owner.store_id);
+    }
+  }
+  if (payload.remark !== undefined) {
+    sets.push('remark = ?');
+    params.push(str(payload.remark, { max: 500 }));
+  }
+  if (!sets.length) badRequest('nothing_to_update');
+  params.push(lead.id);
+
+  return withTransaction(db, async (conn) => {
+    await conn.query(`UPDATE leads SET ${sets.join(', ')} WHERE id = ?`, params);
+    const [afterRows] = await conn.query('SELECT * FROM leads WHERE id = ?', [lead.id]);
+    await record(conn, {
+      module: 'project', entity: 'lead', entityId: lead.id,
+      action: 'update', actor: { id: user.id, name: user.name }, before: lead, after: afterRows[0],
+    });
+    return afterRows[0];
+  });
+}
+
+async function addLeadFollowup(db, id, payload, user) {
+  const lead = await getLeadRaw(db, id);
+  assertLead(user, lead);
+  if (lead.status === 'converted') fail('lead_already_converted', 409);
+
+  const content = str(payload.content, { required: true, max: 1000, field: 'content' });
+  const nextFollowAt = str(payload.next_follow_at, { max: 20 });
+  let status = null;
+  if (payload.status !== undefined) {
+    status = leadStatusOf(payload.status, lead.status);
+    if (status === 'converted') badRequest('lead_convert_required');
+  }
+
+  return withTransaction(db, async (conn) => {
+    const [inserted] = await conn.query(
+      `INSERT INTO lead_followups (lead_id, content, status, next_follow_at, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?)`,
+      [lead.id, content, status, nextFollowAt, user.id, user.name]
+    );
+    if (status && status !== lead.status) {
+      await conn.query('UPDATE leads SET status = ? WHERE id = ?', [status, lead.id]);
+    }
+    await record(conn, {
+      module: 'project', entity: 'lead', entityId: lead.id, action: 'followup',
+      actor: { id: user.id, name: user.name },
+      after: { followup_id: inserted.insertId, status: status || lead.status, next_follow_at: nextFollowAt },
+    });
+    return { id: inserted.insertId, status: status || lead.status };
+  });
+}
+
+/** 线索转客户：同一事务内建档并回写线索状态，保证不会重复转客户。 */
+async function convertLeadToCustomer(db, id, payload, user) {
+  const lead = await getLeadRaw(db, id);
+  assertLead(user, lead);
+  if (lead.status === 'converted') fail('lead_already_converted', 409);
+
+  return withTransaction(db, async (conn) => {
+    const [locked] = await conn.query('SELECT * FROM leads WHERE id = ? FOR UPDATE', [lead.id]);
+    if (!locked.length) notFound('lead_not_found');
+    const current = locked[0];
+    if (current.status === 'converted') fail('lead_already_converted', 409);
+
+    const storeId = current.store_id || user.store_id;
+    if (!storeId) badRequest('store_required');
+    const name = str(payload.name, { max: 120 }) || current.contact_name;
+    const score = hasScoreInput(payload) ? scorePayload(payload) : null;
+    const level = score
+      ? await resolveLevelByScore(conn, score.total_score)
+      : await resolveCustomerLevel(conn, payload.customer_level_id);
+    const customerType = tagValue(payload, 'customer_type', CUSTOMER_TYPES, {}, 'invalid_customer_type');
+    const gridType = tagValue(payload, 'grid_type', GRID_TYPES, {}, 'invalid_grid_type');
+    const riskLevel = tagValue(payload, 'risk_level', RISK_LEVELS, {}, 'invalid_risk_level');
+    const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
+    const [inserted] = await conn.query(
+      `INSERT INTO customers
+       (code, store_id, name, phone, email, address, source, customer_level_id, customer_level_name,
+        score_scale, score_urgency, score_payment, score_difficulty, total_score,
+        customer_type, grid_type, risk_level, owner_user_id, owner_user_name, created_by, created_by_name, remark)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [code, storeId, name, current.phone || null, str(payload.email, { max: 120 }),
+        str(payload.address, { max: 255 }), 'lead', level.id, level.name,
+        score ? score.score_scale : null, score ? score.score_urgency : null,
+        score ? score.score_payment : null, score ? score.score_difficulty : null,
+        score ? score.total_score : null,
+        customerType, gridType, riskLevel,
+        current.owner_user_id || user.id, current.owner_user_name || user.name,
+        current.owner_user_id || user.id, current.owner_user_name || user.name,
+        str(payload.remark, { max: 500 })]
+    );
+    await conn.query(
+      "UPDATE leads SET status = 'converted', customer_id = ?, converted_at = NOW() WHERE id = ?",
+      [inserted.insertId, current.id]
+    );
+    await conn.query(
+      `INSERT INTO lead_followups (lead_id, content, status, created_by, created_by_name)
+       VALUES (?,?,?,?,?)`,
+      [current.id, `线索已转为客户 ${code}`, 'converted', user.id, user.name]
+    );
+    await record(conn, {
+      module: 'project', entity: 'lead', entityId: current.id, action: 'convert',
+      actor: { id: user.id, name: user.name },
+      before: { status: current.status },
+      after: { status: 'converted', customer_id: inserted.insertId, customer_code: code },
+    });
+    await record(conn, {
+      module: 'project', entity: 'customer', entityId: inserted.insertId, action: 'create',
+      actor: { id: user.id, name: user.name },
+      after: { code, name, source: 'lead', lead_id: Number(current.id) },
+    });
+    return {
+      lead_id: Number(current.id), status: 'converted',
+      customer_id: inserted.insertId, customer_code: code, customer_name: name,
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -959,6 +1886,11 @@ module.exports = {
   STATUS,
   listCustomers, createCustomer, updateCustomer, deleteCustomer, getCustomerOrders,
   requestCustomerDelete, listCustomerDeleteRequests, reviewCustomerDeleteRequest,
+  listCustomerOwners,
+  listCustomerLevelChangeRequests, reviewCustomerLevelChangeRequest,
+  listCustomerOwnerChangeRequests, reviewCustomerOwnerChangeRequest,
+  listCustomerLevels, customerLevelOptions, createCustomerLevel, updateCustomerLevel, deleteCustomerLevel,
+  listLeads, listLeadOwners, createLead, getLeadDetail, updateLead, addLeadFollowup, convertLeadToCustomer,
   listProjects, getProjectRaw, getProject, getProjectByNo, getProjectBundle, createFromOrder,
   createOpportunity, updateProjectBasics,
   saveSurvey, submitSurvey,

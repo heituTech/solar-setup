@@ -3,8 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import {
-  ArrowDown, Bell, Box, Expand, Fold, Goods, Grid, Key, Lock,
-  MagicStick, Odometer, Shop, SwitchButton, Tickets, Tools, User, UserFilled, Wallet,
+  Aim, ArrowDown, Bell, Box, Expand, Fold, Goods, Grid, Key, Lock,
+  MagicStick, Odometer, PriceTag, Shop, SwitchButton, Tickets, Tools, User, UserFilled, Wallet,
 } from '@element-plus/icons-vue';
 import { useAuthStore } from '@/stores/auth';
 import { get, post } from '@/api/client';
@@ -38,6 +38,8 @@ const ROLE_LABEL = {
 const MENUS = [
   { path: '/dashboard', label: '概览', icon: Odometer, perm: 'page:dashboard' },
   { path: '/customers', label: '客户档案', icon: User, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customers' },
+  { path: '/customer-levels', label: '客户分级', icon: PriceTag, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customer-levels' },
+  { path: '/leads', label: '线索管理', icon: Aim, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:leads' },
   { path: '/sales', label: '门店销售', icon: Shop, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
   { path: '/projects', label: '项目工单', icon: Tickets, perm: 'page:projects' },
   { path: '/aftersales', label: '售后服务', icon: Tools, perm: 'page:aftersales' },

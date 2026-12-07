@@ -61,8 +61,52 @@ function assertProject(user, project) {
   }
 }
 
+/**
+ * 线索级过滤条件（线索表别名默认 l）：
+ *   - 管理员：全部
+ *   - 店长：本门店
+ *   - 门店店员：本门店且本人负责或本人创建
+ *   - 其他角色：不可见
+ */
+function leadFilter(user, alias = 'l') {
+  if (isAdmin(user)) return { sql: '', params: [] };
+  if (user.role === 'store_manager') return { sql: `${alias}.store_id = ?`, params: [user.store_id] };
+  if (user.role === 'store_clerk') {
+    return {
+      sql: `${alias}.store_id = ? AND (${alias}.owner_user_id = ? OR ${alias}.created_by = ?)`,
+      params: [user.store_id, user.id, user.id],
+    };
+  }
+  return { sql: '1 = 0', params: [] };
+}
+
+function canAccessLead(user, lead) {
+  if (!user || !lead) return false;
+  if (isAdmin(user)) return true;
+  if (user.role === 'store_manager') return Number(lead.store_id) === Number(user.store_id);
+  if (user.role === 'store_clerk') {
+    return Number(lead.store_id) === Number(user.store_id)
+      && (Number(lead.owner_user_id) === Number(user.id) || Number(lead.created_by) === Number(user.id));
+  }
+  return false;
+}
+
+function assertLead(user, lead) {
+  if (!canAccessLead(user, lead)) {
+    const error = new Error('lead_forbidden');
+    error.status = 403;
+    error.details = {
+      role: user && user.role, user_id: user && user.id,
+      lead_id: lead && lead.id, store_id: lead && lead.store_id,
+      owner_user_id: lead && lead.owner_user_id,
+    };
+    throw error;
+  }
+}
+
 module.exports = {
   STORE_ROLES, ENGINEER_ROLES,
   isAdmin, isStoreRole, isEngineer, isCaptain,
   storeFilter, assertStore, projectFilter, canAccessProject, assertProject,
+  leadFilter, canAccessLead, assertLead,
 };

@@ -60,7 +60,26 @@ async function getProjectDetail(ctx) {
 }
 
 async function updateCustomer(ctx) {
-  ctx.body = await projectService.updateCustomer(ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user);
+  const result = await projectService.updateCustomer(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
+  );
+  if (result.level_change_requested) {
+    await notificationService.dispatch(ctx.app, {
+      roles: ['store_manager'], storeId: result.store_id,
+      title: '客户分级变更申请（待店长审批）',
+      content: `${ctx.state.user.name} 申请将客户「${result.name}」的分级调整为 ${result.level_request_target_name || result.customer_level_name}`,
+      type: 'approval', bizType: 'customer_level_change_request', bizId: result.level_request_id || result.id,
+    });
+  }
+  if (result.owner_change_requested) {
+    await notificationService.dispatch(ctx.app, {
+      roles: ['admin'],
+      title: '客户所属销售变更申请（待管理员审批）',
+      content: `${ctx.state.user.name} 申请将客户「${result.name}」的所属销售调整为 ${result.owner_request_target_name || '-'}`,
+      type: 'approval', bizType: 'customer_owner_change_request', bizId: result.owner_request_id || result.id,
+    });
+  }
+  ctx.body = result;
 }
 
 async function deleteCustomer(ctx) {
@@ -75,17 +94,84 @@ async function listCustomers(ctx) {
   ctx.body = await projectService.listCustomers(ctx.app.db, ctx.query, ctx.state.user);
 }
 
+async function listCustomerLevels(ctx) {
+  ctx.body = await projectService.listCustomerLevels(ctx.app.db, ctx.query);
+}
+
+async function customerLevelOptions(ctx) {
+  ctx.body = await projectService.customerLevelOptions(ctx.app.db);
+}
+
+async function createCustomerLevel(ctx) {
+  ctx.body = await projectService.createCustomerLevel(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+  ctx.status = 201;
+}
+
+async function updateCustomerLevel(ctx) {
+  ctx.body = await projectService.updateCustomerLevel(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function deleteCustomerLevel(ctx) {
+  ctx.body = await projectService.deleteCustomerLevel(ctx.app.db, ctx.params.id, ctx.state.user);
+}
+
+async function listLeads(ctx) {
+  ctx.body = await projectService.listLeads(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+async function listLeadOwners(ctx) {
+  ctx.body = await projectService.listLeadOwners(ctx.app.db, ctx.state.user);
+}
+
+async function createLead(ctx) {
+  ctx.body = await projectService.createLead(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+  ctx.status = 201;
+}
+
+async function getLeadDetail(ctx) {
+  ctx.body = await projectService.getLeadDetail(ctx.app.db, ctx.params.id, ctx.state.user);
+}
+
+async function updateLead(ctx) {
+  ctx.body = await projectService.updateLead(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function addLeadFollowup(ctx) {
+  ctx.body = await projectService.addLeadFollowup(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
+  );
+  ctx.status = 201;
+}
+
+async function convertLead(ctx) {
+  ctx.body = await projectService.convertLeadToCustomer(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
+  );
+}
+
 async function requestCustomerDelete(ctx) {
   const user = ctx.state.user;
   const result = await projectService.requestCustomerDelete(
     ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, user
   );
   const content = `${user.name} 申请删除客户「${result.customer_name}」`;
-  await notificationService.dispatch(ctx.app, {
-    roles: ['store_manager'], storeId: result.store_id,
-    title: '客户删除申请（待店长审批）', content, type: 'approval',
-    bizType: 'customer_delete_request', bizId: result.id,
-  });
+  if (result.status === 'pending_admin') {
+    await notificationService.dispatch(ctx.app, {
+      roles: ['admin'],
+      title: '客户删除申请（待管理员审批）', content, type: 'approval',
+      bizType: 'customer_delete_request', bizId: result.id,
+    });
+  } else {
+    await notificationService.dispatch(ctx.app, {
+      roles: ['store_manager'], storeId: result.store_id,
+      title: '客户删除申请（待店长审批）', content, type: 'approval',
+      bizType: 'customer_delete_request', bizId: result.id,
+    });
+  }
   ctx.status = 201;
   ctx.body = result;
 }
@@ -133,6 +219,70 @@ async function rejectCustomerDeleteRequest(ctx) {
     title: '客户删除申请已驳回',
     content: `您申请删除的客户「${result.customer_name}」已被驳回${remark ? `：${remark}` : ''}`,
     type: 'approval', bizType: 'customer_delete_request', bizId: result.id,
+  });
+  ctx.body = result;
+}
+
+async function listCustomerOwners(ctx) {
+  ctx.body = await projectService.listCustomerOwners(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+async function listCustomerLevelChangeRequests(ctx) {
+  ctx.body = await projectService.listCustomerLevelChangeRequests(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+async function approveCustomerLevelChangeRequest(ctx) {
+  const result = await projectService.reviewCustomerLevelChangeRequest(
+    ctx.app.db, Number(ctx.params.id), true, ctx.request.body || {}, ctx.state.user
+  );
+  await notificationService.dispatch(ctx.app, {
+    userIds: [result.requested_by],
+    title: '客户分级变更申请已通过',
+    content: `客户「${result.customer_name}」的分级已调整为 ${result.new_level_name}`,
+    type: 'approval', bizType: 'customer_level_change_request', bizId: result.id,
+  });
+  ctx.body = result;
+}
+
+async function rejectCustomerLevelChangeRequest(ctx) {
+  const result = await projectService.reviewCustomerLevelChangeRequest(
+    ctx.app.db, Number(ctx.params.id), false, ctx.request.body || {}, ctx.state.user
+  );
+  await notificationService.dispatch(ctx.app, {
+    userIds: [result.requested_by],
+    title: '客户分级变更申请已驳回',
+    content: `客户「${result.customer_name}」的分级变更申请已被驳回`,
+    type: 'approval', bizType: 'customer_level_change_request', bizId: result.id,
+  });
+  ctx.body = result;
+}
+
+async function listCustomerOwnerChangeRequests(ctx) {
+  ctx.body = await projectService.listCustomerOwnerChangeRequests(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+async function approveCustomerOwnerChangeRequest(ctx) {
+  const result = await projectService.reviewCustomerOwnerChangeRequest(
+    ctx.app.db, Number(ctx.params.id), true, ctx.request.body || {}, ctx.state.user
+  );
+  await notificationService.dispatch(ctx.app, {
+    userIds: [result.requested_by],
+    title: '客户所属销售变更申请已通过',
+    content: `客户「${result.customer_name}」的所属销售已调整为 ${result.new_owner_name}`,
+    type: 'approval', bizType: 'customer_owner_change_request', bizId: result.id,
+  });
+  ctx.body = result;
+}
+
+async function rejectCustomerOwnerChangeRequest(ctx) {
+  const result = await projectService.reviewCustomerOwnerChangeRequest(
+    ctx.app.db, Number(ctx.params.id), false, ctx.request.body || {}, ctx.state.user
+  );
+  await notificationService.dispatch(ctx.app, {
+    userIds: [result.requested_by],
+    title: '客户所属销售变更申请已驳回',
+    content: `客户「${result.customer_name}」的所属销售变更申请已被驳回`,
+    type: 'approval', bizType: 'customer_owner_change_request', bizId: result.id,
   });
   ctx.body = result;
 }
@@ -270,11 +420,40 @@ function mount(router, app) {
   router.patch('/pv/api/erp/project/customers/:id', app.auth, storeTeam, updateCustomer);
   router.delete('/pv/api/erp/project/customers/:id', app.auth, roles('admin'), deleteCustomer);
 
-  // 客户删除申请与审批（店员申请，店长/管理员审批）
-  router.post('/pv/api/erp/project/customers/:id/delete-request', app.auth, roles('store_clerk'), requestCustomerDelete);
+  // 客户删除申请与审批（店员/店长申请，店员需店长+管理员，店长需管理员）
+  router.post('/pv/api/erp/project/customers/:id/delete-request', app.auth, roles('store_clerk', 'store_manager'), requestCustomerDelete);
   router.get('/pv/api/erp/project/customer-delete-requests', app.auth, managers, listCustomerDeleteRequests);
   router.post('/pv/api/erp/project/customer-delete-requests/:id/approve', app.auth, managers, approveCustomerDeleteRequest);
   router.post('/pv/api/erp/project/customer-delete-requests/:id/reject', app.auth, managers, rejectCustomerDeleteRequest);
+
+  // 客户所属销售候选
+  router.get('/pv/api/erp/project/customer-owners', app.auth, storeTeam, listCustomerOwners);
+
+  // 客户分级变更审批（店员申请，店长审批；管理员可审批全部）
+  router.get('/pv/api/erp/project/customer-level-change-requests', app.auth, managers, listCustomerLevelChangeRequests);
+  router.post('/pv/api/erp/project/customer-level-change-requests/:id/approve', app.auth, managers, approveCustomerLevelChangeRequest);
+  router.post('/pv/api/erp/project/customer-level-change-requests/:id/reject', app.auth, managers, rejectCustomerLevelChangeRequest);
+
+  // 客户所属销售变更审批（店长申请，管理员审批）
+  router.get('/pv/api/erp/project/customer-owner-change-requests', app.auth, roles('admin'), listCustomerOwnerChangeRequests);
+  router.post('/pv/api/erp/project/customer-owner-change-requests/:id/approve', app.auth, roles('admin'), approveCustomerOwnerChangeRequest);
+  router.post('/pv/api/erp/project/customer-owner-change-requests/:id/reject', app.auth, roles('admin'), rejectCustomerOwnerChangeRequest);
+
+  // 客户分级：店员/店长只读，仅管理员可新增、修改、删除
+  router.get('/pv/api/erp/project/customer-levels', app.auth, storeTeam, listCustomerLevels);
+  router.get('/pv/api/erp/project/customer-levels/options', app.auth, storeTeam, customerLevelOptions);
+  router.post('/pv/api/erp/project/customer-levels', app.auth, roles('admin'), createCustomerLevel);
+  router.patch('/pv/api/erp/project/customer-levels/:id', app.auth, roles('admin'), updateCustomerLevel);
+  router.delete('/pv/api/erp/project/customer-levels/:id', app.auth, roles('admin'), deleteCustomerLevel);
+
+  // 线索：门店/负责人数据权限；跟进记录 + 转客户
+  router.get('/pv/api/erp/project/leads', app.auth, storeTeam, listLeads);
+  router.get('/pv/api/erp/project/leads/owners', app.auth, storeTeam, listLeadOwners);
+  router.post('/pv/api/erp/project/leads', app.auth, storeTeam, createLead);
+  router.get('/pv/api/erp/project/leads/:id', app.auth, storeTeam, getLeadDetail);
+  router.patch('/pv/api/erp/project/leads/:id', app.auth, storeTeam, updateLead);
+  router.post('/pv/api/erp/project/leads/:id/followups', app.auth, storeTeam, addLeadFollowup);
+  router.post('/pv/api/erp/project/leads/:id/convert', app.auth, storeTeam, convertLead);
 
   router.get('/pv/api/erp/project/projects', app.auth, listProjects);
   router.get('/pv/api/erp/project/dashboard', app.auth, dashboard);

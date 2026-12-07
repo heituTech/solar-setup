@@ -1,0 +1,240 @@
+<script setup>
+import { reactive, ref } from 'vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { get, post, patch, del } from '@/api/client';
+import { useAuthStore } from '@/stores/auth';
+import { state, t } from '@/i18n';
+import ScrollTable from '@/components/ScrollTable.vue';
+
+const auth = useAuthStore();
+const tableRef = ref(null);
+const filters = reactive({ keyword: '', status: '' });
+const dialog = ref(false);
+const editingId = ref(null);
+const saving = ref(false);
+const form = ref({});
+
+function fetchPage({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
+  if (filters.status) params.set('status', filters.status);
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/project/customer-levels?${params.toString()}`);
+}
+
+function load() { tableRef.value?.reload(); }
+
+// 分级名称随界面语言切换：中 / 英 / 高棉
+function levelName(row) {
+  if (String(state.locale).startsWith('km')) return row.name_km || row.name;
+  if (String(state.locale).startsWith('en')) return row.name_en || row.name;
+  return row.name;
+}
+
+// 分级描述随界面语言切换：中 / 英 / 高棉
+function levelDescription(row) {
+  if (String(state.locale).startsWith('km')) return row.description_km || row.description;
+  if (String(state.locale).startsWith('en')) return row.description || row.description_zh;
+  return row.description_zh || row.description;
+}
+
+function resetForm(row) {
+  form.value = {
+    name: row?.name || '',
+    name_en: row?.name_en || '',
+    name_km: row?.name_km || '',
+    description: row?.description || '',
+    description_zh: row?.description_zh || '',
+    description_km: row?.description_km || '',
+    min_score: row?.min_score ?? null,
+    max_score: row?.max_score ?? null,
+    recommended_package: row?.recommended_package || '',
+    response_hours: row?.response_hours ?? null,
+    schedule_policy: row?.schedule_policy || '',
+    sort: row?.sort ?? 0,
+    status: row?.status || 'active',
+  };
+}
+
+function openCreate() {
+  editingId.value = null;
+  resetForm(null);
+  dialog.value = true;
+}
+
+function openEdit(row) {
+  editingId.value = row.id;
+  resetForm(row);
+  dialog.value = true;
+}
+
+async function save() {
+  if (!String(form.value.name || '').trim()) return ElMessage.warning(t('请填写分级名称'));
+  if (form.value.min_score !== null && form.value.min_score !== undefined
+    && form.value.max_score !== null && form.value.max_score !== undefined
+    && Number(form.value.min_score) > Number(form.value.max_score)) {
+    return ElMessage.warning(t('最低分不能高于最高分'));
+  }
+  saving.value = true;
+  try {
+    if (editingId.value) await patch(`/project/customer-levels/${editingId.value}`, form.value);
+    else await post('/project/customer-levels', form.value);
+    ElMessage.success(t('已保存'));
+    dialog.value = false;
+    await load();
+  } catch (error) {
+    ElMessage.error(error.code === 'customer_level_exists' ? t('分级名称已存在') : (error.message || t('保存失败')));
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function remove(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认删除分级「{name}」？删除后不可恢复。', { name: row.name }),
+      t('删除分级'),
+      { confirmButtonText: t('确认删除'), cancelButtonText: t('取消'), type: 'warning' },
+    );
+  } catch { return; }
+  try {
+    await del(`/project/customer-levels/${row.id}`);
+    ElMessage.success(t('已删除'));
+    await load();
+  } catch (error) {
+    ElMessage.error(
+      error.code === 'customer_level_in_use'
+        ? t('该分级已被客户使用，无法删除')
+        : (error.message || t('删除失败')),
+    );
+  }
+}
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-header">
+      <div class="page-title">{{ $t('客户分级') }}</div>
+      <el-button v-if="auth.isAdmin" type="primary" @click="openCreate">+ {{ $t('新增分级') }}</el-button>
+    </div>
+    <div class="filters">
+      <el-input
+        v-model="filters.keyword"
+        :placeholder="$t('分级名称 / 描述 / 编码')"
+        clearable style="width:240px" @keyup.enter="load"
+      />
+      <el-select v-model="filters.status" clearable style="width:140px" :placeholder="$t('状态')" @change="load">
+        <el-option :label="$t('启用')" value="active" />
+        <el-option :label="$t('停用')" value="inactive" />
+      </el-select>
+      <el-button @click="load">{{ $t('查询') }}</el-button>
+    </div>
+
+    <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)">
+      <el-table-column prop="code" :label="$t('编码')" width="100" sortable="custom" />
+      <el-table-column prop="name" :label="$t('分级名称')" min-width="190" sortable="custom">
+        <template #default="{ row }">{{ levelName(row) }}</template>
+      </el-table-column>
+      <el-table-column :label="$t('分数区间')" width="110" align="center">
+        <template #default="{ row }">
+          {{ row.min_score !== null && row.min_score !== undefined ? `${row.min_score} - ${row.max_score}` : '-' }}
+        </template>
+      </el-table-column>
+      <el-table-column prop="recommended_package" :label="$t('推荐套餐')" width="110">
+        <template #default="{ row }">{{ row.recommended_package || '-' }}</template>
+      </el-table-column>
+      <el-table-column :label="$t('响应时长')" width="100" align="center">
+        <template #default="{ row }">{{ row.response_hours ? `${row.response_hours}h` : '-' }}</template>
+      </el-table-column>
+      <el-table-column :label="$t('分级描述')" min-width="320" class-name="col-desc">
+        <template #default="{ row }">{{ levelDescription(row) }}</template>
+      </el-table-column>
+      <el-table-column prop="customer_count" :label="$t('客户数量')" width="100" align="right" sortable="custom" />
+      <el-table-column prop="sort" :label="$t('排序')" width="90" align="right" sortable="custom" />
+      <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
+        <template #default="{ row }">
+          <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
+            {{ $t(row.status === 'active' ? '启用' : '停用') }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
+      <el-table-column v-if="auth.isAdmin" :label="$t('操作')" width="140" class-name="col-actions" fixed="right">
+        <template #default="{ row }">
+          <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
+          <el-button size="small" text type="danger" @click="remove(row)">{{ $t('删除') }}</el-button>
+        </template>
+      </el-table-column>
+    </ScrollTable>
+
+    <el-dialog v-model="dialog" :title="$t(editingId ? '编辑分级' : '新增分级')" width="640px">
+      <el-form label-position="top">
+        <el-form-item :label="$t('分级名称')" required>
+          <el-input v-model="form.name" :placeholder="$t('例如：A级高价值重点客户')" maxlength="80" />
+        </el-form-item>
+        <el-form-item :label="$t('英文名称')">
+          <el-input v-model="form.name_en" placeholder="Grade A - High-Value Key Customer" maxlength="120" />
+        </el-form-item>
+        <el-form-item :label="$t('高棉语名称')">
+          <el-input v-model="form.name_km" maxlength="120" />
+        </el-form-item>
+        <div class="range-row">
+          <el-form-item :label="$t('最低分')">
+            <el-input-number v-model="form.min_score" :min="0" :max="100" :precision="0" style="width:100%" />
+          </el-form-item>
+          <el-form-item :label="$t('最高分')">
+            <el-input-number v-model="form.max_score" :min="0" :max="100" :precision="0" style="width:100%" />
+          </el-form-item>
+          <el-form-item :label="$t('响应时长（小时）')">
+            <el-input-number v-model="form.response_hours" :min="0" :max="720" :precision="0" style="width:100%" />
+          </el-form-item>
+        </div>
+        <el-form-item :label="$t('推荐套餐')">
+          <el-input v-model="form.recommended_package" placeholder="Pro / Smart / Economic" maxlength="80" />
+        </el-form-item>
+        <el-form-item :label="$t('排期策略')">
+          <el-input v-model="form.schedule_policy" maxlength="255" />
+        </el-form-item>
+        <el-form-item :label="$t('中文描述')">
+          <el-input v-model="form.description_zh" type="textarea" :rows="2" maxlength="500" show-word-limit />
+        </el-form-item>
+        <el-form-item :label="$t('英文描述')">
+          <el-input
+            v-model="form.description"
+            type="textarea" :rows="2" maxlength="500" show-word-limit
+            placeholder="Priority survey and installation; Pro package recommended; 24-hour response; priority after-sales service."
+          />
+        </el-form-item>
+        <el-form-item :label="$t('高棉语描述')">
+          <el-input v-model="form.description_km" type="textarea" :rows="2" maxlength="500" show-word-limit />
+        </el-form-item>
+        <el-form-item :label="$t('排序')">
+          <el-input-number v-model="form.sort" :min="0" :precision="0" style="width:100%" />
+        </el-form-item>
+        <el-form-item :label="$t('状态')">
+          <el-select v-model="form.status" style="width:100%">
+            <el-option :label="$t('启用')" value="active" />
+            <el-option :label="$t('停用')" value="inactive" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" :loading="saving" @click="save">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.range-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 12px;
+}
+/* 分级描述完整展示，超长自动换行 */
+:deep(.el-table .col-desc .cell) {
+  white-space: pre-wrap !important;
+  word-break: break-word;
+  line-height: 1.5;
+}
+</style>

@@ -21,6 +21,8 @@ export const ROLE_LABEL = {
 };
 
 export const ORDER_STATUS = { draft: '草稿', confirmed: '已确认', cancelled: '已作废' };
+export const LEAD_STATUS = { new: '待跟进', following: '跟进中', converted: '已转客户', lost: '已流失' };
+export const LEAD_STATUS_TYPE = { new: 'info', following: 'warning', converted: 'success', lost: 'danger' };
 export const QUOTE_STATUS = { pending: '待审批', approved: '已通过', rejected: '已驳回' };
 export const ISSUE_STATUS = { draft: '待审批', approved: '已审批', issued: '已出库' };
 export const PAY_STATUS = { pending: '待收款', partial: '部分收款', paid: '已结清', void: '已作废' };

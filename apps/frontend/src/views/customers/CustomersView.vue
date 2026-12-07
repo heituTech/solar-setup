@@ -7,6 +7,7 @@ import { state, t } from '@/i18n';
 import { money, ORDER_STATUS, LEAD_STATUS } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
+import MarqueeButton from '@/components/MarqueeButton.vue';
 
 const auth = useAuthStore();
 const options = ref({ stores: [], levels: [] });
@@ -203,10 +204,10 @@ async function save() {
   }
 }
 function isOwnCustomer(row) {
-  return Number(row.created_by) === Number(auth.user?.id);
+  return Number(row.owner_user_id) === Number(auth.user?.id);
 }
 
-// 店员申请硬删除本人创建的客户档案
+// 店员申请硬删除所属销售为本人的客户档案
 async function requestDelete(row) {
   let reason;
   try {
@@ -408,11 +409,11 @@ onMounted(async () => {
   <div class="page">
     <div class="page-header">
       <div class="page-title">{{ $t('客户档案') }}</div>
-      <div>
-        <el-button v-if="auth.isManager" @click="openApprovals">{{ $t('删除审批') }}</el-button>
-        <el-button v-if="auth.isManager" @click="openLevelApprovals">{{ $t('分级审批') }}</el-button>
-        <el-button v-if="auth.isAdmin" @click="openOwnerApprovals">{{ $t('销售变更审批') }}</el-button>
-        <el-button type="primary" @click="openCreate">+ {{ $t('新增客户') }}</el-button>
+      <div class="header-actions">
+        <MarqueeButton v-if="auth.isManager" @click="openApprovals">{{ $t('删除审批') }}</MarqueeButton>
+        <MarqueeButton v-if="auth.isManager" @click="openLevelApprovals">{{ $t('分级审批') }}</MarqueeButton>
+        <MarqueeButton v-if="auth.isAdmin" @click="openOwnerApprovals">{{ $t('销售变更审批') }}</MarqueeButton>
+        <MarqueeButton type="primary" @click="openCreate">+ {{ $t('新增客户') }}</MarqueeButton>
       </div>
     </div>
     <div class="filters">
@@ -495,7 +496,7 @@ onMounted(async () => {
           </el-select>
         </el-form-item>
         <el-form-item
-          v-if="auth.isAdmin || (auth.isManager && editingId)"
+          v-if="auth.isManager"
           :label="$t('所属销售')"
           :required="auth.isAdmin"
         >
@@ -508,9 +509,6 @@ onMounted(async () => {
               :label="`${owner.name} (${$t(owner.role === 'store_manager' ? '店长' : '店员')})`"
             />
           </el-select>
-          <div v-if="auth.isManager && !auth.isAdmin" class="score-hint muted">
-            {{ $t('修改所属销售需管理员审批') }}
-          </div>
         </el-form-item>
         <el-form-item :label="$t('姓名')" required>
           <el-input v-model="form.name" />

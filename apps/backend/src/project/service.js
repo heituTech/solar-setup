@@ -56,6 +56,8 @@ async function listCustomers(db, query, user) {
   const where = [];
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
+  // 店员只能查询本人创建的客户档案；店长/管理员可查看全部
+  if (user.role === 'store_clerk') { where.push('c.created_by = ?'); params.push(user.id); }
   if (query.keyword) {
     where.push('(c.code LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)');
     const like = `%${query.keyword}%`;

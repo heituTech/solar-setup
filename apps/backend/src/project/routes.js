@@ -130,6 +130,10 @@ async function createLead(ctx) {
   ctx.status = 201;
 }
 
+async function claimLead(ctx) {
+  ctx.body = await projectService.claimLead(ctx.app.db, ctx.params.id, ctx.state.user);
+}
+
 async function getLeadDetail(ctx) {
   ctx.body = await projectService.getLeadDetail(ctx.app.db, ctx.params.id, ctx.state.user);
 }
@@ -450,6 +454,7 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/leads', app.auth, storeTeam, listLeads);
   router.get('/pv/api/erp/project/leads/owners', app.auth, storeTeam, listLeadOwners);
   router.post('/pv/api/erp/project/leads', app.auth, storeTeam, createLead);
+  router.post('/pv/api/erp/project/leads/:id/claim', app.auth, roles('store_clerk'), claimLead);
   router.get('/pv/api/erp/project/leads/:id', app.auth, storeTeam, getLeadDetail);
   router.patch('/pv/api/erp/project/leads/:id', app.auth, storeTeam, updateLead);
   router.post('/pv/api/erp/project/leads/:id/followups', app.auth, storeTeam, addLeadFollowup);

@@ -146,6 +146,9 @@ function resetForm(row) {
     owner_user_id: row?.owner_user_id || (auth.isAdmin ? null : auth.user?.id || null),
     phone: row?.phone || '',
     email: row?.email || '',
+    telegram: row?.telegram || '',
+    whatsapp: row?.whatsapp || '',
+    wechat: row?.wechat || '',
     address: row?.address || '',
     source: row?.source || 'store',
     customer_level_id: row?.customer_level_id || null,
@@ -457,6 +460,9 @@ onMounted(async () => {
         </template>
       </el-table-column>
       <el-table-column prop="email" :label="$t('邮箱')" min-width="180" sortable="custom" />
+      <el-table-column prop="telegram" :label="$t('Telegram')" min-width="140" sortable="custom" />
+      <el-table-column prop="whatsapp" :label="$t('WhatsApp')" min-width="140" sortable="custom" />
+      <el-table-column prop="wechat" :label="$t('WeChat')" min-width="140" sortable="custom" />
       <el-table-column prop="address" :label="$t('地址')" min-width="200" sortable="custom" />
       <el-table-column prop="source" :label="$t('来源')" width="110" sortable="custom">
         <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
@@ -558,6 +564,15 @@ onMounted(async () => {
         <el-form-item :label="$t('邮箱')">
           <el-input v-model="form.email" />
         </el-form-item>
+        <el-form-item :label="$t('Telegram')">
+          <el-input v-model="form.telegram" />
+        </el-form-item>
+        <el-form-item :label="$t('WhatsApp')">
+          <el-input v-model="form.whatsapp" />
+        </el-form-item>
+        <el-form-item :label="$t('WeChat')">
+          <el-input v-model="form.wechat" />
+        </el-form-item>
         <el-form-item :label="$t('地址')">
           <el-input v-model="form.address" />
         </el-form-item>
@@ -585,6 +600,9 @@ onMounted(async () => {
             <el-descriptions-item :label="$t('姓名')">{{ detail.customer.name }}</el-descriptions-item>
             <el-descriptions-item :label="$t('电话')">{{ detail.customer.phone || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('邮箱')">{{ detail.customer.email || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('Telegram')">{{ detail.customer.telegram || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('WhatsApp')">{{ detail.customer.whatsapp || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('WeChat')">{{ detail.customer.wechat || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('地址')">{{ detail.customer.address || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('客户分级')">{{ levelName(detail.customer) }}</el-descriptions-item>
             <el-descriptions-item :label="$t('所属销售')">{{ detail.customer.owner_user_name || '-' }}</el-descriptions-item>

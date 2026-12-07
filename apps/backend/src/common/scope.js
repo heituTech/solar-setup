@@ -65,7 +65,7 @@ function assertProject(user, project) {
  * 线索级过滤条件（线索表别名默认 l）：
  *   - 管理员：全部
  *   - 店长：本门店
- *   - 门店店员：本门店，本人负责/创建，或公共池待认领
+ *   - 门店店员：本门店，本人负责/创建，或待店员认领（不含待店长认领）
  *   - 其他角色：不可见
  */
 function leadFilter(user, alias = 'l') {
@@ -73,7 +73,8 @@ function leadFilter(user, alias = 'l') {
   if (user.role === 'store_manager') return { sql: `${alias}.store_id = ?`, params: [user.store_id] };
   if (user.role === 'store_clerk') {
     return {
-      sql: `${alias}.store_id = ? AND (${alias}.owner_user_id = ? OR ${alias}.created_by = ? OR ${alias}.owner_user_id IS NULL)`,
+      sql: `${alias}.store_id = ? AND (${alias}.owner_user_id = ? OR ${alias}.created_by = ?`
+        + ` OR (${alias}.owner_user_id IS NULL AND ${alias}.claim_stage = 'clerk'))`,
       params: [user.store_id, user.id, user.id],
     };
   }
@@ -85,9 +86,11 @@ function canAccessLead(user, lead) {
   if (isAdmin(user)) return true;
   if (user.role === 'store_manager') return Number(lead.store_id) === Number(user.store_id);
   if (user.role === 'store_clerk') {
-    return Number(lead.store_id) === Number(user.store_id)
-      && (lead.owner_user_id === null || lead.owner_user_id === undefined
-        || Number(lead.owner_user_id) === Number(user.id) || Number(lead.created_by) === Number(user.id));
+    if (Number(lead.store_id) !== Number(user.store_id)) return false;
+    if (Number(lead.owner_user_id) === Number(user.id)) return true;
+    if (Number(lead.created_by) === Number(user.id)) return true;
+    const stage = lead.claim_stage || (lead.owner_user_id ? 'claimed' : 'clerk');
+    return (lead.owner_user_id === null || lead.owner_user_id === undefined) && stage === 'clerk';
   }
   return false;
 }

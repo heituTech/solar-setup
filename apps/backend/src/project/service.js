@@ -77,6 +77,9 @@ async function listCustomers(db, query, user) {
     phone: 'c.phone',
     email: 'c.email',
     address: 'c.address',
+    telegram: 'c.telegram',
+    whatsapp: 'c.whatsapp',
+    wechat: 'c.wechat',
     source: 'c.source',
     customer_level_name: 'c.customer_level_name',
     total_score: 'c.total_score',
@@ -446,11 +449,15 @@ async function createCustomer(conn, payload, actor) {
   const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
   const [inserted] = await conn.query(
     `INSERT INTO customers
-     (code, store_id, name, phone, email, address, source, customer_level_id, customer_level_name,
+     (code, store_id, name, phone, email, telegram, whatsapp, wechat,
+      address, source, customer_level_id, customer_level_name,
       score_scale, score_urgency, score_payment, score_difficulty, total_score,
       customer_type, grid_type, risk_level, owner_user_id, owner_user_name, created_by, created_by_name, remark)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [code, storeId, name, str(payload.phone, { max: 40 }), str(payload.email, { max: 120 }),
+      str(payload.telegram, { max: 120 }),
+      str(payload.whatsapp, { max: 120 }),
+      str(payload.wechat, { max: 120 }),
       str(payload.address, { max: 255 }), str(payload.source, { max: 40 }) || 'store',
       level.id, level.name,
       score ? score.score_scale : null, score ? score.score_urgency : null,
@@ -562,7 +569,7 @@ async function updateCustomer(db, id, payload, user) {
   }
   const ownerNeedsApproval = isManager && ownerChanged;
 
-  const allow = ['name', 'phone', 'email', 'address', 'remark'];
+  const allow = ['name', 'phone', 'email', 'telegram', 'whatsapp', 'wechat', 'address', 'remark'];
   const sets = [];
   const params = [];
   for (const field of allow) {
@@ -984,20 +991,11 @@ async function getLeadRaw(db, id) {
   return rows[0];
 }
 
-const LEAD_MODES = ['public', 'self'];
 const LEAD_SOURCES = ['public_pool', 'store_visit', 'field', 'referral', 'online', 'other'];
 
-function leadModeOf(payload, user) {
-  if (user.role === 'store_clerk') return 'self';
-  const mode = str(payload.lead_mode, { max: 20 }) || 'self';
-  if (!LEAD_MODES.includes(mode)) badRequest('invalid_lead_mode');
-  return mode;
-}
-
-function leadSourceOf(payload, mode) {
-  const source = str(payload.source, { max: 40 }) || (mode === 'public' ? 'public_pool' : 'store_visit');
+function leadSourceOf(payload, fallback = 'store_visit') {
+  const source = str(payload.source, { max: 40 }) || fallback;
   if (!LEAD_SOURCES.includes(source)) badRequest('invalid_lead_source');
-  if (mode === 'public') return 'public_pool';
   return source;
 }
 
@@ -1018,6 +1016,132 @@ async function resolveLeadOwner(db, payload, user) {
   return owner;
 }
 
+/** 管理员创建线索必须指定门店；店长/店员固定归属本人门店。 */
+async function resolveLeadStore(conn, storeId, user) {
+  if (!isAdmin(user)) return Number(user.store_id);
+  const target = Number(storeId || 0);
+  if (!target) badRequest('store_required');
+  const [rows] = await conn.query('SELECT id FROM stores WHERE id = ? LIMIT 1', [target]);
+  if (!rows.length) badRequest('store_not_found');
+  return target;
+}
+
+/**
+ * 线索创建按角色自动进入认领流程：
+ *   管理员创建 → 待店长认领；店长创建 → 本店店员认领池；店员创建 → 直接归属本人。
+ */
+async function createLead(db, payload, user) {
+  const contactName = str(payload.contact_name, { required: true, max: 120, field: 'contact_name' });
+  const phone = str(payload.phone, { max: 40 });
+  const telegram = str(payload.telegram, { max: 120 });
+  const whatsapp = str(payload.whatsapp, { max: 120 });
+  const wechat = str(payload.wechat, { max: 120 });
+  const intent = str(payload.intent, { max: 1000, field: 'intent' });
+  const status = leadStatusOf(payload.status);
+  if (status === 'converted') badRequest('lead_convert_required');
+  const remark = str(payload.remark, { max: 500 });
+  const source = leadSourceOf(payload);
+  const isClerk = user.role === 'store_clerk';
+
+  return withTransaction(db, async (conn) => {
+    const storeId = await resolveLeadStore(conn, payload.store_id, user);
+    if (!storeId) badRequest('store_required');
+    const claimStage = isClerk ? 'claimed' : (isAdmin(user) ? 'manager' : 'clerk');
+    const mode = isClerk ? 'self' : 'public';
+    const owner = isClerk ? { id: user.id, name: user.name } : null;
+
+    // 客户名称匹配到客户主表时直接关联；未匹配时可选择同时新建客户档案
+    let customer = await resolveLeadCustomer(conn, payload.customer_id, user);
+    const customerOwnerId = owner ? owner.id : (user.role === 'store_manager' ? user.id : null);
+    if (!customer && payload.create_customer && customerOwnerId) {
+      customer = await createCustomer(conn, {
+        name: contactName,
+        phone,
+        telegram,
+        whatsapp,
+        wechat,
+        store_id: storeId,
+        owner_user_id: customerOwnerId,
+        source: 'lead',
+      }, user);
+    }
+    const finalPhone = phone || (customer ? customer.phone : '') || '';
+
+    // 同门店同电话未流失线索视为重复，避免重复抢客
+    if (finalPhone) {
+      const [dup] = await conn.query(
+        "SELECT id, lead_no FROM leads WHERE store_id = ? AND phone = ? AND status <> 'lost' LIMIT 1",
+        [storeId, finalPhone]
+      );
+      if (dup.length) conflict('lead_duplicate');
+    }
+
+    const leadNo = await nextCode(conn, 'lead', 'LD', { period: dayPeriod(), separator: '-', width: 4 });
+    const [inserted] = await conn.query(
+      `INSERT INTO leads
+       (lead_no, store_id, contact_name, phone, telegram, whatsapp, wechat, intent, status, lead_mode, claim_stage, source,
+        owner_user_id, owner_user_name, claimed_by, claimed_by_name, claimed_at,
+        customer_id, remark, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [leadNo, storeId, contactName, finalPhone, telegram, whatsapp, wechat, intent, status, mode, claimStage, source,
+        owner ? owner.id : null, owner ? owner.name : null,
+        isClerk ? user.id : null, isClerk ? user.name : null, isClerk ? new Date() : null,
+        customer ? customer.id : null, remark, user.id, user.name]
+    );
+    const [rows] = await conn.query('SELECT * FROM leads WHERE id = ?', [inserted.insertId]);
+    await record(conn, {
+      module: 'project', entity: 'lead', entityId: inserted.insertId,
+      action: 'create', actor: { id: user.id, name: user.name }, after: rows[0],
+    });
+    return rows[0];
+  });
+}
+
+/**
+ * 认领线索：
+ *   店长认领管理员创建的线索 → 流转到本店店员认领池；
+ *   店员认领本店待店员认领的线索 → 负责人变为本人。
+ */
+async function claimLead(db, id, user) {
+  if (!['store_manager', 'store_clerk'].includes(user.role)) fail('lead_claim_forbidden', 403);
+  const leadId = parseId(id);
+  if (!leadId) notFound('lead_not_found');
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM leads WHERE id = ? FOR UPDATE', [leadId]);
+    if (!rows.length) notFound('lead_not_found');
+    const lead = rows[0];
+    if (Number(lead.store_id) !== Number(user.store_id)) fail('store_forbidden', 403);
+    if (lead.owner_user_id) fail('lead_already_claimed', 409);
+    if (lead.status === 'converted' || lead.status === 'lost') fail('lead_claim_unavailable', 409);
+
+    if (user.role === 'store_manager') {
+      if (lead.claim_stage !== 'manager') fail('lead_claim_stage_invalid', 409);
+      await conn.query(
+        `UPDATE leads SET claim_stage = 'clerk',
+          claimed_by = ?, claimed_by_name = ?, claimed_at = NOW()
+         WHERE id = ? AND claim_stage = 'manager' AND owner_user_id IS NULL`,
+        [user.id, user.name, leadId]
+      );
+    } else {
+      if (lead.claim_stage !== 'clerk') fail('lead_claim_stage_invalid', 409);
+      await conn.query(
+        `UPDATE leads SET owner_user_id = ?, owner_user_name = ?, claim_stage = 'claimed',
+          claimed_by = ?, claimed_by_name = ?, claimed_at = NOW()
+         WHERE id = ? AND owner_user_id IS NULL AND claim_stage = 'clerk'`,
+        [user.id, user.name, user.id, user.name, leadId]
+      );
+    }
+    const [afterRows] = await conn.query('SELECT * FROM leads WHERE id = ?', [leadId]);
+    await record(conn, {
+      module: 'project', entity: 'lead', entityId: leadId, action: 'claim',
+      actor: { id: user.id, name: user.name },
+      before: { owner_user_id: null, claim_stage: lead.claim_stage },
+      after: { owner_user_id: afterRows[0].owner_user_id, claim_stage: afterRows[0].claim_stage },
+    });
+    return afterRows[0];
+  });
+}
+
 async function listLeads(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
   const filter = leadFilter(user, 'l');
@@ -1027,6 +1151,7 @@ async function listLeads(db, query, user) {
   if (query.status) { where.push('l.status = ?'); params.push(String(query.status)); }
   if (query.owner_user_id) { where.push('l.owner_user_id = ?'); params.push(Number(query.owner_user_id)); }
   if (query.lead_mode) { where.push('l.lead_mode = ?'); params.push(String(query.lead_mode)); }
+  if (query.claim_stage) { where.push('l.claim_stage = ?'); params.push(String(query.claim_stage)); }
   if (query.source) { where.push('l.source = ?'); params.push(String(query.source)); }
   if (String(query.unassigned || '') === '1') where.push('l.owner_user_id IS NULL');
   if (query.store_id && isAdmin(user)) { where.push('l.store_id = ?'); params.push(Number(query.store_id)); }
@@ -1038,6 +1163,9 @@ async function listLeads(db, query, user) {
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const order = sortClause(query, {
     id: 'l.id', lead_no: 'l.lead_no', contact_name: 'l.contact_name', phone: 'l.phone',
+    telegram: 'l.telegram',
+    whatsapp: 'l.whatsapp',
+    wechat: 'l.wechat',
     status: 'l.status', owner_user_name: 'l.owner_user_name', created_at: 'l.created_at',
   }, 'l.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM leads l ${clause}`, params);
@@ -1084,100 +1212,6 @@ async function resolveLeadCustomer(db, customerId, user) {
   return customer;
 }
 
-async function createLead(db, payload, user) {
-  const contactName = str(payload.contact_name, { required: true, max: 120, field: 'contact_name' });
-  const phone = str(payload.phone, { max: 40 });
-  const intent = str(payload.intent, { max: 1000, field: 'intent' });
-  const status = leadStatusOf(payload.status);
-  if (status === 'converted') badRequest('lead_convert_required');
-  const remark = str(payload.remark, { max: 500 });
-  const mode = leadModeOf(payload, user);
-  const source = leadSourceOf(payload, mode);
-
-  return withTransaction(db, async (conn) => {
-    // 公共池：管理员/店长可不指定负责人；自主线索：负责人为录入人本人或店长指定人员
-    let owner = null;
-    if (mode === 'self' || parseId(payload.owner_user_id)) {
-      owner = await resolveLeadOwner(conn, payload, user);
-    }
-    const storeId = owner
-      ? owner.store_id
-      : (isAdmin(user) && payload.store_id ? Number(payload.store_id) : user.store_id);
-    if (!storeId) badRequest('store_required');
-
-    // 客户名称匹配到客户主表时直接关联；未匹配时可选择同时新建客户档案
-    let customer = await resolveLeadCustomer(conn, payload.customer_id, user);
-    if (!customer && payload.create_customer && owner) {
-      customer = await createCustomer(conn, {
-        name: contactName,
-        phone,
-        store_id: storeId,
-        owner_user_id: owner.id,
-        source: 'lead',
-      }, user);
-    }
-    const finalPhone = phone || (customer ? customer.phone : '') || '';
-
-    // 同门店同电话未流失线索视为重复，避免重复抢客
-    if (finalPhone) {
-      const [dup] = await conn.query(
-        "SELECT id, lead_no FROM leads WHERE store_id = ? AND phone = ? AND status <> 'lost' LIMIT 1",
-        [storeId, finalPhone]
-      );
-      if (dup.length) conflict('lead_duplicate');
-    }
-
-    const leadNo = await nextCode(conn, 'lead', 'LD', { period: dayPeriod(), separator: '-', width: 4 });
-    const claimed = mode === 'self' && owner;
-    const [inserted] = await conn.query(
-      `INSERT INTO leads
-       (lead_no, store_id, contact_name, phone, intent, status, lead_mode, source,
-        owner_user_id, owner_user_name, claimed_by, claimed_by_name, claimed_at,
-        customer_id, remark, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [leadNo, storeId, contactName, finalPhone, intent, status, mode, source,
-        owner ? owner.id : null, owner ? owner.name : null,
-        claimed ? owner.id : null, claimed ? owner.name : null, claimed ? new Date() : null,
-        customer ? customer.id : null, remark, user.id, user.name]
-    );
-    const [rows] = await conn.query('SELECT * FROM leads WHERE id = ?', [inserted.insertId]);
-    await record(conn, {
-      module: 'project', entity: 'lead', entityId: inserted.insertId,
-      action: 'create', actor: { id: user.id, name: user.name }, after: rows[0],
-    });
-    return rows[0];
-  });
-}
-
-/** 店员认领公共池线索：行锁 + 负责人为空校验，保证同一线索只能被一人抢到。 */
-async function claimLead(db, id, user) {
-  if (user.role !== 'store_clerk') fail('lead_claim_forbidden', 403);
-  const leadId = parseId(id);
-  if (!leadId) notFound('lead_not_found');
-  return withTransaction(db, async (conn) => {
-    const [rows] = await conn.query('SELECT * FROM leads WHERE id = ? FOR UPDATE', [leadId]);
-    if (!rows.length) notFound('lead_not_found');
-    const lead = rows[0];
-    if (Number(lead.store_id) !== Number(user.store_id)) fail('store_forbidden', 403);
-    if (lead.owner_user_id) fail('lead_already_claimed', 409);
-    if (lead.status === 'converted' || lead.status === 'lost') fail('lead_claim_unavailable', 409);
-
-    await conn.query(
-      `UPDATE leads SET owner_user_id = ?, owner_user_name = ?,
-        claimed_by = ?, claimed_by_name = ?, claimed_at = NOW()
-       WHERE id = ? AND owner_user_id IS NULL`,
-      [user.id, user.name, user.id, user.name, leadId]
-    );
-    const [afterRows] = await conn.query('SELECT * FROM leads WHERE id = ?', [leadId]);
-    await record(conn, {
-      module: 'project', entity: 'lead', entityId: leadId, action: 'claim',
-      actor: { id: user.id, name: user.name },
-      before: { owner_user_id: null }, after: { owner_user_id: user.id, owner_user_name: user.name },
-    });
-    return afterRows[0];
-  });
-}
-
 async function getLeadDetail(db, id, user) {
   const lead = await getLeadRaw(db, id);
   assertLead(user, lead);
@@ -1218,6 +1252,18 @@ async function updateLead(db, id, payload, user) {
     sets.push('phone = ?');
     params.push(str(payload.phone, { max: 40 }));
   }
+  if (payload.telegram !== undefined) {
+    sets.push('telegram = ?');
+    params.push(str(payload.telegram, { max: 120 }));
+  }
+  if (payload.whatsapp !== undefined) {
+    sets.push('whatsapp = ?');
+    params.push(str(payload.whatsapp, { max: 120 }));
+  }
+  if (payload.wechat !== undefined) {
+    sets.push('wechat = ?');
+    params.push(str(payload.wechat, { max: 120 }));
+  }
   if (payload.intent !== undefined) {
     sets.push('intent = ?');
     params.push(str(payload.intent, { max: 1000, field: 'intent' }));
@@ -1228,7 +1274,21 @@ async function updateLead(db, id, payload, user) {
     sets.push('status = ?');
     params.push(status);
   }
-  if (payload.owner_user_id !== undefined) {
+  // 线索所属门店仅系统管理员可修改；门店变更后回到新门店的店员认领池
+  let storeChanged = false;
+  if (payload.store_id !== undefined && Number(payload.store_id) !== Number(lead.store_id)) {
+    if (!isAdmin(user)) fail('lead_store_change_forbidden', 403);
+    const newStoreId = Number(payload.store_id || 0);
+    if (!newStoreId) badRequest('store_required');
+    const [stores] = await db.query('SELECT id FROM stores WHERE id = ? LIMIT 1', [newStoreId]);
+    if (!stores.length) badRequest('store_not_found');
+    sets.push('store_id = ?', "lead_mode = 'public'", "claim_stage = 'clerk'",
+      'owner_user_id = NULL', 'owner_user_name = NULL',
+      'claimed_by = NULL', 'claimed_by_name = NULL', 'claimed_at = NULL');
+    params.push(newStoreId);
+    storeChanged = true;
+  }
+  if (payload.owner_user_id !== undefined && !storeChanged) {
     if (user.role === 'store_clerk') {
       // 店员只能保持本人负责人，不能改派
       if (payload.owner_user_id !== null
@@ -1239,10 +1299,11 @@ async function updateLead(db, id, payload, user) {
       // 店长/管理员可把线索退回公共池，或重新分配
       if (payload.owner_user_id === null || payload.owner_user_id === '') {
         sets.push('owner_user_id = NULL', 'owner_user_name = NULL',
+          "claim_stage = 'clerk'",
           'claimed_by = NULL', 'claimed_by_name = NULL', 'claimed_at = NULL');
       } else {
         const owner = await resolveLeadOwner(db, payload, user);
-        sets.push('owner_user_id = ?', 'owner_user_name = ?');
+        sets.push('owner_user_id = ?', 'owner_user_name = ?', "claim_stage = 'claimed'");
         params.push(owner.id, owner.name);
         // 管理员跨门店指派时同步线索归属门店，保证数据权限一致
         if (isAdmin(user) && owner.store_id) {
@@ -1275,6 +1336,22 @@ async function updateLead(db, id, payload, user) {
     });
     return afterRows[0];
   });
+}
+
+/** 删除线索：管理员全部；店长本门店全部；店员本人负责的线索。 */
+async function deleteLead(db, id, user) {
+  const lead = await getLeadRaw(db, id);
+  assertLead(user, lead);
+  if (user.role === 'store_clerk' && !lead.owner_user_id) fail('lead_claim_required', 409);
+  await withTransaction(db, async (conn) => {
+    await conn.query('DELETE FROM lead_followups WHERE lead_id = ?', [lead.id]);
+    await conn.query('DELETE FROM leads WHERE id = ?', [lead.id]);
+    await record(conn, {
+      module: 'project', entity: 'lead', entityId: lead.id, action: 'delete',
+      actor: { id: user.id, name: user.name }, before: lead,
+    });
+  });
+  return { ok: true };
 }
 
 async function addLeadFollowup(db, id, payload, user) {
@@ -1364,11 +1441,21 @@ async function convertLeadToCustomer(db, id, payload, user) {
     const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
     const [inserted] = await conn.query(
       `INSERT INTO customers
-       (code, store_id, name, phone, email, address, source, customer_level_id, customer_level_name,
+       (code, store_id, name, phone, email, telegram, whatsapp, wechat,
+        address, source, customer_level_id, customer_level_name,
         score_scale, score_urgency, score_payment, score_difficulty, total_score,
         customer_type, grid_type, risk_level, owner_user_id, owner_user_name, created_by, created_by_name, remark)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [code, storeId, name, current.phone || null, str(payload.email, { max: 120 }),
+        payload.telegram !== undefined
+          ? str(payload.telegram, { max: 120 })
+          : (current.telegram || null),
+        payload.whatsapp !== undefined
+          ? str(payload.whatsapp, { max: 120 })
+          : (current.whatsapp || null),
+        payload.wechat !== undefined
+          ? str(payload.wechat, { max: 120 })
+          : (current.wechat || null),
         str(payload.address, { max: 255 }), 'lead', level.id, level.name,
         score ? score.score_scale : null, score ? score.score_urgency : null,
         score ? score.score_payment : null, score ? score.score_difficulty : null,
@@ -2043,7 +2130,7 @@ module.exports = {
   listCustomerLevelChangeRequests, reviewCustomerLevelChangeRequest,
   listCustomerOwnerChangeRequests, reviewCustomerOwnerChangeRequest,
   listCustomerLevels, customerLevelOptions, createCustomerLevel, updateCustomerLevel, deleteCustomerLevel,
-  listLeads, listLeadOwners, createLead, claimLead, getLeadDetail, updateLead, addLeadFollowup, convertLeadToCustomer,
+  listLeads, listLeadOwners, createLead, claimLead, getLeadDetail, updateLead, deleteLead, addLeadFollowup, convertLeadToCustomer,
   listProjects, getProjectRaw, getProject, getProjectByNo, getProjectBundle, createFromOrder,
   createOpportunity, updateProjectBasics,
   saveSurvey, submitSurvey,

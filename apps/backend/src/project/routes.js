@@ -144,6 +144,10 @@ async function updateLead(ctx) {
   );
 }
 
+async function deleteLead(ctx) {
+  ctx.body = await projectService.deleteLead(ctx.app.db, ctx.params.id, ctx.state.user);
+}
+
 async function addLeadFollowup(ctx) {
   ctx.body = await projectService.addLeadFollowup(
     ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
@@ -454,9 +458,10 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/leads', app.auth, storeTeam, listLeads);
   router.get('/pv/api/erp/project/leads/owners', app.auth, storeTeam, listLeadOwners);
   router.post('/pv/api/erp/project/leads', app.auth, storeTeam, createLead);
-  router.post('/pv/api/erp/project/leads/:id/claim', app.auth, roles('store_clerk'), claimLead);
+  router.post('/pv/api/erp/project/leads/:id/claim', app.auth, roles('store_manager', 'store_clerk'), claimLead);
   router.get('/pv/api/erp/project/leads/:id', app.auth, storeTeam, getLeadDetail);
   router.patch('/pv/api/erp/project/leads/:id', app.auth, storeTeam, updateLead);
+  router.delete('/pv/api/erp/project/leads/:id', app.auth, storeTeam, deleteLead);
   router.post('/pv/api/erp/project/leads/:id/followups', app.auth, storeTeam, addLeadFollowup);
   router.post('/pv/api/erp/project/leads/:id/convert', app.auth, storeTeam, convertLead);
 

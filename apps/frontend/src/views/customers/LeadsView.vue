@@ -39,6 +39,9 @@ const dialog = ref(false);
 const editingId = ref(null);
 const saving = ref(false);
 const form = ref({});
+const matchedCustomer = ref(null);
+const customerNoMatch = ref(false);
+let customerSearchSeq = 0;
 
 const drawer = ref(false);
 const detailLoading = ref(false);
@@ -83,6 +86,8 @@ function defaultOwner() {
 function resetForm(row) {
   const mode = row?.lead_mode || (auth.role === 'store_clerk' ? 'self' : 'self');
   form.value = {
+    customer_id: row?.customer_id || null,
+    create_customer: !row?.customer_id,
     contact_name: row?.contact_name || '',
     phone: row?.phone || '',
     intent: row?.intent || '',
@@ -92,6 +97,59 @@ function resetForm(row) {
     owner_user_id: row?.owner_user_id ?? (mode === 'self' ? defaultOwner() : null),
     remark: row?.remark || '',
   };
+  matchedCustomer.value = row?.customer_id
+    ? { id: row.customer_id, code: row.customer_code, value: row.contact_name, phone: row.phone }
+    : null;
+  customerNoMatch.value = false;
+}
+
+/** 客户名称输入时实时检索客户主表（沿用现有数据权限：店员仅本人创建、店长本店、管理员全部）。 */
+async function searchCustomers(queryString, cb) {
+  const keyword = String(queryString || '').trim();
+  const seq = ++customerSearchSeq;
+  if (!keyword) {
+    customerNoMatch.value = false;
+    return cb([]);
+  }
+  try {
+    const params = new URLSearchParams({ page: 1, page_size: 10, keyword });
+    const data = await get(`/project/customers?${params.toString()}`);
+    if (seq !== customerSearchSeq) return;
+    const items = (data.items || []).map((item) => ({
+      value: item.name,
+      id: item.id,
+      code: item.code,
+      phone: item.phone,
+      email: item.email,
+      address: item.address,
+    }));
+    customerNoMatch.value = items.length === 0;
+    cb(items);
+    // 输入名称与客户主表完全一致时自动回填并关联
+    const exact = items.find((item) => item.value === keyword);
+    if (exact && !form.value.customer_id) onCustomerSelect(exact);
+  } catch (error) {
+    if (seq !== customerSearchSeq) return;
+    customerNoMatch.value = false;
+    cb([]);
+  }
+}
+
+function onCustomerSelect(item) {
+  matchedCustomer.value = item;
+  customerNoMatch.value = false;
+  form.value.customer_id = item.id;
+  form.value.create_customer = false;
+  if (item.phone) form.value.phone = item.phone;
+}
+
+function onCustomerInput(value) {
+  if (matchedCustomer.value && value !== matchedCustomer.value.value) {
+    matchedCustomer.value = null;
+    form.value.customer_id = null;
+    form.value.create_customer = true;
+  }
+  if (!String(value || '').trim()) customerNoMatch.value = false;
 }
 
 function onModeChange(mode) {
@@ -321,8 +379,37 @@ onMounted(async () => {
 
     <el-dialog v-model="dialog" :title="$t(editingId ? '编辑线索' : '新增线索')" width="560px">
       <el-form label-position="top">
-        <el-form-item :label="$t('联系人')" required>
-          <el-input v-model="form.contact_name" maxlength="120" />
+        <el-form-item :label="$t('客户名称')" required>
+          <el-autocomplete
+            v-model="form.contact_name"
+            :fetch-suggestions="searchCustomers"
+            :debounce="300"
+            :trigger-on-focus="false"
+            value-key="value"
+            style="width:100%"
+            :placeholder="$t('输入客户名称，实时匹配客户档案')"
+            @select="onCustomerSelect"
+            @input="onCustomerInput"
+          >
+            <template #default="{ item }">
+              <div class="customer-option">
+                <span>{{ item.value }}</span>
+                <span class="customer-option-meta">
+                  {{ item.code }}<template v-if="item.phone"> · {{ item.phone }}</template>
+                </span>
+              </div>
+            </template>
+          </el-autocomplete>
+          <div v-if="matchedCustomer" class="customer-tip customer-tip-matched">
+            {{ $t('已匹配客户') }}：{{ matchedCustomer.code }} {{ matchedCustomer.value }}
+            <template v-if="matchedCustomer.phone"> · {{ matchedCustomer.phone }}</template>
+            <template v-if="matchedCustomer.email"> · {{ matchedCustomer.email }}</template>
+            <template v-if="matchedCustomer.address"> · {{ matchedCustomer.address }}</template>
+          </div>
+          <div v-else-if="customerNoMatch" class="customer-tip">
+            <el-checkbox v-model="form.create_customer">{{ $t('同时创建客户档案') }}</el-checkbox>
+            <span class="muted">{{ $t('未匹配到已有客户，将按新客户建档') }}</span>
+          </div>
         </el-form-item>
         <el-form-item :label="$t('电话')">
           <PhoneInput v-model="form.phone" :placeholder="$t('请输入手机号')" />
@@ -449,7 +536,10 @@ onMounted(async () => {
 
     <!-- 线索转客户 -->
     <el-dialog v-model="convertDialog" :title="$t('转为客户')" width="520px">
-      <el-form label-position="top">
+      <div v-if="convertTarget && convertTarget.customer_id" class="customer-tip customer-tip-matched">
+        {{ $t('该线索已关联客户 {code}，转化后沿用该客户档案', { code: convertTarget.customer_code }) }}
+      </div>
+      <el-form v-else label-position="top">
         <el-form-item :label="$t('客户姓名')" required>
           <el-input v-model="convertForm.name" maxlength="120" />
         </el-form-item>
@@ -478,4 +568,8 @@ onMounted(async () => {
 .detail-title { margin: 16px 0 8px; font-weight: 600; }
 .followup-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .drawer-footer { margin-top: 16px; display: flex; justify-content: flex-end; }
+.customer-option { display: flex; justify-content: space-between; gap: 12px; min-width: 0; }
+.customer-option-meta { color: #909399; font-size: 12px; white-space: nowrap; }
+.customer-tip { margin-top: 6px; font-size: 12px; line-height: 1.6; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.customer-tip-matched { color: #67c23a; }
 </style>

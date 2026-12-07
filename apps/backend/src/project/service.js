@@ -1065,6 +1065,25 @@ async function listLeadOwners(db, user) {
   return { items };
 }
 
+/** 线索关联的客户必须存在于当前用户可访问的客户范围内。 */
+async function resolveLeadCustomer(db, customerId, user) {
+  const id = parseId(customerId);
+  if (!id) return null;
+  const [rows] = await db.query(
+    'SELECT id, code, name, phone, email, address, store_id, created_by FROM customers WHERE id = ? LIMIT 1',
+    [id]
+  );
+  if (!rows.length) badRequest('customer_not_found');
+  const customer = rows[0];
+  if (user.role === 'store_manager' && Number(customer.store_id) !== Number(user.store_id)) {
+    fail('store_forbidden', 403);
+  }
+  if (user.role === 'store_clerk' && Number(customer.created_by) !== Number(user.id)) {
+    fail('customer_forbidden', 403);
+  }
+  return customer;
+}
+
 async function createLead(db, payload, user) {
   const contactName = str(payload.contact_name, { required: true, max: 120, field: 'contact_name' });
   const phone = str(payload.phone, { max: 40 });
@@ -1086,11 +1105,24 @@ async function createLead(db, payload, user) {
       : (isAdmin(user) && payload.store_id ? Number(payload.store_id) : user.store_id);
     if (!storeId) badRequest('store_required');
 
+    // 客户名称匹配到客户主表时直接关联；未匹配时可选择同时新建客户档案
+    let customer = await resolveLeadCustomer(conn, payload.customer_id, user);
+    if (!customer && payload.create_customer && owner) {
+      customer = await createCustomer(conn, {
+        name: contactName,
+        phone,
+        store_id: storeId,
+        owner_user_id: owner.id,
+        source: 'lead',
+      }, user);
+    }
+    const finalPhone = phone || (customer ? customer.phone : '') || '';
+
     // 同门店同电话未流失线索视为重复，避免重复抢客
-    if (phone) {
+    if (finalPhone) {
       const [dup] = await conn.query(
         "SELECT id, lead_no FROM leads WHERE store_id = ? AND phone = ? AND status <> 'lost' LIMIT 1",
-        [storeId, phone]
+        [storeId, finalPhone]
       );
       if (dup.length) conflict('lead_duplicate');
     }
@@ -1101,12 +1133,12 @@ async function createLead(db, payload, user) {
       `INSERT INTO leads
        (lead_no, store_id, contact_name, phone, intent, status, lead_mode, source,
         owner_user_id, owner_user_name, claimed_by, claimed_by_name, claimed_at,
-        remark, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [leadNo, storeId, contactName, phone, intent, status, mode, source,
+        customer_id, remark, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [leadNo, storeId, contactName, finalPhone, intent, status, mode, source,
         owner ? owner.id : null, owner ? owner.name : null,
         claimed ? owner.id : null, claimed ? owner.name : null, claimed ? new Date() : null,
-        remark, user.id, user.name]
+        customer ? customer.id : null, remark, user.id, user.name]
     );
     const [rows] = await conn.query('SELECT * FROM leads WHERE id = ?', [inserted.insertId]);
     await record(conn, {
@@ -1159,7 +1191,7 @@ async function getLeadDetail(db, id, user) {
   let customer = null;
   if (lead.customer_id) {
     const [rows] = await db.query(
-      'SELECT id, code, name, phone FROM customers WHERE id = ? LIMIT 1', [lead.customer_id]
+      'SELECT id, code, name, phone, email, address FROM customers WHERE id = ? LIMIT 1', [lead.customer_id]
     );
     customer = rows[0] || null;
   }
@@ -1226,6 +1258,11 @@ async function updateLead(db, id, payload, user) {
     sets.push('remark = ?');
     params.push(str(payload.remark, { max: 500 }));
   }
+  if (payload.customer_id !== undefined) {
+    const customer = await resolveLeadCustomer(db, payload.customer_id, user);
+    sets.push('customer_id = ?');
+    params.push(customer ? customer.id : null);
+  }
   if (!sets.length) badRequest('nothing_to_update');
   params.push(lead.id);
 
@@ -1287,6 +1324,35 @@ async function convertLeadToCustomer(db, id, payload, user) {
 
     const storeId = current.store_id || user.store_id;
     if (!storeId) badRequest('store_required');
+
+    // 创建线索时已匹配到客户主表，转化时直接复用该客户档案，避免重复建档
+    if (current.customer_id) {
+      const [customers] = await conn.query(
+        'SELECT id, code, name FROM customers WHERE id = ? LIMIT 1', [current.customer_id]
+      );
+      if (customers.length) {
+        const customer = customers[0];
+        await conn.query(
+          "UPDATE leads SET status = 'converted', converted_at = NOW() WHERE id = ?", [current.id]
+        );
+        await conn.query(
+          `INSERT INTO lead_followups (lead_id, content, status, created_by, created_by_name)
+           VALUES (?,?,?,?,?)`,
+          [current.id, `线索已转为客户 ${customer.code}`, 'converted', user.id, user.name]
+        );
+        await record(conn, {
+          module: 'project', entity: 'lead', entityId: current.id, action: 'convert',
+          actor: { id: user.id, name: user.name },
+          before: { status: current.status },
+          after: { status: 'converted', customer_id: customer.id, customer_code: customer.code },
+        });
+        return {
+          lead_id: Number(current.id), status: 'converted',
+          customer_id: customer.id, customer_code: customer.code, customer_name: customer.name,
+        };
+      }
+    }
+
     const name = str(payload.name, { max: 120 }) || current.contact_name;
     const score = hasScoreInput(payload) ? scorePayload(payload) : null;
     const level = score

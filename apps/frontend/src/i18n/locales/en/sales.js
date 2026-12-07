@@ -211,6 +211,12 @@ export default {
   已流失: 'Lost',
   暂无线索: 'No leads',
   '线索号 / 联系人 / 电话 / 意向': 'Lead No. / Contact / Phone / Intent',
+  客户名称: 'Customer Name',
+  '输入客户名称，实时匹配客户档案': 'Type a customer name to match customer profiles',
+  已匹配客户: 'Matched customer',
+  同时创建客户档案: 'Create customer profile as well',
+  '未匹配到已有客户，将按新客户建档': 'No existing customer matched; a new profile will be created',
+  '该线索已关联客户 {code}，转化后沿用该客户档案': 'This lead is linked to customer {code}; the existing profile will be reused after conversion',
 
   // 客户评分与标签
   客户评分: 'Customer Scoring',

@@ -258,6 +258,25 @@ async function approveIssue(db, id, user) {
   });
 }
 
+async function rejectIssue(db, id, payload, user) {
+  const remark = String(payload && payload.remark ? payload.remark : '').slice(0, 500);
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM material_issues WHERE id = ? FOR UPDATE', [id]);
+    if (!rows.length) notFound('issue_not_found');
+    if (rows[0].status !== 'draft') fail('issue_not_draft', 409);
+    await conn.query(
+      "UPDATE material_issues SET status = 'rejected', remark = COALESCE(NULLIF(?, ''), remark) WHERE id = ?",
+      [remark, id]
+    );
+    await record(conn, {
+      module: 'inventory', entity: 'material_issue', entityId: id, action: 'reject',
+      actor: { id: user.id, name: user.name }, before: { status: 'draft' },
+      after: { status: 'rejected', remark: remark || null },
+    });
+    return { id: Number(id), status: 'rejected' };
+  });
+}
+
 /** 出库：扣减门店库存 → 写流水 → 归集项目成本。 */
 async function issueOut(db, id, user) {
   return withTransaction(db, async (conn) => {
@@ -414,6 +433,6 @@ async function lowStock(db, user) {
 }
 
 module.exports = {
-  listStocks, adjustStock, checkAvailability, listIssues, createIssue, approveIssue, issueOut,
+  listStocks, adjustStock, checkAvailability, listIssues, createIssue, approveIssue, rejectIssue, issueOut,
   returnMaterials, listMovements, lowStock,
 };

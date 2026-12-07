@@ -1,0 +1,352 @@
+'use strict';
+
+const { withTransaction } = require('../common/db');
+const { record } = require('../common/audit');
+const {
+  fail, badRequest, notFound, conflict, pageParams, paged, sortClause, str,
+} = require('../common/http');
+const projectService = require('../project/service');
+const inventoryService = require('../inventory/service');
+
+const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue'];
+const APPROVER_ROLES = ['store_manager', 'admin'];
+
+const UNION_SQL = `
+  SELECT 'customer_delete' AS biz_type, r.id AS biz_id,
+         r.customer_code AS biz_no, r.customer_name AS title,
+         r.reason AS summary, r.customer_id AS customer_id, NULL AS project_id,
+         r.requested_by, r.requested_by_name, r.store_id, s.name AS store_name,
+         r.status AS raw_status, r.created_at,
+         CASE WHEN r.status IN ('pending','pending_manager','pending_admin') THEN 'pending'
+              WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END AS status_group
+  FROM customer_delete_requests r
+  LEFT JOIN customers c ON c.id = r.customer_id
+  LEFT JOIN stores s ON s.id = r.store_id
+  UNION ALL
+  SELECT 'customer_level', r.id, r.customer_code, r.customer_name,
+         CONCAT(COALESCE(r.old_level_name, ''), ' → ', COALESCE(r.new_level_name, '')),
+         r.customer_id, NULL, r.requested_by, r.requested_by_name, r.store_id, s.name,
+         r.status, r.created_at,
+         CASE WHEN r.status = 'pending_manager' THEN 'pending'
+              WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END
+  FROM customer_level_change_requests r
+  LEFT JOIN stores s ON s.id = r.store_id
+  UNION ALL
+  SELECT 'customer_owner', r.id, r.customer_code, r.customer_name,
+         CONCAT(COALESCE(r.old_owner_name, ''), ' → ', COALESCE(r.new_owner_name, '')),
+         r.customer_id, NULL, r.requested_by, r.requested_by_name, r.store_id, s.name,
+         r.status, r.created_at,
+         CASE WHEN r.status = 'pending_admin' THEN 'pending'
+              WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END
+  FROM customer_owner_change_requests r
+  LEFT JOIN stores s ON s.id = r.store_id
+  UNION ALL
+  SELECT 'quote', q.id, q.quote_no, q.quote_no,
+         CONCAT('v', q.version, ' · $', FORMAT(q.final_amount, 2)),
+         NULL, p.id, q.created_by, u.name, p.store_id, s.name,
+         q.status, q.created_at,
+         CASE WHEN q.status = 'pending' THEN 'pending'
+              WHEN q.status = 'approved' THEN 'approved' ELSE 'rejected' END
+  FROM quotes q
+  LEFT JOIN projects p ON p.id = q.project_id
+  LEFT JOIN users u ON u.id = q.created_by
+  LEFT JOIN stores s ON s.id = p.store_id
+  WHERE q.status IN ('pending', 'approved', 'rejected')
+  UNION ALL
+  SELECT 'material_issue', mi.id, mi.issue_no, mi.issue_no,
+         mi.remark, NULL, mi.project_id, mi.requested_by, mi.requested_by_name,
+         mi.store_id, s.name, mi.status, mi.created_at,
+         CASE WHEN mi.status = 'draft' THEN 'pending'
+              WHEN mi.status = 'approved' THEN 'approved' ELSE 'rejected' END
+  FROM material_issues mi
+  LEFT JOIN stores s ON s.id = mi.store_id
+  WHERE mi.status IN ('draft', 'approved', 'rejected')
+`;
+
+function scopeClause(user) {
+  if (user.role === 'admin') return { sql: '', params: [] };
+  if (user.role === 'store_manager') {
+    return { sql: 'u.store_id = ?', params: [Number(user.store_id || 0)] };
+  }
+  return { sql: 'u.requested_by = ?', params: [Number(user.id)] };
+}
+
+async function flowMap(db) {
+  const [rows] = await db.query('SELECT * FROM approval_flows');
+  return new Map(rows.map((row) => [row.biz_type, row]));
+}
+
+function canDecide(user, row, flow) {
+  if (row.status_group !== 'pending') return false;
+  if (!flow || !flow.enabled) return false;
+  if (user.role === 'admin') {
+    if (row.biz_type === 'customer_delete' && row.raw_status !== 'pending_admin') return false;
+    return true;
+  }
+  if (user.role !== 'store_manager') return false;
+  if (Number(row.store_id) !== Number(user.store_id)) return false;
+  if (row.biz_type === 'customer_owner') return false;
+  if (row.biz_type === 'customer_delete' && row.raw_status !== 'pending_manager') return false;
+  return true;
+}
+
+function detailPath(row) {
+  if (row.biz_type === 'quote' && row.project_id) return `/projects/${row.project_id}`;
+  if (row.biz_type === 'material_issue' && row.project_id) return `/projects/${row.project_id}`;
+  if (row.customer_id) return `/customers?customer_id=${row.customer_id}`;
+  return '';
+}
+
+async function listApprovals(db, query, user) {
+  const { page, pageSize, offset } = pageParams(query);
+  const where = [];
+  const params = [];
+  const scope = scopeClause(user);
+  if (scope.sql) { where.push(scope.sql); params.push(...scope.params); }
+
+  const status = str(query.status, { max: 20 });
+  if (status && status !== 'all') {
+    if (!['pending', 'approved', 'rejected'].includes(status)) badRequest('invalid_status');
+    where.push('u.status_group = ?');
+    params.push(status);
+  }
+  const bizType = str(query.biz_type, { max: 40 });
+  if (bizType && bizType !== 'all') {
+    if (!BIZ_TYPES.includes(bizType)) badRequest('invalid_biz_type');
+    where.push('u.biz_type = ?');
+    params.push(bizType);
+  }
+  if (query.keyword) {
+    const like = `%${query.keyword}%`;
+    where.push('(u.biz_no LIKE ? OR u.title LIKE ? OR u.summary LIKE ? OR u.requested_by_name LIKE ?)');
+    params.push(like, like, like, like);
+  }
+  const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    created_at: 'u.created_at',
+    status: 'u.status_group',
+    biz_type: 'u.biz_type',
+    biz_no: 'u.biz_no',
+    requested_by_name: 'u.requested_by_name',
+  }, 'u.created_at DESC, u.biz_id DESC');
+
+  const [[{ total }]] = await db.query(
+    `SELECT COUNT(*) AS total FROM (${UNION_SQL}) u ${clause}`, params
+  );
+  const [rows] = await db.query(
+    `SELECT u.* FROM (${UNION_SQL}) u ${clause} ${order} LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+  const flows = await flowMap(db);
+  const items = rows.map((row) => {
+    const flow = flows.get(row.biz_type) || null;
+    return {
+      ...row,
+      biz_id: Number(row.biz_id),
+      customer_id: row.customer_id ? Number(row.customer_id) : null,
+      project_id: row.project_id ? Number(row.project_id) : null,
+      store_id: row.store_id ? Number(row.store_id) : null,
+      store_name: row.store_name || '',
+      flow_enabled: Boolean(flow && flow.enabled),
+      detail_path: detailPath(row),
+      can_approve: canDecide(user, row, flow),
+      can_reject: canDecide(user, row, flow),
+    };
+  });
+  return paged(items, total, page, pageSize);
+}
+
+async function approvalMeta(db, bizType, bizId) {
+  if (!BIZ_TYPES.includes(bizType)) badRequest('invalid_biz_type');
+  if (bizType === 'customer_delete') {
+    const [rows] = await db.query('SELECT * FROM customer_delete_requests WHERE id = ? LIMIT 1', [bizId]);
+    if (!rows.length) notFound('approval_not_found');
+    return { ...rows[0], biz_no: rows[0].customer_code, title: rows[0].customer_name };
+  }
+  if (bizType === 'customer_level') {
+    const [rows] = await db.query('SELECT * FROM customer_level_change_requests WHERE id = ? LIMIT 1', [bizId]);
+    if (!rows.length) notFound('approval_not_found');
+    return { ...rows[0], biz_no: rows[0].customer_code, title: rows[0].customer_name };
+  }
+  if (bizType === 'customer_owner') {
+    const [rows] = await db.query('SELECT * FROM customer_owner_change_requests WHERE id = ? LIMIT 1', [bizId]);
+    if (!rows.length) notFound('approval_not_found');
+    return { ...rows[0], biz_no: rows[0].customer_code, title: rows[0].customer_name };
+  }
+  if (bizType === 'quote') {
+    const [rows] = await db.query(
+      `SELECT q.*, p.store_id, p.project_no FROM quotes q
+       LEFT JOIN projects p ON p.id = q.project_id WHERE q.id = ? LIMIT 1`, [bizId]
+    );
+    if (!rows.length) notFound('approval_not_found');
+    return { ...rows[0], biz_no: rows[0].quote_no, title: rows[0].quote_no };
+  }
+  const [rows] = await db.query('SELECT * FROM material_issues WHERE id = ? LIMIT 1', [bizId]);
+  if (!rows.length) notFound('approval_not_found');
+  return { ...rows[0], biz_no: rows[0].issue_no, title: rows[0].issue_no };
+}
+
+function rawGroup(bizType, status) {
+  if (bizType === 'quote') {
+    if (status === 'pending') return 'pending';
+    return status === 'approved' ? 'approved' : 'rejected';
+  }
+  if (bizType === 'material_issue') {
+    if (status === 'draft') return 'pending';
+    return status === 'approved' ? 'approved' : 'rejected';
+  }
+  if (['pending', 'pending_manager', 'pending_admin'].includes(status)) return 'pending';
+  return status === 'approved' ? 'approved' : 'rejected';
+}
+
+async function decideApproval(db, bizType, bizId, action, payload, user) {
+  if (!['approve', 'reject'].includes(action)) badRequest('invalid_action');
+  const id = Number(bizId);
+  if (!id) badRequest('invalid_approval_id');
+  const [flowRows] = await db.query(
+    'SELECT * FROM approval_flows WHERE biz_type = ? LIMIT 1', [bizType]
+  );
+  const flow = flowRows[0];
+  if (!flow || !flow.enabled) fail('approval_flow_disabled', 409);
+
+  const meta = await approvalMeta(db, bizType, id);
+  if (rawGroup(bizType, meta.status) !== 'pending') fail('approval_processed', 409);
+  if (user.role !== 'admin') {
+    if (user.role !== 'store_manager' || flow.approver_role !== 'store_manager') {
+      fail('approval_forbidden', 403);
+    }
+    if (Number(meta.store_id) !== Number(user.store_id)) fail('store_forbidden', 403);
+    if (bizType === 'customer_owner') fail('approval_forbidden', 403);
+    if (bizType === 'customer_delete' && meta.status !== 'pending_manager') {
+      fail('approval_forbidden', 403);
+    }
+  }
+  if (user.role === 'admin' && bizType === 'customer_delete' && meta.status !== 'pending_admin') {
+    fail('delete_request_manager_approval_required', 409);
+  }
+
+  const approve = action === 'approve';
+  let stage = null;
+  if (bizType === 'customer_delete') {
+    const result = await projectService.reviewCustomerDeleteRequest(db, id, approve, payload || {}, user);
+    stage = result.stage || null;
+  } else if (bizType === 'customer_level') {
+    await projectService.reviewCustomerLevelChangeRequest(db, id, approve, payload || {}, user);
+  } else if (bizType === 'customer_owner') {
+    await projectService.reviewCustomerOwnerChangeRequest(db, id, approve, payload || {}, user);
+  } else if (bizType === 'quote') {
+    if (approve) await projectService.approveQuote(db, meta.project_id, id, user);
+    else await projectService.rejectQuote(db, meta.project_id, id, payload || {}, user);
+  } else if (bizType === 'material_issue') {
+    if (approve) await inventoryService.approveIssue(db, id, user);
+    else await inventoryService.rejectIssue(db, id, payload || {}, user);
+  }
+
+  return {
+    biz_type: bizType,
+    biz_id: id,
+    biz_no: meta.biz_no,
+    status: approve ? 'approved' : 'rejected',
+    stage,
+    requested_by: meta.requested_by ? Number(meta.requested_by) : null,
+    store_id: meta.store_id ? Number(meta.store_id) : null,
+  };
+}
+
+async function listFlows(db) {
+  const [items] = await db.query('SELECT * FROM approval_flows ORDER BY id ASC');
+  return { items };
+}
+
+function flowPayload(payload, before = null) {
+  const flowCode = str(payload.flow_code, { max: 40 }) || before?.flow_code;
+  const name = str(payload.name, { max: 80, required: true }) || before?.name;
+  const bizType = str(payload.biz_type, { max: 40 }) || before?.biz_type;
+  const approverRole = str(payload.approver_role, { max: 20 }) || before?.approver_role || 'store_manager';
+  if (!flowCode) badRequest('flow_code_required');
+  if (!bizType || !/^[a-z0-9_]+$/.test(bizType)) badRequest('invalid_biz_type');
+  if (!APPROVER_ROLES.includes(approverRole)) badRequest('invalid_approver_role');
+  return {
+    flow_code: flowCode,
+    name,
+    biz_type: bizType,
+    approver_role: approverRole,
+    enabled: payload.enabled === undefined ? (before?.enabled ?? 1) : (payload.enabled ? 1 : 0),
+    description: str(payload.description, { max: 255 }) || before?.description || null,
+  };
+}
+
+async function createFlow(db, payload, user) {
+  const data = flowPayload(payload);
+  return withTransaction(db, async (conn) => {
+    const [dup] = await conn.query(
+      'SELECT id FROM approval_flows WHERE flow_code = ? OR biz_type = ? LIMIT 1',
+      [data.flow_code, data.biz_type]
+    );
+    if (dup.length) conflict('approval_flow_exists');
+    const [inserted] = await conn.query(
+      `INSERT INTO approval_flows
+         (flow_code, name, biz_type, approver_role, enabled, description)
+       VALUES (?,?,?,?,?,?)`,
+      [data.flow_code, data.name, data.biz_type, data.approver_role, data.enabled, data.description]
+    );
+    const [rows] = await conn.query('SELECT * FROM approval_flows WHERE id = ?', [inserted.insertId]);
+    await record(conn, {
+      module: 'approvals', entity: 'approval_flow', entityId: inserted.insertId,
+      action: 'create', actor: { id: user.id, name: user.name }, after: rows[0],
+    });
+    return rows[0];
+  });
+}
+
+async function updateFlow(db, id, payload, user) {
+  const flowId = Number(id);
+  if (!flowId) notFound('approval_flow_not_found');
+  const [rows] = await db.query('SELECT * FROM approval_flows WHERE id = ? LIMIT 1', [flowId]);
+  if (!rows.length) notFound('approval_flow_not_found');
+  const before = rows[0];
+  const data = flowPayload(payload, before);
+  return withTransaction(db, async (conn) => {
+    const [dup] = await conn.query(
+      'SELECT id FROM approval_flows WHERE (flow_code = ? OR biz_type = ?) AND id <> ? LIMIT 1',
+      [data.flow_code, data.biz_type, flowId]
+    );
+    if (dup.length) conflict('approval_flow_exists');
+    await conn.query(
+      `UPDATE approval_flows SET flow_code = ?, name = ?, biz_type = ?, approver_role = ?,
+         enabled = ?, description = ? WHERE id = ?`,
+      [data.flow_code, data.name, data.biz_type, data.approver_role,
+        data.enabled, data.description, flowId]
+    );
+    const [afterRows] = await conn.query('SELECT * FROM approval_flows WHERE id = ?', [flowId]);
+    await record(conn, {
+      module: 'approvals', entity: 'approval_flow', entityId: flowId,
+      action: 'update', actor: { id: user.id, name: user.name }, before, after: afterRows[0],
+    });
+    return afterRows[0];
+  });
+}
+
+async function toggleFlow(db, id, user) {
+  const flowId = Number(id);
+  const [rows] = await db.query('SELECT * FROM approval_flows WHERE id = ? LIMIT 1', [flowId]);
+  if (!rows.length) notFound('approval_flow_not_found');
+  const before = rows[0];
+  const enabled = before.enabled ? 0 : 1;
+  return withTransaction(db, async (conn) => {
+    await conn.query('UPDATE approval_flows SET enabled = ? WHERE id = ?', [enabled, flowId]);
+    const [afterRows] = await conn.query('SELECT * FROM approval_flows WHERE id = ?', [flowId]);
+    await record(conn, {
+      module: 'approvals', entity: 'approval_flow', entityId: flowId,
+      action: enabled ? 'enable' : 'disable', actor: { id: user.id, name: user.name },
+      before: { enabled: before.enabled }, after: { enabled },
+    });
+    return afterRows[0];
+  });
+}
+
+module.exports = {
+  listApprovals, decideApproval,
+  listFlows, createFlow, updateFlow, toggleFlow,
+  BIZ_TYPES,
+};

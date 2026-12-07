@@ -1888,6 +1888,27 @@ async function approveQuote(db, projectId, quoteId, user) {
   });
 }
 
+async function rejectQuote(db, projectId, quoteId, payload, user) {
+  const remark = str(payload.remark, { max: 500 });
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM quotes WHERE id = ? AND project_id = ? LIMIT 1', [quoteId, projectId]
+    );
+    if (!rows.length) notFound('quote_not_found');
+    if (rows[0].status !== 'pending') fail('quote_not_pending', 409);
+    await conn.query(
+      "UPDATE quotes SET status = 'rejected', remark = COALESCE(NULLIF(?, ''), remark) WHERE id = ?",
+      [remark || '', quoteId]
+    );
+    await record(conn, {
+      module: 'project', entity: 'quote', entityId: quoteId, action: 'reject',
+      actor: { id: user.id, name: user.name }, before: rows[0],
+      after: { status: 'rejected', remark: remark || null },
+    });
+    return { id: Number(quoteId), status: 'rejected' };
+  });
+}
+
 // ---------------------------------------------------------------------------
 // 合同 + 收款计划
 // ---------------------------------------------------------------------------
@@ -2140,7 +2161,7 @@ module.exports = {
   listProjects, getProjectRaw, getProject, getProjectByNo, getProjectBundle, createFromOrder,
   createOpportunity, updateProjectBasics,
   saveSurvey, submitSurvey,
-  createQuote, approveQuote,
+  createQuote, approveQuote, rejectQuote,
   signContract,
   startConstruction, addConstructionLog, completeConstruction,
   markMaterialIssued,

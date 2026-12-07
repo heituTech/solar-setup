@@ -30,6 +30,7 @@ const PAGE_CATALOG = [
   { code: 'page:inventory', module: 'inventory', name: '库存领料', roles: null },
   { code: 'page:finance', module: 'finance', name: '财务应收', roles: ['store_manager'] },
   { code: 'page:targets', module: 'targets', name: '门店目标', roles: ['store_manager', 'store_clerk'] },
+  { code: 'page:approvals', module: 'approvals', name: '审批管理', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:master', module: 'master', name: '主数据', roles: [] },
   { code: 'page:pdm', module: 'pdm', name: '产品数据', roles: [] },
   { code: 'page:users', module: 'users', name: '账号管理', roles: [] },

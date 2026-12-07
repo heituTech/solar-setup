@@ -5,7 +5,7 @@ import { get } from '@/api/client';
 import { t } from '@/i18n';
 import { money } from '@/utils/format';
 
-// 通用产品/服务/套餐选择器：弹窗内提供类型、分类、状态与关键字筛选，服务端分页查询
+// 通用产品/服务/套餐选择器：按类型分页签展示，分类、状态与关键字筛选，服务端分页查询
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   title: { type: String, default: '' },
@@ -18,7 +18,7 @@ const visible = computed({
   set: (value) => emit('update:modelValue', value),
 });
 
-const filters = reactive({ type: '', keyword: '', category: '', status: 'active' });
+const filters = reactive({ type: 'material', keyword: '', category: '', status: 'active' });
 const rows = ref([]);
 const total = ref(0);
 const page = ref(1);
@@ -27,6 +27,7 @@ const loading = ref(false);
 const selectedId = ref(null);
 const categories = ref([]);
 let timer = null;
+let muted = false;
 
 const typeOptions = computed(() => {
   const allowed = new Set(props.types);
@@ -49,7 +50,8 @@ async function fetchRows() {
   try {
     const query = new URLSearchParams({ page: page.value, page_size: pageSize, types: typeParam().join(',') });
     if (filters.keyword.trim()) query.set('keyword', filters.keyword.trim());
-    if (filters.category) query.set('category', filters.category);
+    // 分类仅对产品页签生效
+    if (filters.category && filters.type === 'material') query.set('category', filters.category);
     if (filters.status) query.set('status', filters.status);
     const data = await get(`/pdm/products?${query.toString()}`);
     rows.value = data.items || [];
@@ -64,21 +66,26 @@ async function fetchRows() {
 }
 
 function reload() {
+  if (muted) return;
   page.value = 1;
   fetchRows();
 }
 
 watch(() => filters.keyword, () => {
+  if (muted) return;
   clearTimeout(timer);
   timer = setTimeout(reload, 300);
 });
-watch([() => filters.type, () => filters.category, () => filters.status], reload);
+watch([() => filters.type, () => filters.category, () => filters.status], reload, { flush: 'sync' });
 watch(() => props.modelValue, (open) => {
   if (!open) return;
+  clearTimeout(timer);
+  muted = true;
   filters.keyword = '';
-  filters.type = '';
+  filters.type = typeOptions.value[0]?.value || 'material';
   filters.category = '';
   filters.status = 'active';
+  muted = false;
   page.value = 1;
   fetchRows();
 });
@@ -112,11 +119,11 @@ onMounted(async () => {
 
 <template>
   <el-dialog v-model="visible" :title="title || $t('选择产品')" width="860px" append-to-body>
+    <el-tabs v-model="filters.type" class="product-picker__tabs">
+      <el-tab-pane v-for="item in typeOptions" :key="item.value" :name="item.value" :label="item.label" />
+    </el-tabs>
     <div class="product-picker__filters">
-      <el-select v-model="filters.type" :placeholder="$t('类型')" clearable style="width:130px">
-        <el-option v-for="item in typeOptions" :key="item.value" :value="item.value" :label="item.label" />
-      </el-select>
-      <el-select v-model="filters.category" :placeholder="$t('分类')" clearable style="width:150px">
+      <el-select v-if="filters.type === 'material'" v-model="filters.category" :placeholder="$t('分类')" clearable style="width:150px">
         <el-option v-for="item in categoryOptions" :key="item.value" :value="item.value" :label="$t(item.label)" />
       </el-select>
       <el-select v-model="filters.status" :placeholder="$t('状态')" style="width:120px">
@@ -157,6 +164,10 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.product-picker__tabs {
+  margin-bottom: 4px;
+}
+
 .product-picker__filters {
   display: flex;
   gap: 8px;

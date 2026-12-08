@@ -189,9 +189,11 @@ async function update(db, id, payload, actor) {
     if (String(payload.password).length < 6) badRequest('password_too_short');
     sets.push('password_hash = ?'); params.push(bcrypt.hashSync(String(payload.password), 10));
   }
-  if (!sets.length) badRequest('nothing_to_update');
-  params.push(id);
-  await db.query(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params);
+  if (!sets.length && engineerStores === null) badRequest('nothing_to_update');
+  if (sets.length) {
+    params.push(id);
+    await db.query(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params);
+  }
   if (isEngineerRole(nextRole) && engineerStores !== null) {
     await db.query('DELETE FROM user_stores WHERE user_id = ?', [id]);
     for (const scopeId of engineerStores) {

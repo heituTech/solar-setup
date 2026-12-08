@@ -337,6 +337,10 @@ export default {
 
   // 结构工程报价
   结构工程报价: 'Structural Works Quote',
+  服务门店: 'Service Stores',
+  请选择可服务门店: 'Select service stores',
+  请选择服务门店: 'Please select service stores',
+  该工程师未开通本项目门店服务权限: 'This engineer is not authorized for the project store',
   人天: 'Man-days',
   人天数量: 'Man-days',
   外购材料: 'Purchased Materials',

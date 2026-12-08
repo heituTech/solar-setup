@@ -152,6 +152,7 @@ const BIZ_TYPES = [
   { value: 'customer_owner', label: '客户所属销售变更' },
   { value: 'quote', label: '报价审批' },
   { value: 'material_issue', label: '领料审批' },
+  { value: 'lead_claim', label: '线索认领审批' },
 ];
 
 const bizLabel = (value) => t((BIZ_TYPES.find((item) => item.value === value) || {}).label || value || '-');

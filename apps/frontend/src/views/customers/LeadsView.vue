@@ -207,19 +207,23 @@ async function claim(row) {
     await ElMessageBox.confirm(
       isManager
         ? t('确认认领线索「{name}」？认领后将流转给本店店员认领。', { name: row.contact_name })
-        : t('确认认领线索「{name}」？认领后将归属本人。', { name: row.contact_name }),
-      t('认领线索'),
-      { confirmButtonText: t('确认认领'), cancelButtonText: t('取消'), type: 'warning' },
+        : t('确认提交认领申请「{name}」？需店长审批通过后完成归属。', { name: row.contact_name }),
+      isManager ? t('认领线索') : t('申请认领线索'),
+      { confirmButtonText: isManager ? t('确认认领') : t('提交申请'), cancelButtonText: t('取消'), type: 'warning' },
     );
   } catch { return; }
   try {
-    await post(`/project/leads/${row.id}/claim`);
-    ElMessage.success(t('认领成功'));
+    const result = await post(`/project/leads/${row.id}/claim`);
+    ElMessage.success(result?.status === 'pending' ? t('认领申请已提交，等待店长审批') : t('认领成功'));
     await load();
   } catch (error) {
-    ElMessage.error(
-      error.code === 'lead_already_claimed' ? t('该线索已被其他销售认领') : (error.message || t('认领失败')),
-    );
+    if (error.code === 'lead_claim_pending') {
+      ElMessage.error(t('该线索已有待审批的认领申请'));
+    } else {
+      ElMessage.error(
+        error.code === 'lead_already_claimed' ? t('该线索已被其他销售认领') : (error.message || t('认领失败')),
+      );
+    }
   }
 }
 
@@ -367,9 +371,12 @@ onMounted(async () => {
           <el-tag size="small" :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column :label="$t('认领状态')" width="130">
+      <el-table-column :label="$t('认领状态')" width="160">
         <template #default="{ row }">
           <el-tag size="small" :type="claimStageType(row)">{{ claimStageLabel(row) }}</el-tag>
+          <el-tooltip v-if="row.pending_claim_request_id" :content="t('申请人：{name}', { name: row.pending_claim_by_name || '-' })">
+            <el-tag size="small" type="warning" style="margin-left:4px">{{ $t('待店长审批') }}</el-tag>
+          </el-tooltip>
         </template>
       </el-table-column>
       <el-table-column :label="$t('来源')" width="110">
@@ -394,7 +401,8 @@ onMounted(async () => {
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('详情') }}</el-button>
           <el-button
-            v-if="!row.owner_user_id && row.status !== 'converted' && row.status !== 'lost'
+            v-if="!row.owner_user_id && !row.pending_claim_request_id
+              && row.status !== 'converted' && row.status !== 'lost'
               && ((auth.role === 'store_manager' && claimStageOf(row) === 'manager')
                 || (auth.role === 'store_clerk' && claimStageOf(row) === 'clerk'))"
             size="small" text type="warning" @click="claim(row)"

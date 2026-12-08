@@ -8,7 +8,7 @@ const {
 const projectService = require('../project/service');
 const inventoryService = require('../inventory/service');
 
-const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue'];
+const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim'];
 const APPROVER_ROLES = ['store_manager', 'admin'];
 
 const UNION_SQL = `
@@ -39,6 +39,15 @@ const UNION_SQL = `
          CASE WHEN r.status = 'pending_admin' THEN 'pending'
               WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END
   FROM customer_owner_change_requests r
+  LEFT JOIN stores s ON s.id = r.store_id
+  UNION ALL
+  SELECT 'lead_claim', r.id, r.lead_no, r.contact_name,
+         CONCAT('认领申请：', COALESCE(r.requested_by_name, '-')),
+         NULL, NULL, r.requested_by, r.requested_by_name, r.store_id, s.name,
+         r.status, r.created_at,
+         CASE WHEN r.status = 'pending' THEN 'pending'
+              WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END
+  FROM lead_claim_requests r
   LEFT JOIN stores s ON s.id = r.store_id
   UNION ALL
   SELECT 'quote', q.id, q.quote_no, q.quote_no,
@@ -173,6 +182,11 @@ async function approvalMeta(db, bizType, bizId) {
     if (!rows.length) notFound('approval_not_found');
     return { ...rows[0], biz_no: rows[0].customer_code, title: rows[0].customer_name };
   }
+  if (bizType === 'lead_claim') {
+    const [rows] = await db.query('SELECT * FROM lead_claim_requests WHERE id = ? LIMIT 1', [bizId]);
+    if (!rows.length) notFound('approval_not_found');
+    return { ...rows[0], biz_no: rows[0].lead_no, title: rows[0].contact_name };
+  }
   if (bizType === 'quote') {
     const [rows] = await db.query(
       `SELECT q.*, p.store_id, p.project_no FROM quotes q
@@ -240,6 +254,8 @@ async function decideApproval(db, bizType, bizId, action, payload, user) {
   } else if (bizType === 'material_issue') {
     if (approve) await inventoryService.approveIssue(db, id, user);
     else await inventoryService.rejectIssue(db, id, payload || {}, user);
+  } else if (bizType === 'lead_claim') {
+    await projectService.reviewLeadClaimRequest(db, id, approve, payload || {}, user);
   }
 
   return {

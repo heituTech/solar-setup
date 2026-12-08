@@ -1100,6 +1100,11 @@ async function createLead(db, payload, user) {
  *   店长认领管理员创建的线索 → 流转到本店店员认领池；
  *   店员认领本店待店员认领的线索 → 负责人变为本人。
  */
+/**
+ * 认领线索：
+ *   - 店长：把自己门店待店长认领的线索释放到店员认领池（不直接归属）
+ *   - 店员：提交认领申请，等待店长审批通过后才完成归属
+ */
 async function claimLead(db, id, user) {
   if (!['store_manager', 'store_clerk'].includes(user.role)) fail('lead_claim_forbidden', 403);
   const leadId = parseId(id);
@@ -1120,23 +1125,107 @@ async function claimLead(db, id, user) {
          WHERE id = ? AND claim_stage = 'manager' AND owner_user_id IS NULL`,
         [user.id, user.name, leadId]
       );
-    } else {
-      if (lead.claim_stage !== 'clerk') fail('lead_claim_stage_invalid', 409);
+      const [afterRows] = await conn.query('SELECT * FROM leads WHERE id = ?', [leadId]);
+      await record(conn, {
+        module: 'project', entity: 'lead', entityId: leadId, action: 'claim',
+        actor: { id: user.id, name: user.name },
+        before: { owner_user_id: null, claim_stage: lead.claim_stage },
+        after: { owner_user_id: null, claim_stage: afterRows[0].claim_stage },
+      });
+      return afterRows[0];
+    }
+
+    if (lead.claim_stage !== 'clerk') fail('lead_claim_stage_invalid', 409);
+    const [pending] = await conn.query(
+      "SELECT id FROM lead_claim_requests WHERE lead_id = ? AND status = 'pending' LIMIT 1", [leadId]
+    );
+    if (pending.length) fail('lead_claim_pending', 409);
+    const [inserted] = await conn.query(
+      `INSERT INTO lead_claim_requests
+         (lead_id, lead_no, store_id, contact_name, phone, requested_by, requested_by_name)
+       VALUES (?,?,?,?,?,?,?)`,
+      [lead.id, lead.lead_no, lead.store_id, lead.contact_name, lead.phone || null, user.id, user.name]
+    );
+    await record(conn, {
+      module: 'project', entity: 'lead', entityId: leadId, action: 'claim_request',
+      actor: { id: user.id, name: user.name },
+      after: { claim_request_id: inserted.insertId, store_id: Number(lead.store_id) },
+    });
+    return {
+      id: Number(lead.id),
+      lead_id: Number(lead.id),
+      claim_request_id: Number(inserted.insertId),
+      status: 'pending',
+      lead_no: lead.lead_no,
+      contact_name: lead.contact_name,
+      store_id: Number(lead.store_id),
+      requested_by: Number(user.id),
+      requested_by_name: user.name,
+    };
+  });
+}
+
+/** 店长审批线索认领申请：通过后线索归属申请人；同线索其他待审批申请一并驳回。 */
+async function reviewLeadClaimRequest(db, id, approve, payload, user) {
+  if (!['admin', 'store_manager'].includes(user.role)) fail('approval_forbidden', 403);
+  const requestId = Number(id);
+  if (!requestId) notFound('lead_claim_request_not_found');
+  const remark = str(payload.remark, { max: 255 });
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM lead_claim_requests WHERE id = ? FOR UPDATE', [requestId]
+    );
+    if (!rows.length) notFound('lead_claim_request_not_found');
+    const request = rows[0];
+    if (request.status !== 'pending') fail('lead_claim_request_processed', 409);
+    if (user.role !== 'admin' && Number(request.store_id) !== Number(user.store_id)) {
+      fail('store_forbidden', 403);
+    }
+    const [leads] = await conn.query('SELECT * FROM leads WHERE id = ? FOR UPDATE', [request.lead_id]);
+    if (!leads.length) notFound('lead_not_found');
+    const lead = leads[0];
+
+    if (approve) {
+      if (lead.owner_user_id) fail('lead_already_claimed', 409);
+      if (lead.status === 'converted' || lead.status === 'lost') fail('lead_claim_unavailable', 409);
       await conn.query(
         `UPDATE leads SET owner_user_id = ?, owner_user_name = ?, claim_stage = 'claimed',
-          claimed_by = ?, claimed_by_name = ?, claimed_at = NOW()
-         WHERE id = ? AND owner_user_id IS NULL AND claim_stage = 'clerk'`,
-        [user.id, user.name, user.id, user.name, leadId]
+           claimed_by = ?, claimed_by_name = ?, claimed_at = NOW()
+         WHERE id = ? AND owner_user_id IS NULL`,
+        [request.requested_by, request.requested_by_name,
+          request.requested_by, request.requested_by_name, lead.id]
+      );
+      await conn.query(
+        `UPDATE lead_claim_requests
+         SET status = 'rejected', reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(),
+             review_remark = '线索已归属其他申请人'
+         WHERE lead_id = ? AND status = 'pending' AND id <> ?`,
+        [user.id, user.name, lead.id, requestId]
       );
     }
-    const [afterRows] = await conn.query('SELECT * FROM leads WHERE id = ?', [leadId]);
+    await conn.query(
+      `UPDATE lead_claim_requests
+       SET status = ?, reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(), review_remark = ?
+       WHERE id = ?`,
+      [approve ? 'approved' : 'rejected', user.id, user.name, remark || null, requestId]
+    );
     await record(conn, {
-      module: 'project', entity: 'lead', entityId: leadId, action: 'claim',
+      module: 'project', entity: 'lead_claim_request', entityId: requestId,
+      action: approve ? 'approve' : 'reject',
       actor: { id: user.id, name: user.name },
-      before: { owner_user_id: null, claim_stage: lead.claim_stage },
-      after: { owner_user_id: afterRows[0].owner_user_id, claim_stage: afterRows[0].claim_stage },
+      before: { status: 'pending' },
+      after: { status: approve ? 'approved' : 'rejected', lead_id: Number(lead.id) },
     });
-    return afterRows[0];
+    return {
+      request_id: requestId,
+      lead_id: Number(lead.id),
+      lead_no: lead.lead_no,
+      contact_name: lead.contact_name,
+      status: approve ? 'approved' : 'rejected',
+      requested_by: Number(request.requested_by),
+      requested_by_name: request.requested_by_name,
+      store_id: Number(request.store_id),
+    };
   });
 }
 
@@ -1168,7 +1257,13 @@ async function listLeads(db, query, user) {
   }, 'l.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM leads l ${clause}`, params);
   const [items] = await db.query(
-    `SELECT l.*, s.name AS store_name, c.code AS customer_code
+    `SELECT l.*, s.name AS store_name, c.code AS customer_code,
+            (SELECT r.id FROM lead_claim_requests r
+             WHERE r.lead_id = l.id AND r.status = 'pending'
+             ORDER BY r.id DESC LIMIT 1) AS pending_claim_request_id,
+            (SELECT r.requested_by_name FROM lead_claim_requests r
+             WHERE r.lead_id = l.id AND r.status = 'pending'
+             ORDER BY r.id DESC LIMIT 1) AS pending_claim_by_name
      FROM leads l
      LEFT JOIN stores s ON s.id = l.store_id
      LEFT JOIN customers c ON c.id = l.customer_id
@@ -1276,6 +1371,7 @@ async function updateLead(db, id, payload, user) {
   }
   // 线索所属门店仅系统管理员可修改；门店变更后回到新门店的店员认领池
   let storeChanged = false;
+  let ownerAssigned = false;
   let assignedClerkId = null;
   if (payload.store_id !== undefined && Number(payload.store_id) !== Number(lead.store_id)) {
     if (!isAdmin(user)) fail('lead_store_change_forbidden', 403);
@@ -1306,6 +1402,7 @@ async function updateLead(db, id, payload, user) {
         const owner = await resolveLeadOwner(db, payload, user);
         sets.push('owner_user_id = ?', 'owner_user_name = ?', "claim_stage = 'claimed'");
         params.push(owner.id, owner.name);
+        ownerAssigned = true;
         if (owner.role === 'store_clerk' && Number(owner.id) !== Number(lead.owner_user_id)) {
           assignedClerkId = Number(owner.id);
         }
@@ -1333,6 +1430,16 @@ async function updateLead(db, id, payload, user) {
 
   const updated = await withTransaction(db, async (conn) => {
     await conn.query(`UPDATE leads SET ${sets.join(', ')} WHERE id = ?`, params);
+    // 店长直接分配或线索变更门店后，关闭该线索待审批的认领申请
+    if (ownerAssigned || storeChanged) {
+      await conn.query(
+        `UPDATE lead_claim_requests
+         SET status = 'rejected', reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(),
+             review_remark = ?
+         WHERE lead_id = ? AND status = 'pending'`,
+        [user.id, user.name, ownerAssigned ? '店长已直接分配' : '线索已变更门店', lead.id]
+      );
+    }
     const [afterRows] = await conn.query('SELECT * FROM leads WHERE id = ?', [lead.id]);
     await record(conn, {
       module: 'project', entity: 'lead', entityId: lead.id,
@@ -1350,6 +1457,7 @@ async function deleteLead(db, id, user) {
   assertLead(user, lead);
   if (user.role === 'store_clerk' && !lead.owner_user_id) fail('lead_claim_required', 409);
   await withTransaction(db, async (conn) => {
+    await conn.query('DELETE FROM lead_claim_requests WHERE lead_id = ?', [lead.id]);
     await conn.query('DELETE FROM lead_followups WHERE lead_id = ?', [lead.id]);
     await conn.query('DELETE FROM leads WHERE id = ?', [lead.id]);
     await record(conn, {
@@ -2158,6 +2266,7 @@ module.exports = {
   listCustomerOwnerChangeRequests, reviewCustomerOwnerChangeRequest,
   listCustomerLevels, customerLevelOptions, createCustomerLevel, updateCustomerLevel, deleteCustomerLevel,
   listLeads, listLeadOwners, createLead, claimLead, getLeadDetail, updateLead, deleteLead, addLeadFollowup, convertLeadToCustomer,
+  reviewLeadClaimRequest,
   listProjects, getProjectRaw, getProject, getProjectByNo, getProjectBundle, createFromOrder,
   createOpportunity, updateProjectBasics,
   saveSurvey, submitSurvey,

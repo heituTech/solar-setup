@@ -25,7 +25,7 @@ const itemPickerVisible = ref(false);
 const itemPickerIndex = ref(-1);
 const form = reactive({
   customer_id: null, store_id: null, customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
-  items: [], deposit_method: 'bank', remark: '',
+  items: [], deposit_method: 'bank', remark: '', include_minor_items: false,
 });
 const selectedCustomer = ref(null);
 const customerDialog = ref(false);
@@ -92,7 +92,7 @@ async function openCreate() {
     customer_id: null, store_id: options.value.stores[0]?.id || null,
     customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
     items: [{ product_id: null, qty: 1, unit_price: 0, product_label: '', product_type: '' }],
-    deposit_method: 'bank', remark: '',
+    deposit_method: 'bank', remark: '', include_minor_items: false,
   });
   selectedCustomer.value = null;
   dialog.value = true;
@@ -243,6 +243,10 @@ onMounted(async () => { await loadOptions(); });
           </el-col>
           <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('装机容量')"><el-input-number v-model="form.capacity_kw" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
         </el-row>
+        <el-form-item :label="$t('成交当量')">
+          <el-checkbox v-model="form.include_minor_items">{{ $t('零散小件计入成交当量') }}</el-checkbox>
+          <span class="muted" style="margin-left:8px">{{ $t('支架、线缆、配电箱等默认不计入折算成交') }}</span>
+        </el-form-item>
         <el-form-item :label="$t('安装地址')"><el-input v-model="form.customer_address" /></el-form-item>
         <el-form-item :label="$t('产品明细')">
           <div style="width:100%">

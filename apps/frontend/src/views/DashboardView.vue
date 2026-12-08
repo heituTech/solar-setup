@@ -99,7 +99,7 @@ onMounted(async () => {
         <template v-else>
           <div class="target-grid">
             <div class="target-item">
-              <div class="muted">{{ $t('折算成交') }}</div>
+              <div class="muted">{{ $t('折算成交（当量）') }}</div>
               <div class="target-value">
                 <strong>{{ fmt(target.actual.converted_deal) }}</strong>
                 <span class="muted"> / {{ fmt(target.effective_target.converted_deal) }}</span>
@@ -153,6 +153,7 @@ onMounted(async () => {
           </div>
           <div class="target-foot muted">
             {{ target.store_name }} · {{ target.year_month }} ·
+            {{ $t(target.equivalent_mode === 'revenue' ? '营收当量模式' : '装机当量模式') }} ·
             {{ $t(target.target.season_type === 'off' ? '淡季' : '旺季') }}（×{{ target.target.season_coefficient }}）·
             {{ $t(TIER_LABEL[target.target.target_tier] || target.target.target_tier) }} ·
             {{ $t('最后调整') }} {{ target.target.updated_by_name || '-' }} {{ target.target.updated_at || '' }}

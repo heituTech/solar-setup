@@ -84,6 +84,13 @@
           <el-table-column :label="$t('目标档位')" width="100">
             <template #default="{ row }">{{ tierLabel(row.target_tier) }}</template>
           </el-table-column>
+          <el-table-column :label="$t('折算模式')" width="110">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.equivalent_mode === 'revenue' ? 'warning' : 'success'">
+                {{ $t(row.equivalent_mode === 'revenue' ? '营收当量' : '装机当量') }}
+              </el-tag>
+            </template>
+          </el-table-column>
           <el-table-column :label="$t('折算成交（目标/实际/达成）')" min-width="190">
             <template #default="{ row }">
               <div class="metric">
@@ -128,31 +135,27 @@
         </ScrollTable>
       </el-tab-pane>
 
-      <el-tab-pane v-if="auth.isAdmin" :label="$t('客户折算配置')" name="conversion">
+      <el-tab-pane v-if="auth.isAdmin" :label="$t('当量折算配置')" name="conversion">
         <div class="tab-hint muted">
-          {{ $t('折算数量 = 业务数量 × 对应权重；A级工商业意向新增与成交权重默认 3，户用默认 1。') }}
+          {{ $t('装机当量 = 装机容量(kW) × 业务类型系数；营收当量 = 行折后销售额 ÷ 3.6kW 全包基准售价；零散小件（支架/线缆/配电箱/其他）默认不计入，可在开单时勾选纳入；退单按原确认月追溯扣减；结果保留两位小数。') }}
         </div>
-        <el-table :data="settings.conversion_rules" size="small" border max-height="calc(100vh - 390px)">
-          <el-table-column prop="level_code" :label="$t('分级编码')" width="110" />
-          <el-table-column prop="level_name" :label="$t('分级名称')" min-width="160" />
-          <el-table-column :label="$t('客户类型')" width="120">
-            <template #default="{ row }">{{ $t(row.customer_type === 'commercial' ? '工商业' : '户用') }}</template>
-          </el-table-column>
-          <el-table-column prop="intent_weight" :label="$t('意向新增权重')" width="130" align="right" />
-          <el-table-column prop="deal_weight" :label="$t('成交权重')" width="110" align="right" />
-          <el-table-column :label="$t('状态')" width="90">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
-                {{ $t(row.status === 'active' ? '启用' : '停用') }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column :label="$t('操作')" width="90">
-            <template #default="{ row }">
-              <el-button size="small" text type="primary" @click="openConversion(row)">{{ $t('编辑') }}</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
+        <el-form label-position="top" class="equivalent-form">
+          <div class="form-row three">
+            <el-form-item :label="$t('3.6kW 全包基准售价（USD）')">
+              <el-input-number v-model="equivalentForm.base_price_3_6kw" :min="0.01" :precision="2" style="width:100%" />
+            </el-form-item>
+            <el-form-item :label="$t('户用业务类型系数')">
+              <el-input-number v-model="equivalentForm.residential_coefficient" :min="0.01" :precision="3" style="width:100%" />
+            </el-form-item>
+            <el-form-item :label="$t('工商业业务类型系数')">
+              <el-input-number v-model="equivalentForm.commercial_coefficient" :min="0.01" :precision="3" style="width:100%" />
+            </el-form-item>
+          </div>
+          <el-button type="primary" :loading="saving" @click="saveEquivalent">{{ $t('保存配置') }}</el-button>
+          <span class="muted" style="margin-left:10px">
+            {{ $t('最后调整') }} {{ settings.equivalent?.updated_by_name || '-' }} {{ settings.equivalent?.updated_at || '' }}
+          </span>
+        </el-form>
       </el-tab-pane>
 
       <el-tab-pane v-if="auth.isAdmin" :label="$t('业务状态字典')" name="status">
@@ -198,7 +201,7 @@
             />
           </el-form-item>
         </div>
-        <div class="form-row">
+        <div class="form-row three">
           <el-form-item :label="$t('季节类型')">
             <el-select v-model="form.season_type" style="width:100%">
               <el-option :label="$t('旺季（系数 1.0）')" value="peak" />
@@ -208,6 +211,12 @@
           <el-form-item :label="$t('目标档位')">
             <el-select v-model="form.target_tier" style="width:100%">
               <el-option v-for="tier in TIERS" :key="tier.value" :value="tier.value" :label="$t(tier.label)" />
+            </el-select>
+          </el-form-item>
+          <el-form-item :label="$t('折算模式')">
+            <el-select v-model="form.equivalent_mode" style="width:100%">
+              <el-option :label="$t('装机当量模式')" value="capacity" />
+              <el-option :label="$t('营收当量模式')" value="revenue" />
             </el-select>
           </el-form-item>
         </div>
@@ -232,28 +241,6 @@
       <template #footer>
         <el-button @click="dialog = false">{{ $t('取消') }}</el-button>
         <el-button type="primary" :loading="saving" @click="save">{{ $t('保存') }}</el-button>
-      </template>
-    </el-dialog>
-
-    <!-- 客户折算配置编辑 -->
-    <el-dialog v-model="conversionDialog" :title="$t('编辑客户折算配置')" width="440px">
-      <el-form label-position="top">
-        <el-form-item :label="$t('分级 / 客户类型')">
-          <el-input :model-value="`${conversionForm.level_name || ''} / ${$t(conversionForm.customer_type === 'commercial' ? '工商业' : '户用')}`" disabled />
-        </el-form-item>
-        <el-form-item :label="$t('意向新增权重')">
-          <el-input-number v-model="conversionForm.intent_weight" :min="0" :precision="2" style="width:100%" />
-        </el-form-item>
-        <el-form-item :label="$t('成交权重')">
-          <el-input-number v-model="conversionForm.deal_weight" :min="0" :precision="2" style="width:100%" />
-        </el-form-item>
-        <el-form-item :label="$t('状态')">
-          <el-switch v-model="conversionForm.active" :active-text="$t('启用')" :inactive-text="$t('停用')" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="conversionDialog = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" :loading="saving" @click="saveConversion">{{ $t('保存') }}</el-button>
       </template>
     </el-dialog>
 
@@ -343,9 +330,8 @@ const editingId = ref(null);
 const saving = ref(false);
 const form = ref({});
 
-const settings = ref({ conversion_rules: [], status_rules: [] });
-const conversionDialog = ref(false);
-const conversionForm = ref({});
+const settings = ref({ conversion_rules: [], status_rules: [], equivalent: {} });
+const equivalentForm = ref({ base_price_3_6kw: 3600, residential_coefficient: 1, commercial_coefficient: 1.2 });
 const statusDialog = ref(false);
 const statusForm = ref({});
 
@@ -435,6 +421,7 @@ function openCreate() {
     year_month: filters.year_month || currentMonth,
     season_type: 'peak',
     target_tier: 'standard',
+    equivalent_mode: 'capacity',
     converted_deal_target: 0,
     new_customer_target: 0,
     valid_lead_target: 0,
@@ -451,6 +438,7 @@ function openEdit(row) {
     year_month: row.year_month,
     season_type: row.season_type,
     target_tier: row.target_tier,
+    equivalent_mode: row.equivalent_mode || 'capacity',
     converted_deal_target: Number(row.converted_deal_target),
     new_customer_target: Number(row.new_customer_target),
     valid_lead_target: Number(row.valid_lead_target),
@@ -514,34 +502,23 @@ async function exportCsv() {
 async function loadSettings(force = false) {
   if (!force && settings.value.conversion_rules.length) return;
   settings.value = await get('/project/target-settings');
+  const equivalent = settings.value.equivalent || {};
+  equivalentForm.value = {
+    base_price_3_6kw: Number(equivalent.base_price_3_6kw ?? 3600),
+    residential_coefficient: Number(equivalent.residential_coefficient ?? 1),
+    commercial_coefficient: Number(equivalent.commercial_coefficient ?? 1.2),
+  };
 }
 
 function onTabChange(name) {
   if (name !== 'targets' && auth.isAdmin) loadSettings();
 }
 
-function openConversion(row) {
-  conversionForm.value = {
-    id: row.id,
-    level_name: row.level_name,
-    customer_type: row.customer_type,
-    intent_weight: Number(row.intent_weight),
-    deal_weight: Number(row.deal_weight),
-    active: row.status === 'active',
-  };
-  conversionDialog.value = true;
-}
-
-async function saveConversion() {
+async function saveEquivalent() {
   saving.value = true;
   try {
-    await patch(`/project/target-settings/conversion-rules/${conversionForm.value.id}`, {
-      intent_weight: conversionForm.value.intent_weight,
-      deal_weight: conversionForm.value.deal_weight,
-      status: conversionForm.value.active ? 'active' : 'inactive',
-    });
+    await patch('/project/target-settings/equivalent', equivalentForm.value);
     ElMessage.success(t('已保存'));
-    conversionDialog.value = false;
     await loadSettings(true);
     await load();
   } catch (error) {
@@ -609,7 +586,8 @@ onMounted(async () => {
 <style scoped>
 .metric { display: flex; align-items: center; gap: 8px; }
 .form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
-.form-row:nth-child(3) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.form-row.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.equivalent-form { max-width: 900px; }
 .tab-hint { margin-bottom: 12px; font-size: 12px; }
 .summary-panel { margin-bottom: 14px; }
 .summary-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-weight: 600; }

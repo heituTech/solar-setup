@@ -358,6 +358,40 @@ async function submitSurvey(ctx) {
   ctx.body = result;
 }
 
+async function getStructuralQuote(ctx) {
+  ctx.body = await projectService.getStructuralQuote(ctx.app.db, Number(ctx.params.id), ctx.state.user);
+}
+
+async function saveStructuralQuote(ctx) {
+  ctx.body = await projectService.saveStructuralQuote(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function submitStructuralQuote(ctx) {
+  const result = await projectService.submitStructuralQuote(ctx.app.db, Number(ctx.params.id), ctx.state.user);
+  const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
+  await notificationService.dispatch(ctx.app, {
+    roles: ['store_manager'], storeId: project.store_id,
+    title: `结构工程报价待审批：${project.project_no}`,
+    content: `${ctx.state.user.name} 提交了项目 ${project.project_no} 的结构工程报价，请审批。`,
+    type: 'project', bizType: 'project', bizId: project.id,
+  });
+  ctx.body = result;
+}
+
+async function approveStructuralQuote(ctx) {
+  ctx.body = await projectService.reviewStructuralQuote(
+    ctx.app.db, Number(ctx.params.id), true, ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function rejectStructuralQuote(ctx) {
+  ctx.body = await projectService.reviewStructuralQuote(
+    ctx.app.db, Number(ctx.params.id), false, ctx.request.body || {}, ctx.state.user
+  );
+}
+
 async function createQuote(ctx) {
   const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
   const result = await projectService.createQuote(ctx.app.db, project.id, ctx.request.body || {}, ctx.state.user);
@@ -503,6 +537,12 @@ function mount(router, app) {
 
   router.post('/pv/api/erp/project/projects/:id/survey', app.auth, surveyTeam, saveSurvey);
   router.post('/pv/api/erp/project/projects/:id/survey/submit', app.auth, surveyTeam, submitSurvey);
+
+  router.get('/pv/api/erp/project/projects/:id/structural-quote', app.auth, roles('store_manager', 'electrical_engineer', 'structural_engineer'), getStructuralQuote);
+  router.put('/pv/api/erp/project/projects/:id/structural-quote', app.auth, roles('electrical_engineer', 'structural_engineer'), saveStructuralQuote);
+  router.post('/pv/api/erp/project/projects/:id/structural-quote/submit', app.auth, roles('electrical_engineer', 'structural_engineer'), submitStructuralQuote);
+  router.post('/pv/api/erp/project/projects/:id/structural-quote/approve', app.auth, roles('store_manager'), approveStructuralQuote);
+  router.post('/pv/api/erp/project/projects/:id/structural-quote/reject', app.auth, roles('store_manager'), rejectStructuralQuote);
 
   router.post('/pv/api/erp/project/projects/:id/quotes', app.auth, storeTeam, createQuote);
   router.post('/pv/api/erp/project/projects/:id/quotes/:quoteId/approve', app.auth, managers, approveQuote);

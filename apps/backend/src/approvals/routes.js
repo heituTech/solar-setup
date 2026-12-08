@@ -11,6 +11,7 @@ const BIZ_LABELS = {
   quote: '报价审批',
   material_issue: '领料申请',
   lead_claim: '线索认领申请',
+  structural_quote: '结构工程报价',
 };
 
 async function list(ctx) {

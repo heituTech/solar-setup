@@ -8,7 +8,7 @@ const {
 const projectService = require('../project/service');
 const inventoryService = require('../inventory/service');
 
-const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim'];
+const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote'];
 const APPROVER_ROLES = ['store_manager', 'admin'];
 
 const UNION_SQL = `
@@ -49,6 +49,17 @@ const UNION_SQL = `
               WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END
   FROM lead_claim_requests r
   LEFT JOIN stores s ON s.id = r.store_id
+  UNION ALL
+  SELECT 'structural_quote', r.id, p.project_no, p.customer_name,
+         CONCAT('结构报价：', COALESCE(r.submitted_by_name, '-'), ' / 合计 ', r.total_amount),
+         NULL, r.project_id, r.submitted_by, r.submitted_by_name, p.store_id, s.name,
+         r.status, COALESCE(r.submitted_at, r.created_at),
+         CASE WHEN r.status = 'pending' THEN 'pending'
+              WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END
+  FROM structural_quotes r
+  JOIN projects p ON p.id = r.project_id
+  LEFT JOIN stores s ON s.id = p.store_id
+  WHERE r.status <> 'draft'
   UNION ALL
   SELECT 'quote', q.id, q.quote_no, q.quote_no,
          CONCAT('v', q.version, ' · $', FORMAT(q.final_amount, 2)),
@@ -182,6 +193,15 @@ async function approvalMeta(db, bizType, bizId) {
     if (!rows.length) notFound('approval_not_found');
     return { ...rows[0], biz_no: rows[0].customer_code, title: rows[0].customer_name };
   }
+  if (bizType === 'structural_quote') {
+    const [rows] = await db.query(
+      `SELECT r.*, p.project_no, p.customer_name, p.store_id AS store_id
+       FROM structural_quotes r JOIN projects p ON p.id = r.project_id
+       WHERE r.id = ? LIMIT 1`, [bizId]
+    );
+    if (!rows.length) notFound('approval_not_found');
+    return { ...rows[0], biz_no: rows[0].project_no, title: rows[0].customer_name };
+  }
   if (bizType === 'lead_claim') {
     const [rows] = await db.query('SELECT * FROM lead_claim_requests WHERE id = ? LIMIT 1', [bizId]);
     if (!rows.length) notFound('approval_not_found');
@@ -256,6 +276,8 @@ async function decideApproval(db, bizType, bizId, action, payload, user) {
     else await inventoryService.rejectIssue(db, id, payload || {}, user);
   } else if (bizType === 'lead_claim') {
     await projectService.reviewLeadClaimRequest(db, id, approve, payload || {}, user);
+  } else if (bizType === 'structural_quote') {
+    await projectService.reviewStructuralQuote(db, meta.project_id, approve, payload || {}, user);
   }
 
   return {

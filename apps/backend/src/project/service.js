@@ -34,6 +34,10 @@ function assertStatus(project, allowed) {
   }
 }
 
+// 结构工程报价明细类型：人天 / 外购材料 / 库存材料
+const STRUCTURAL_ITEM_TYPES = ['labor', 'purchased_material', 'inventory_material'];
+const STRUCTURAL_EDIT_STATUS = [STATUS.CREATED, STATUS.SURVEYING, STATUS.SURVEYED, STATUS.QUOTED];
+
 // ---------------------------------------------------------------------------
 // 客户（project 域）
 // ---------------------------------------------------------------------------
@@ -1675,6 +1679,18 @@ async function getProjectBundle(db, id, user) {
     : [[]];
   const [surveys] = await db.query('SELECT * FROM surveys WHERE project_id = ? LIMIT 1', [id]);
   const [quotes] = await db.query('SELECT * FROM quotes WHERE project_id = ? ORDER BY version DESC, id DESC', [id]);
+  const canViewStructural = ['admin', 'store_manager', 'electrical_engineer', 'structural_engineer'].includes(user.role);
+  const [structuralRows] = canViewStructural
+    ? await db.query('SELECT * FROM structural_quotes WHERE project_id = ? LIMIT 1', [id])
+    : [[]];
+  let structuralQuote = null;
+  if (structuralRows.length) {
+    const [structuralItems] = await db.query(
+      'SELECT * FROM structural_quote_items WHERE structural_quote_id = ? ORDER BY sort, id',
+      [structuralRows[0].id]
+    );
+    structuralQuote = { ...structuralRows[0], items: structuralItems };
+  }
   const [contracts] = await db.query('SELECT * FROM contracts WHERE project_id = ? LIMIT 1', [id]);
   const [plans] = await db.query('SELECT * FROM payment_plans WHERE project_id = ? ORDER BY seq', [id]);
   const [constructions] = await db.query('SELECT * FROM constructions WHERE project_id = ? LIMIT 1', [id]);
@@ -1685,6 +1701,7 @@ async function getProjectBundle(db, id, user) {
     project,
     customer: customers[0] || null,
     survey: surveys[0] || null,
+    structural_quote: structuralQuote,
     quotes,
     contract: contracts[0] || null,
     payment_plans: plans,
@@ -1951,7 +1968,10 @@ async function createQuote(db, projectId, payload, user) {
         : null,
     };
   });
-  const total = normalized.reduce((sum, item) => sum + item.amount, 0);
+  // 已审批通过的结构工程报价自动并入新版方案报价
+  const structuralItems = await approvedStructuralQuoteItems(db, projectId);
+  const quoteItems = normalized.concat(structuralItems);
+  const total = quoteItems.reduce((sum, item) => sum + item.amount, 0);
   const discount = money(payload.discount_amount, 0);
   const finalAmount = Math.max(0, Math.round((total - discount) * 100) / 100);
   const paymentTerms = normalizePaymentTerms(payload.payment_terms, finalAmount);
@@ -1962,7 +1982,7 @@ async function createQuote(db, projectId, payload, user) {
     const [inserted] = await conn.query(
       `INSERT INTO quotes (project_id, quote_no, version, items, total_amount, discount_amount, final_amount, status, remark, payment_terms, created_by)
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-      [projectId, quoteNo, Number(version) + 1, JSON.stringify(normalized), total, discount, finalAmount,
+      [projectId, quoteNo, Number(version) + 1, JSON.stringify(quoteItems), total, discount, finalAmount,
         'pending', str(payload.remark, { max: 500 }),
         paymentTerms ? JSON.stringify(paymentTerms) : null, user.id]
     );
@@ -2014,6 +2034,237 @@ async function rejectQuote(db, projectId, quoteId, payload, user) {
       after: { status: 'rejected', remark: remark || null },
     });
     return { id: Number(quoteId), status: 'rejected' };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 结构工程报价（勘测阶段）
+// ---------------------------------------------------------------------------
+function normalizeStructuralItem(item, index) {
+  const itemType = String(item.item_type || '');
+  if (!STRUCTURAL_ITEM_TYPES.includes(itemType)) badRequest('invalid_structural_item_type');
+  const name = str(item.name, { max: 160 });
+  if (!name) badRequest('structural_item_name_required');
+  const qtyValue = qty(item.qty);
+  const unitPrice = money(item.unit_price, 0);
+  return {
+    item_type: itemType,
+    name,
+    spec: str(item.spec, { max: 255 }),
+    unit: str(item.unit, { max: 40 }),
+    qty: qtyValue,
+    unit_price: unitPrice,
+    amount: Math.round(qtyValue * unitPrice * 100) / 100,
+    product_id: Number(item.product_id) || null,
+    remark: str(item.remark, { max: 255 }),
+    sort: index,
+  };
+}
+
+function assertStructuralEditor(project, user) {
+  if (user.role === 'admin') return;
+  const isSurveyor = ['electrical_engineer', 'structural_engineer'].includes(user.role)
+    && Number(project.surveyor_id) === Number(user.id);
+  if (!isSurveyor) fail('structural_quote_edit_forbidden', 403);
+}
+
+/** 已审批通过的结构报价明细，转换为方案报价明细格式。 */
+async function approvedStructuralQuoteItems(db, projectId) {
+  const [rows] = await db.query(
+    `SELECT qi.* FROM structural_quote_items qi
+     JOIN structural_quotes sq ON sq.id = qi.structural_quote_id
+     WHERE sq.project_id = ? AND sq.status = 'approved'
+     ORDER BY qi.sort, qi.id`, [projectId]
+  );
+  return rows.map((item) => ({
+    product_id: null,
+    item_type: `structural_${item.item_type}`,
+    product_code: '',
+    product_name: item.name,
+    spec: item.spec || item.name,
+    unit: item.unit || '',
+    qty: Number(item.qty),
+    unit_price: Number(item.unit_price),
+    amount: Number(item.amount),
+    structural: true,
+    structural_quote_id: Number(item.structural_quote_id),
+  }));
+}
+
+async function getStructuralQuote(db, projectId, user) {
+  const project = await getProject(db, projectId, user);
+  const [rows] = await db.query('SELECT * FROM structural_quotes WHERE project_id = ? LIMIT 1', [projectId]);
+  if (!rows.length) return { project_id: Number(projectId), status: 'draft', version: 0, total_amount: 0, items: [] };
+  const [items] = await db.query(
+    'SELECT * FROM structural_quote_items WHERE structural_quote_id = ? ORDER BY sort, id', [rows[0].id]
+  );
+  return { ...rows[0], items };
+}
+
+/** 保存结构报价（整体覆盖明细）；已审批后修改会回到草稿，需重新提交审批。 */
+async function saveStructuralQuote(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStructuralEditor(project, user);
+  assertStatus(project, STRUCTURAL_EDIT_STATUS);
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  const normalized = items.map(normalizeStructuralItem);
+  const total = Math.round(normalized.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
+  const remark = str(payload.remark, { max: 500 });
+
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM structural_quotes WHERE project_id = ? FOR UPDATE', [projectId]);
+    let quoteId;
+    if (rows.length) {
+      quoteId = rows[0].id;
+      await conn.query(
+        `UPDATE structural_quotes SET status = 'draft', version = version + 1, total_amount = ?, remark = ?,
+           merged_quote_id = NULL, submitted_by = NULL, submitted_by_name = NULL, submitted_at = NULL,
+           reviewed_by = NULL, reviewed_by_name = NULL, reviewed_at = NULL, review_remark = NULL, updated_by = ?
+         WHERE id = ?`,
+        [total, remark, user.id, quoteId]
+      );
+      await conn.query('DELETE FROM structural_quote_items WHERE structural_quote_id = ?', [quoteId]);
+    } else {
+      const [inserted] = await conn.query(
+        `INSERT INTO structural_quotes (project_id, status, version, total_amount, remark, created_by, updated_by)
+         VALUES (?, 'draft', 1, ?, ?, ?, ?)`,
+        [projectId, total, remark, user.id, user.id]
+      );
+      quoteId = inserted.insertId;
+    }
+    for (const item of normalized) {
+      await conn.query(
+        `INSERT INTO structural_quote_items
+           (structural_quote_id, item_type, name, spec, unit, qty, unit_price, amount, product_id, remark, sort)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        [quoteId, item.item_type, item.name, item.spec, item.unit, item.qty, item.unit_price,
+          item.amount, item.product_id, item.remark, item.sort]
+      );
+    }
+    await record(conn, {
+      module: 'project', entity: 'structural_quote', entityId: quoteId, action: 'save',
+      actor: { id: user.id, name: user.name },
+      after: { project_id: Number(projectId), total_amount: total, item_count: normalized.length, status: 'draft' },
+    });
+    const [savedRows] = await conn.query('SELECT * FROM structural_quotes WHERE id = ? LIMIT 1', [quoteId]);
+    const [savedItems] = await conn.query(
+      'SELECT * FROM structural_quote_items WHERE structural_quote_id = ? ORDER BY sort, id', [quoteId]
+    );
+    return { ...savedRows[0], items: savedItems };
+  });
+}
+
+/** 提交结构报价给店长审批。 */
+async function submitStructuralQuote(db, projectId, user) {
+  const project = await getProject(db, projectId, user);
+  assertStructuralEditor(project, user);
+  assertStatus(project, STRUCTURAL_EDIT_STATUS);
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM structural_quotes WHERE project_id = ? FOR UPDATE', [projectId]);
+    if (!rows.length) badRequest('structural_quote_required');
+    if (!['draft', 'rejected'].includes(rows[0].status)) fail('structural_quote_not_submittable', 409);
+    const [[{ total }]] = await conn.query(
+      'SELECT COUNT(*) AS total FROM structural_quote_items WHERE structural_quote_id = ?', [rows[0].id]
+    );
+    if (!Number(total)) badRequest('structural_quote_items_required');
+    await conn.query(
+      `UPDATE structural_quotes SET status = 'pending', submitted_by = ?, submitted_by_name = ?,
+         submitted_at = NOW(), reviewed_by = NULL, reviewed_by_name = NULL, reviewed_at = NULL, review_remark = NULL
+       WHERE id = ?`,
+      [user.id, user.name, rows[0].id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'structural_quote', entityId: rows[0].id, action: 'submit',
+      actor: { id: user.id, name: user.name }, after: { status: 'pending' },
+    });
+    return { id: Number(rows[0].id), status: 'pending' };
+  });
+}
+
+/** 店长审批结构报价；通过后自动生成含结构明细的新版方案报价（待店长终审）。 */
+async function reviewStructuralQuote(db, projectId, approve, payload, user) {
+  if (!['admin', 'store_manager'].includes(user.role)) fail('approval_forbidden', 403);
+  const project = await getProject(db, projectId, user);
+  const remark = str(payload.remark, { max: 500 });
+  if (approve) assertStatus(project, [STATUS.SURVEYED, STATUS.QUOTED]);
+
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM structural_quotes WHERE project_id = ? FOR UPDATE', [projectId]);
+    if (!rows.length) notFound('structural_quote_not_found');
+    const quote = rows[0];
+    if (quote.status !== 'pending') fail('structural_quote_not_pending', 409);
+
+    if (!approve) {
+      await conn.query(
+        `UPDATE structural_quotes SET status = 'rejected', reviewed_by = ?, reviewed_by_name = ?,
+           reviewed_at = NOW(), review_remark = ? WHERE id = ?`,
+        [user.id, user.name, remark || null, quote.id]
+      );
+      await record(conn, {
+        module: 'project', entity: 'structural_quote', entityId: quote.id, action: 'reject',
+        actor: { id: user.id, name: user.name }, before: { status: 'pending' },
+        after: { status: 'rejected', remark: remark || null },
+      });
+      return { id: Number(quote.id), status: 'rejected' };
+    }
+
+    const [items] = await conn.query(
+      'SELECT * FROM structural_quote_items WHERE structural_quote_id = ? ORDER BY sort, id', [quote.id]
+    );
+    if (!items.length) badRequest('structural_quote_items_required');
+    const [latestRows] = await conn.query(
+      'SELECT * FROM quotes WHERE project_id = ? ORDER BY version DESC, id DESC LIMIT 1', [projectId]
+    );
+    const latest = latestRows[0] || null;
+    let baseItems = [];
+    if (latest) {
+      try { baseItems = JSON.parse(latest.items || '[]'); } catch { baseItems = []; }
+    }
+    const structuralItems = items.map((item) => ({
+      product_id: null,
+      item_type: `structural_${item.item_type}`,
+      product_code: '',
+      product_name: item.name,
+      spec: item.spec || item.name,
+      unit: item.unit || '',
+      qty: Number(item.qty),
+      unit_price: Number(item.unit_price),
+      amount: Number(item.amount),
+      structural: true,
+      structural_quote_id: Number(quote.id),
+    }));
+    const merged = baseItems.filter((item) => !item.structural).concat(structuralItems);
+    const total = Math.round(merged.reduce((sum, item) => sum + Number(item.amount || 0), 0) * 100) / 100;
+    const discount = latest ? Number(latest.discount_amount || 0) : 0;
+    const finalAmount = Math.max(0, Math.round((total - discount) * 100) / 100);
+    const [[{ version }]] = await conn.query(
+      'SELECT COALESCE(MAX(version), 0) AS version FROM quotes WHERE project_id = ?', [projectId]
+    );
+    const quoteNo = await nextCode(conn, 'quote', 'QT', { period: monthPeriod(), separator: '-', width: 4 });
+    await conn.query("UPDATE quotes SET status = 'rejected' WHERE project_id = ? AND status = 'pending'", [projectId]);
+    const [inserted] = await conn.query(
+      `INSERT INTO quotes (project_id, quote_no, version, items, total_amount, discount_amount, final_amount,
+         status, remark, payment_terms, created_by)
+       VALUES (?,?,?,?,?,?,?,'pending',?,?,?)`,
+      [projectId, quoteNo, Number(version) + 1, JSON.stringify(merged), total, discount, finalAmount,
+        remark || '含结构工程报价', latest ? latest.payment_terms : null, user.id]
+    );
+    await conn.query('UPDATE projects SET status = ? WHERE id = ?', [STATUS.QUOTED, projectId]);
+    await conn.query(
+      `UPDATE structural_quotes SET status = 'approved', reviewed_by = ?, reviewed_by_name = ?,
+         reviewed_at = NOW(), review_remark = ?, merged_quote_id = ? WHERE id = ?`,
+      [user.id, user.name, remark || null, inserted.insertId, quote.id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'structural_quote', entityId: quote.id, action: 'approve',
+      actor: { id: user.id, name: user.name }, before: { status: 'pending' },
+      after: { status: 'approved', merged_quote_id: inserted.insertId, quote_no: quoteNo, final_amount: finalAmount },
+    });
+    return {
+      id: Number(quote.id), status: 'approved',
+      merged_quote_id: Number(inserted.insertId), quote_no: quoteNo,
+      version: Number(version) + 1, final_amount: finalAmount,
+    };
   });
 }
 
@@ -2267,6 +2518,7 @@ module.exports = {
   listCustomerLevels, customerLevelOptions, createCustomerLevel, updateCustomerLevel, deleteCustomerLevel,
   listLeads, listLeadOwners, createLead, claimLead, getLeadDetail, updateLead, deleteLead, addLeadFollowup, convertLeadToCustomer,
   reviewLeadClaimRequest,
+  getStructuralQuote, saveStructuralQuote, submitStructuralQuote, reviewStructuralQuote,
   listProjects, getProjectRaw, getProject, getProjectByNo, getProjectBundle, createFromOrder,
   createOpportunity, updateProjectBasics,
   saveSurvey, submitSurvey,

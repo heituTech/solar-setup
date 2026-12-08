@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { get, post, patch, fileUrl } from '@/api/client';
+import { get, post, patch, put, fileUrl } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import FileUploader from '@/components/FileUploader.vue';
 import ProductPicker from '@/components/ProductPicker.vue';
@@ -22,6 +22,7 @@ const tab = ref('overview');
 
 const project = computed(() => detail.value?.project || {});
 const survey = computed(() => detail.value?.survey || null);
+const structuralQuote = computed(() => detail.value?.structural_quote || null);
 const quotes = computed(() => detail.value?.quotes || []);
 const contract = computed(() => detail.value?.contract || null);
 const plans = computed(() => detail.value?.payment_plans || []);
@@ -45,6 +46,7 @@ async function load() {
   try {
     detail.value = await get(`/project/projects/${id}`);
     resetOpportunityForm();
+    syncStructuralForm();
   } catch (error) {
     ElMessage.error(error.code === 'project_forbidden' ? t('无权查看该项目') : (error.message || t('加载失败')));
     router.replace('/projects');
@@ -107,6 +109,106 @@ async function saveSurvey() {
   await act(`/project/projects/${id}/survey`, payload, t('勘测信息已保存'));
 }
 function onSurveyPhoto(file) { surveyForm.photo_ids.push(file.id); }
+
+// ---------------- 结构工程报价 ----------------
+const STRUCTURAL_GROUPS = ['labor', 'purchased_material', 'inventory_material'];
+const STRUCTURAL_GROUP_META = [
+  { key: 'labor', label: '人天', qtyLabel: '人天数量' },
+  { key: 'purchased_material', label: '外购材料', qtyLabel: '用量' },
+  { key: 'inventory_material', label: '库存材料', qtyLabel: '用量' },
+];
+const STRUCTURAL_EDIT_STATUS = ['created', 'surveying', 'surveyed', 'quoted'];
+const structuralForm = reactive({ labor: [], purchased_material: [], inventory_material: [], remark: '' });
+
+const canEditStructural = computed(() => {
+  if (!STRUCTURAL_EDIT_STATUS.includes(project.value.status)) return false;
+  if (auth.role === 'admin') return true;
+  return ['electrical_engineer', 'structural_engineer'].includes(auth.role)
+    && Number(project.value.surveyor_id) === Number(auth.user?.id);
+});
+const canApproveStructural = computed(() => ['admin', 'store_manager'].includes(auth.role));
+const structuralSubmittable = computed(() => ['draft', 'rejected'].includes(structuralQuote.value?.status));
+const structuralStatusLabel = computed(() => {
+  const status = structuralQuote.value?.status;
+  return t({ draft: '草稿', pending: '待店长审批', approved: '已通过', rejected: '已驳回' }[status] || '草稿');
+});
+const structuralStatusType = computed(() => ({
+  draft: 'info', pending: 'warning', approved: 'success', rejected: 'danger',
+}[structuralQuote.value?.status] || 'info'));
+
+function syncStructuralForm() {
+  const items = structuralQuote.value?.items || [];
+  for (const group of STRUCTURAL_GROUPS) {
+    structuralForm[group] = items.filter((item) => item.item_type === group).map((item) => ({
+      item_type: group,
+      name: item.name || '',
+      spec: item.spec || '',
+      unit: item.unit || '',
+      qty: Number(item.qty || 0),
+      unit_price: Number(item.unit_price || 0),
+      product_id: item.product_id || null,
+      remark: item.remark || '',
+    }));
+  }
+  structuralForm.remark = structuralQuote.value?.remark || '';
+}
+
+function addStructuralRow(group) {
+  structuralForm[group].push({
+    item_type: group, name: '', spec: '', unit: group === 'labor' ? t('人天') : '',
+    qty: 1, unit_price: 0, product_id: null, remark: '',
+  });
+}
+function removeStructuralRow(group, index) { structuralForm[group].splice(index, 1); }
+function structuralAmount(row) {
+  return Math.round(Number(row.qty || 0) * Number(row.unit_price || 0) * 100) / 100;
+}
+function collectStructuralItems() {
+  return STRUCTURAL_GROUPS.flatMap((group) => structuralForm[group]
+    .filter((row) => String(row.name || '').trim())
+    .map((row) => ({ ...row, item_type: group })));
+}
+async function saveStructuralDraft() {
+  const items = collectStructuralItems();
+  if (!items.length) return ElMessage.warning(t('请先填写结构报价明细'));
+  try {
+    await put(`/project/projects/${id}/structural-quote`, { items, remark: structuralForm.remark });
+    ElMessage.success(t('结构报价已保存'));
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || t('操作失败'));
+  }
+}
+async function submitStructural() {
+  try {
+    await post(`/project/projects/${id}/structural-quote/submit`, {});
+    ElMessage.success(t('结构报价已提交店长审批'));
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || t('操作失败'));
+  }
+}
+async function approveStructural() {
+  try {
+    await post(`/project/projects/${id}/structural-quote/approve`, {});
+    ElMessage.success(t('结构报价已通过，已并入方案报价'));
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || t('操作失败'));
+  }
+}
+async function rejectStructural() {
+  try {
+    const { value } = await ElMessageBox.prompt(t('请填写驳回原因'), t('驳回结构报价'), {
+      inputPlaceholder: t('驳回原因'), confirmButtonText: t('确认驳回'), cancelButtonText: t('取消'),
+    });
+    await post(`/project/projects/${id}/structural-quote/reject`, { remark: value || '' });
+    ElMessage.success(t('已驳回'));
+    await load();
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(error.message || t('操作失败'));
+  }
+}
 
 // ---------------- 报价 ----------------
 const quoteDialog = ref(false);
@@ -432,6 +534,91 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
               <el-tag v-if="survey" style="margin-left:8px" :type="survey.status === 'submitted' ? 'success' : 'info'">
                 {{ survey.status === 'submitted' ? $t('已提交') : $t('草稿') }}
               </el-tag>
+            </el-form-item>
+          </el-form>
+        </el-tab-pane>
+
+        <el-tab-pane v-if="['admin', 'store_manager', 'electrical_engineer', 'structural_engineer'].includes(auth.role)"
+          :label="$t('结构工程报价')" name="structural">
+          <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
+            :title="$t('勘测员/结构工程师录入人天与配套材料，提交店长审批；审批通过后自动并入方案报价。店长仅审批，不可修改。')" />
+          <div class="page-header" style="margin:0 0 10px">
+            <div>
+              <template v-if="structuralQuote">
+                <el-tag :type="structuralStatusType">{{ structuralStatusLabel }}</el-tag>
+                <span class="muted" style="margin-left:8px">
+                  {{ $t('版本') }} v{{ structuralQuote.version }} · {{ $t('合计') }} {{ money(structuralQuote.total_amount) }}
+                </span>
+              </template>
+              <span v-else class="muted">{{ $t('尚未录入结构报价') }}</span>
+            </div>
+            <div style="display:flex;gap:8px">
+              <template v-if="canEditStructural">
+                <el-button size="small" type="primary" @click="saveStructuralDraft">{{ $t('保存结构报价') }}</el-button>
+                <el-button v-if="structuralSubmittable" size="small" type="warning" @click="submitStructural">{{ $t('提交店长审批') }}</el-button>
+              </template>
+              <template v-if="canApproveStructural && structuralQuote && structuralQuote.status === 'pending'
+                && ['surveyed', 'quoted'].includes(project.status)">
+                <el-button size="small" type="success" @click="approveStructural">{{ $t('通过') }}</el-button>
+                <el-button size="small" type="danger" @click="rejectStructural">{{ $t('驳回') }}</el-button>
+              </template>
+            </div>
+          </div>
+          <div v-if="structuralQuote && structuralQuote.review_remark" class="muted" style="margin-bottom:8px">
+            {{ $t('审批意见：{text}', { text: structuralQuote.review_remark }) }}
+          </div>
+
+          <template v-for="group in STRUCTURAL_GROUP_META" :key="group.key">
+            <div class="page-header" style="margin:10px 0 6px">
+              <div style="font-weight:600">{{ $t(group.label) }}</div>
+              <el-button v-if="canEditStructural" size="small" text type="primary" @click="addStructuralRow(group.key)">
+                + {{ $t('添加') }}
+              </el-button>
+            </div>
+            <el-table :data="structuralForm[group.key]" border size="small">
+              <el-table-column :label="$t('名称')" min-width="150">
+                <template #default="{ row }">
+                  <el-input v-if="canEditStructural" v-model="row.name" size="small" />
+                  <span v-else>{{ row.name || '-' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column :label="$t('规格')" min-width="120">
+                <template #default="{ row }">
+                  <el-input v-if="canEditStructural" v-model="row.spec" size="small" />
+                  <span v-else>{{ row.spec || '-' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column :label="$t('单位')" width="90">
+                <template #default="{ row }">
+                  <el-input v-if="canEditStructural" v-model="row.unit" size="small" />
+                  <span v-else>{{ row.unit || '-' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column :label="$t(group.qtyLabel)" width="110" align="right">
+                <template #default="{ row }">
+                  <el-input-number v-if="canEditStructural" v-model="row.qty" :min="0" :precision="3" size="small" controls-position="right" style="width:100%" />
+                  <span v-else>{{ row.qty }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column :label="$t('单价')" width="120" align="right">
+                <template #default="{ row }">
+                  <el-input-number v-if="canEditStructural" v-model="row.unit_price" :min="0" :precision="2" size="small" controls-position="right" style="width:100%" />
+                  <span v-else>{{ money(row.unit_price) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column :label="$t('金额')" width="120" align="right">
+                <template #default="{ row }">{{ money(structuralAmount(row)) }}</template>
+              </el-table-column>
+              <el-table-column v-if="canEditStructural" :label="$t('操作')" width="80">
+                <template #default="{ $index }">
+                  <el-button link type="danger" size="small" @click="removeStructuralRow(group.key, $index)">{{ $t('删除') }}</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </template>
+          <el-form v-if="canEditStructural" label-width="80px" style="margin-top:10px;max-width:720px">
+            <el-form-item :label="$t('备注')">
+              <el-input v-model="structuralForm.remark" type="textarea" :rows="2" />
             </el-form-item>
           </el-form>
         </el-tab-pane>

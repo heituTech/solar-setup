@@ -2218,7 +2218,11 @@ async function reviewStructuralQuote(db, projectId, approve, payload, user) {
     const latest = latestRows[0] || null;
     let baseItems = [];
     if (latest) {
-      try { baseItems = JSON.parse(latest.items || '[]'); } catch { baseItems = []; }
+      if (Array.isArray(latest.items)) {
+        baseItems = latest.items;
+      } else {
+        try { baseItems = JSON.parse(latest.items || '[]'); } catch { baseItems = []; }
+      }
     }
     const structuralItems = items.map((item) => ({
       product_id: null,

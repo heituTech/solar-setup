@@ -154,11 +154,12 @@ async function createOrder(db, payload, user) {
     const [inserted] = await conn.query(
       `INSERT INTO sales_orders
        (order_no, store_id, customer_id, customer_name, customer_phone, customer_address,
-        total_amount, deposit_amount, status, remark, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,'draft',?,?,?)`,
+        total_amount, deposit_amount, status, remark, include_minor_items, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?,'draft',?,?,?,?)`,
       [orderNo, storeId, customerId, customerSnapshot.name,
         customerSnapshot.phone || null, customerSnapshot.address || null,
-        totalAmount, depositAmount, str(payload.remark, { max: 500 }), user.id, user.name]
+        totalAmount, depositAmount, str(payload.remark, { max: 500 }),
+        payload.include_minor_items ? 1 : 0, user.id, user.name]
     );
     for (const line of lines) {
       await conn.query(
@@ -309,11 +310,12 @@ async function createOrderFromQuote(db, payload, user) {
     const [inserted] = await conn.query(
       `INSERT INTO sales_orders
        (order_no, store_id, customer_id, customer_name, customer_phone, customer_address,
-        total_amount, deposit_amount, status, remark, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,'draft',?,?,?)`,
+        total_amount, deposit_amount, status, remark, include_minor_items, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?,'draft',?,?,?,?)`,
       [orderNo, current.store_id, current.customer_id || null, current.customer_name,
         current.customer_phone || null, current.customer_address || null,
-        finalAmount, depositAmount, str(payload.remark, { max: 500 }), user.id, user.name]
+        finalAmount, depositAmount, str(payload.remark, { max: 500 }),
+        payload.include_minor_items ? 1 : 0, user.id, user.name]
     );
     for (const line of lines) {
       await conn.query(

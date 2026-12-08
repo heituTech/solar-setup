@@ -10,6 +10,11 @@ const SEASONS = { peak: 1, off: 0.8 };
 const TIERS = ['conservative', 'standard', 'challenge'];
 const DOMAINS = ['lead', 'customer', 'order'];
 const CATEGORIES = ['valid_lead', 'new_customer', 'deal', 'exclude'];
+const EQUIVALENT_MODES = ['capacity', 'revenue'];
+// 零散小件：支架 / 线缆 / 配电箱 / 其他，营收当量默认不计入，可在开单时勾选纳入
+const MINOR_CATEGORIES = ['bracket', 'cable', 'distribution_box', 'other'];
+// 新增客户计入时点：项目进入勘测（含）以后，即状态不再是待勘测
+const NEW_CUSTOMER_PROJECT_STATUS = "p.status <> 'created'";
 
 function isAdmin(user) { return user.role === 'admin'; }
 function round2(value) { return Math.round((Number(value) || 0) * 100) / 100; }
@@ -63,7 +68,28 @@ async function activeStatuses(db, domain, category) {
   return rows.map((row) => row.status);
 }
 
-async function actualsOf(db, storeId, month, userId = null) {
+/** 当量折算全局配置：3.6kW 全包基准售价 + 业务类型系数（户用/工商业）。 */
+async function equivalentConfig(db) {
+  const [rows] = await db.query('SELECT * FROM equivalent_settings WHERE id = 1 LIMIT 1');
+  const row = rows[0] || {};
+  return {
+    base_price_3_6kw: Number(row.base_price_3_6kw || 0),
+    residential_coefficient: Number(row.residential_coefficient ?? 1),
+    commercial_coefficient: Number(row.commercial_coefficient ?? 1.2),
+  };
+}
+
+/**
+ * 当月实际值：
+ *   - 有效线索：当月创建、状态属于 valid_lead 的线索原始数
+ *   - 新增客户：当月建档且关联项目已进入勘测（含）以后，固定 1 当量/客户
+ *   - 折算成交：已确认订单按门店当月选定模式折算
+ *       capacity（装机当量）：装机容量 kW × 业务类型系数（混合业务分行汇总）
+ *       revenue（营收当量）：行折后销售额 ÷ 3.6kW 全包基准售价，零散小件默认不计入
+ *   - 退单：订单作废后不再满足「已确认」，从原确认月追溯扣减
+ *   - 转化率 = 折算成交 ÷ 折算新增客户
+ */
+async function actualsOf(db, storeId, month, userId = null, mode = 'capacity') {
   const { start, end } = monthRange(month);
   const leadOwner = userId ? ' AND owner_user_id = ?' : '';
   const leadOwnerParams = userId ? [userId] : [];
@@ -80,26 +106,17 @@ async function actualsOf(db, storeId, month, userId = null) {
     validLeadCount = Number(row.total) || 0;
   }
 
-  const customerRules = await activeStatuses(db, 'customer', 'new_customer');
   const customerOwner = userId ? ' AND c.owner_user_id = ?' : '';
   const customerOwnerParams = userId ? [userId] : [];
-  let newCustomerCount = 0;
-  let newCustomerWeighted = 0;
-  if (customerRules.length) {
-    const [[row]] = await db.query(
-      `SELECT COUNT(*) AS total,
-              COALESCE(SUM(COALESCE(cr.intent_weight, 1)), 0) AS weighted
-       FROM customers c
-       LEFT JOIN customer_conversion_rules cr
-         ON cr.level_id = c.customer_level_id
-        AND cr.customer_type = COALESCE(c.customer_type, 'residential')
-        AND cr.status = 'active'
-       WHERE c.store_id = ? AND c.created_at >= ? AND c.created_at < ?${customerOwner}`,
-      [storeId, start, end, ...customerOwnerParams]
-    );
-    newCustomerCount = Number(row.total) || 0;
-    newCustomerWeighted = round2(row.weighted);
-  }
+  const [[customerRow]] = await db.query(
+    `SELECT COUNT(DISTINCT c.id) AS total
+     FROM customers c
+     WHERE c.store_id = ? AND c.created_at >= ? AND c.created_at < ?${customerOwner}
+       AND EXISTS (SELECT 1 FROM projects p WHERE p.customer_id = c.id AND ${NEW_CUSTOMER_PROJECT_STATUS})`,
+    [storeId, start, end, ...customerOwnerParams]
+  );
+  const newCustomerCount = Number(customerRow.total) || 0;
+  const newCustomerWeighted = newCustomerCount;
 
   const dealStatuses = await activeStatuses(db, 'order', 'deal');
   const dealOwner = userId ? ' AND o.created_by = ?' : '';
@@ -108,27 +125,51 @@ async function actualsOf(db, storeId, month, userId = null) {
   let dealWeighted = 0;
   if (dealStatuses.length) {
     const marks = dealStatuses.map(() => '?').join(',');
-    const [[row]] = await db.query(
-      `SELECT COUNT(*) AS total,
-              COALESCE(SUM(COALESCE(cr.deal_weight, 1)), 0) AS weighted
-       FROM sales_orders o
-       LEFT JOIN customers c ON c.id = o.customer_id
-       LEFT JOIN customer_conversion_rules cr
-         ON cr.level_id = c.customer_level_id
-        AND cr.customer_type = COALESCE(c.customer_type, 'residential')
-        AND cr.status = 'active'
-       WHERE o.store_id = ?
-         AND COALESCE(o.confirmed_at, o.created_at) >= ?
-         AND COALESCE(o.confirmed_at, o.created_at) < ?${dealOwner}
-         AND o.status IN (${marks})`,
-      [storeId, start, end, ...dealOwnerParams, ...dealStatuses]
-    );
-    dealCount = Number(row.total) || 0;
-    dealWeighted = round2(row.weighted);
+    const config = await equivalentConfig(db);
+    if (mode === 'revenue' && config.base_price_3_6kw > 0) {
+      const minorMarks = MINOR_CATEGORIES.map(() => '?').join(',');
+      const [[row]] = await db.query(
+        `SELECT COUNT(DISTINCT o.id) AS total,
+                COALESCE(SUM(CASE
+                  WHEN o.include_minor_items = 1
+                    OR i.item_type IN ('package','combination')
+                    OR (pr.category IS NOT NULL AND pr.category NOT IN (${minorMarks}))
+                  THEN i.amount / ? ELSE 0 END), 0) AS weighted
+         FROM sales_orders o
+         JOIN sales_order_items i ON i.order_id = o.id
+         LEFT JOIN products pr ON pr.id = i.product_id
+         WHERE o.store_id = ?
+           AND COALESCE(o.confirmed_at, o.created_at) >= ?
+           AND COALESCE(o.confirmed_at, o.created_at) < ?${dealOwner}
+           AND o.status IN (${marks})`,
+        [...MINOR_CATEGORIES, config.base_price_3_6kw,
+          storeId, start, end, ...dealOwnerParams, ...dealStatuses]
+      );
+      dealCount = Number(row.total) || 0;
+      dealWeighted = round2(row.weighted);
+    } else if (mode !== 'revenue') {
+      const [[row]] = await db.query(
+        `SELECT COUNT(DISTINCT o.id) AS total,
+                COALESCE(SUM(p.capacity_kw * CASE
+                  WHEN COALESCE(c.customer_type, 'residential') = 'commercial' THEN ?
+                  ELSE ? END), 0) AS weighted
+         FROM sales_orders o
+         JOIN projects p ON p.sales_order_id = o.id
+         LEFT JOIN customers c ON c.id = o.customer_id
+         WHERE o.store_id = ?
+           AND COALESCE(o.confirmed_at, o.created_at) >= ?
+           AND COALESCE(o.confirmed_at, o.created_at) < ?${dealOwner}
+           AND o.status IN (${marks})`,
+        [config.commercial_coefficient, config.residential_coefficient,
+          storeId, start, end, ...dealOwnerParams, ...dealStatuses]
+      );
+      dealCount = Number(row.total) || 0;
+      dealWeighted = round2(row.weighted);
+    }
   }
 
-  const conversionRate = validLeadCount
-    ? round2((dealWeighted / validLeadCount) * 100)
+  const conversionRate = newCustomerWeighted
+    ? round2((dealWeighted / newCustomerWeighted) * 100)
     : 0;
 
   return {
@@ -148,7 +189,8 @@ function rate(actual, target) {
 }
 
 async function buildSummary(db, store, month, target) {
-  const actuals = await actualsOf(db, store.id, month);
+  const mode = target ? (target.equivalent_mode || 'capacity') : 'capacity';
+  const actuals = await actualsOf(db, store.id, month, null, mode);
   const coefficient = target ? Number(target.season_coefficient) : 0;
   const effective = target ? {
     converted_deal: round2(Number(target.converted_deal_target) * coefficient),
@@ -160,9 +202,11 @@ async function buildSummary(db, store, month, target) {
     store_id: Number(store.id),
     store_name: store.name,
     year_month: month,
+    equivalent_mode: mode,
     has_target: Boolean(target),
     target: target ? {
       id: Number(target.id),
+      equivalent_mode: mode,
       season_type: target.season_type,
       season_coefficient: Number(target.season_coefficient),
       target_tier: target.target_tier,
@@ -191,7 +235,7 @@ async function buildSummary(db, store, month, target) {
   };
 }
 
-function buildStaffSummary(user, month, target, actuals) {
+function buildStaffSummary(user, month, target, actuals, mode = 'capacity') {
   const effective = target ? {
     converted_deal: Number(target.converted_deal_target),
     new_customer: Number(target.new_customer_target),
@@ -202,6 +246,7 @@ function buildStaffSummary(user, month, target, actuals) {
     user_id: Number(user.id),
     user_name: user.name,
     year_month: month,
+    equivalent_mode: mode,
     has_target: Boolean(target),
     target: target ? {
       id: Number(target.id),
@@ -238,11 +283,16 @@ async function staffSummaries(db, storeId, month) {
     'SELECT * FROM staff_monthly_targets WHERE store_id = ? AND target_month = ?',
     [storeId, month]
   );
+  const [storeTargets] = await db.query(
+    'SELECT equivalent_mode FROM store_monthly_targets WHERE store_id = ? AND target_month = ? LIMIT 1',
+    [storeId, month]
+  );
+  const mode = storeTargets[0]?.equivalent_mode || 'capacity';
   const targetMap = new Map(targets.map((row) => [Number(row.user_id), row]));
   const members = [];
   for (const staff of users) {
-    const actuals = await actualsOf(db, storeId, month, staff.id);
-    members.push(buildStaffSummary(staff, month, targetMap.get(Number(staff.id)) || null, actuals));
+    const actuals = await actualsOf(db, storeId, month, staff.id, mode);
+    members.push(buildStaffSummary(staff, month, targetMap.get(Number(staff.id)) || null, actuals, mode));
   }
   return members;
 }
@@ -259,12 +309,17 @@ async function selfTargetSummary(db, user, month) {
     'SELECT * FROM staff_monthly_targets WHERE store_id = ? AND user_id = ? AND target_month = ? LIMIT 1',
     [storeId, user.id, month]
   );
-  const actuals = await actualsOf(db, storeId, month, user.id);
+  const [storeTargets] = await db.query(
+    'SELECT equivalent_mode FROM store_monthly_targets WHERE store_id = ? AND target_month = ? LIMIT 1',
+    [storeId, month]
+  );
+  const mode = storeTargets[0]?.equivalent_mode || 'capacity';
+  const actuals = await actualsOf(db, storeId, month, user.id, mode);
   return {
     scope: 'self',
     store_id: Number(store.id),
     store_name: store.name,
-    ...buildStaffSummary({ id: user.id, name: user.name }, month, rows[0] || null, actuals),
+    ...buildStaffSummary({ id: user.id, name: user.name }, month, rows[0] || null, actuals, mode),
   };
 }
 
@@ -327,6 +382,7 @@ function emptySummary(month) {
     store_id: null,
     store_name: '',
     year_month: month,
+    equivalent_mode: 'capacity',
     has_target: false,
     target: null,
     effective_target: { converted_deal: 0, new_customer: 0, valid_lead: 0 },
@@ -364,10 +420,13 @@ function targetPayload(body, before = null) {
   if (!SEASONS[seasonType]) badRequest('invalid_season_type');
   const tier = str(body.target_tier, { max: 40 }) || before?.target_tier || 'standard';
   if (!TIERS.includes(tier)) badRequest('invalid_target_tier');
+  const mode = str(body.equivalent_mode, { max: 10 }) || before?.equivalent_mode || 'capacity';
+  if (!EQUIVALENT_MODES.includes(mode)) badRequest('invalid_equivalent_mode');
   return {
     season_type: seasonType,
     season_coefficient: SEASONS[seasonType],
     target_tier: tier,
+    equivalent_mode: mode,
     converted_deal_target: numberField(
       body.converted_deal_target !== undefined ? body.converted_deal_target : before?.converted_deal_target,
       { field: 'converted_deal_target' }
@@ -402,11 +461,11 @@ async function createTarget(db, payload, user) {
     if (dup.length) conflict('monthly_target_exists');
     const [inserted] = await conn.query(
       `INSERT INTO store_monthly_targets
-       (store_id, target_month, season_type, season_coefficient, target_tier,
+       (store_id, target_month, season_type, season_coefficient, target_tier, equivalent_mode,
         converted_deal_target, new_customer_target, valid_lead_target, baseline_conversion_rate,
         adjust_remark, status, created_by, created_by_name, updated_by, updated_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [storeId, month, data.season_type, data.season_coefficient, data.target_tier,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [storeId, month, data.season_type, data.season_coefficient, data.target_tier, data.equivalent_mode,
         data.converted_deal_target, data.new_customer_target, data.valid_lead_target,
         data.baseline_conversion_rate, data.adjust_remark, data.status,
         user.id || null, user.name || null, user.id || null, user.name || null]
@@ -432,12 +491,12 @@ async function updateTarget(db, id, payload, user) {
   return withTransaction(db, async (conn) => {
     await conn.query(
       `UPDATE store_monthly_targets SET
-        season_type = ?, season_coefficient = ?, target_tier = ?,
+        season_type = ?, season_coefficient = ?, target_tier = ?, equivalent_mode = ?,
         converted_deal_target = ?, new_customer_target = ?, valid_lead_target = ?,
         baseline_conversion_rate = ?, adjust_remark = ?, status = ?,
         updated_by = ?, updated_by_name = ?
        WHERE id = ?`,
-      [data.season_type, data.season_coefficient, data.target_tier,
+      [data.season_type, data.season_coefficient, data.target_tier, data.equivalent_mode,
         data.converted_deal_target, data.new_customer_target, data.valid_lead_target,
         data.baseline_conversion_rate, data.adjust_remark, data.status,
         user.id || null, user.name || null, targetId]
@@ -527,13 +586,14 @@ async function exportTargets(db, query, user) {
     rows.push(...result.items);
     if (rows.length >= result.total || !result.items.length) break;
   }
-  const header = ['门店', '年月', '季节', '目标档位', '折算成交目标', '折算成交实际', '成交达成率%',
+  const header = ['门店', '年月', '折算模式', '季节', '目标档位', '成交当量目标', '成交当量实际', '成交达成率%',
     '新增客户目标', '新增客户实际', '新增客户达成率%', '有效线索目标', '有效线索实际', '有效线索达成率%',
     '基准转化率%', '实际转化率%', '调整说明'];
   const lines = [header];
   for (const row of rows) {
     lines.push([
       row.store_name || '', row.year_month,
+      row.equivalent_mode === 'revenue' ? '营收当量' : '装机当量',
       row.season_type === 'off' ? '淡季' : '旺季', row.target_tier,
       row.effective_converted_deal_target, row.actual_deal_weighted, row.achievement_deal,
       row.effective_new_customer_target, row.actual_new_customer_weighted, row.achievement_new_customer,
@@ -668,6 +728,8 @@ async function settings(db) {
   return {
     conversion_rules: conversionRules,
     status_rules: statusRules,
+    equivalent: await equivalentConfig(db),
+    equivalent_modes: EQUIVALENT_MODES,
     tiers: TIERS,
     seasons: [
       { value: 'peak', label: '旺季', coefficient: 1 },
@@ -676,9 +738,55 @@ async function settings(db) {
   };
 }
 
+/** 当量折算配置读取（供设置页展示）。 */
+async function equivalentSettings(db) {
+  const config = await equivalentConfig(db);
+  const [rows] = await db.query('SELECT updated_by_name, updated_at FROM equivalent_settings WHERE id = 1 LIMIT 1');
+  return { ...config, updated_by_name: rows[0]?.updated_by_name || '', updated_at: rows[0]?.updated_at || null };
+}
+
+/** 更新当量折算配置：基准售价与业务类型系数。 */
+async function updateEquivalentSettings(db, payload, user) {
+  const basePrice = numberField(payload.base_price_3_6kw, {
+    field: 'base_price_3_6kw', min: 0.01, max: 10000000, required: true,
+  });
+  const residential = numberField(payload.residential_coefficient, {
+    field: 'residential_coefficient', min: 0.01, max: 100, required: true,
+  });
+  const commercial = numberField(payload.commercial_coefficient, {
+    field: 'commercial_coefficient', min: 0.01, max: 100, required: true,
+  });
+  return withTransaction(db, async (conn) => {
+    const [beforeRows] = await conn.query('SELECT * FROM equivalent_settings WHERE id = 1 LIMIT 1');
+    await conn.query(
+      `INSERT INTO equivalent_settings
+         (id, base_price_3_6kw, residential_coefficient, commercial_coefficient, updated_by, updated_by_name)
+       VALUES (1,?,?,?,?,?)
+       ON DUPLICATE KEY UPDATE
+         base_price_3_6kw = VALUES(base_price_3_6kw),
+         residential_coefficient = VALUES(residential_coefficient),
+         commercial_coefficient = VALUES(commercial_coefficient),
+         updated_by = VALUES(updated_by),
+         updated_by_name = VALUES(updated_by_name)`,
+      [basePrice, residential, commercial, user.id || null, user.name || null]
+    );
+    await record(conn, {
+      module: 'targets', entity: 'equivalent_settings', entityId: 1,
+      action: 'update', actor: { id: user.id, name: user.name },
+      before: beforeRows[0] || null,
+      after: {
+        base_price_3_6kw: basePrice,
+        residential_coefficient: residential,
+        commercial_coefficient: commercial,
+      },
+    });
+    return equivalentSettings(conn);
+  });
+}
+
 module.exports = {
   listTargets, targetSummary, createTarget, updateTarget, removeTarget, exportTargets, saveStaffTarget,
   listConversionRules, updateConversionRule,
   listStatusRules, createStatusRule, updateStatusRule, removeStatusRule,
-  settings,
+  settings, equivalentSettings, updateEquivalentSettings,
 };

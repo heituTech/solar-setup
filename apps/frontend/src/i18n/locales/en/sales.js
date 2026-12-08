@@ -305,4 +305,22 @@ export default {
   客户所属销售变更: 'Customer Owner Change',
   领料审批: 'Material Issue Approval',
   报价审批: 'Quote Approval',
+
+  // 成交当量折算
+  折算模式: 'Equivalent Mode',
+  装机当量: 'Capacity Equivalent',
+  营收当量: 'Revenue Equivalent',
+  装机当量模式: 'Capacity Equivalent Mode',
+  营收当量模式: 'Revenue Equivalent Mode',
+  当量折算配置: 'Equivalent Conversion Settings',
+  '3.6kW 全包基准售价（USD）': '3.6kW Turnkey Base Price (USD)',
+  户用业务类型系数: 'Residential Business Coefficient',
+  工商业业务类型系数: 'Commercial Business Coefficient',
+  保存配置: 'Save Settings',
+  '折算成交（当量）': 'Converted Deals (Equivalent)',
+  成交当量: 'Deal Equivalent',
+  零散小件计入成交当量: 'Include minor items in deal equivalent',
+  '支架、线缆、配电箱等默认不计入折算成交': 'Brackets, cables and distribution boxes are excluded by default.',
+  '装机当量 = 装机容量(kW) × 业务类型系数；营收当量 = 行折后销售额 ÷ 3.6kW 全包基准售价；零散小件（支架/线缆/配电箱/其他）默认不计入，可在开单时勾选纳入；退单按原确认月追溯扣减；结果保留两位小数。':
+    'Capacity equivalent = installed capacity (kW) × business coefficient; revenue equivalent = discounted line amount ÷ 3.6kW turnkey base price; minor items (bracket/cable/distribution box/other) are excluded by default and can be included when creating an order; cancelled orders subtract from the originally confirmed month; results keep two decimals.',
 };

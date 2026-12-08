@@ -42,6 +42,12 @@ async function settings(ctx) {
   ctx.body = await service.settings(ctx.app.db);
 }
 
+async function updateEquivalentSettings(ctx) {
+  ctx.body = await service.updateEquivalentSettings(
+    ctx.app.db, ctx.request.body || {}, ctx.state.user
+  );
+}
+
 async function updateConversionRule(ctx) {
   ctx.body = await service.updateConversionRule(
     ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
@@ -73,6 +79,7 @@ function mount(router, app) {
   router.delete('/pv/api/erp/project/monthly-targets/:id', app.auth, roles('admin'), remove);
 
   router.get('/pv/api/erp/project/target-settings', app.auth, roles('admin', 'store_manager'), settings);
+  router.patch('/pv/api/erp/project/target-settings/equivalent', app.auth, roles('admin'), updateEquivalentSettings);
   router.patch('/pv/api/erp/project/target-settings/conversion-rules/:id', app.auth, roles('admin'), updateConversionRule);
   router.post('/pv/api/erp/project/target-settings/status-rules', app.auth, roles('admin'), createStatusRule);
   router.patch('/pv/api/erp/project/target-settings/status-rules/:id', app.auth, roles('admin'), updateStatusRule);

@@ -1756,7 +1756,8 @@ async function createOpportunity(db, payload, user) {
     }
     const capacity = money(payload.capacity_kw, 0);
     if (capacity <= 0) badRequest('invalid_capacity_kw');
-    const storeId = customer.store_id || user.store_id;
+    // 项目归属门店取创建者所属门店；管理员无门店时回退客户所属门店
+    const storeId = user.store_id || customer.store_id;
     if (!storeId) badRequest('store_required');
 
     const projectNo = await nextProjectNo(conn);
@@ -1835,6 +1836,11 @@ async function saveSurvey(db, projectId, payload, user) {
     const [rows] = await db.query('SELECT * FROM engineers WHERE id = ? AND status = ? LIMIT 1', [payload.engineer_id, 'active']);
     if (!rows.length) badRequest('engineer_not_found');
     if (!rows[0].user_id) badRequest('engineer_account_required');
+    const [scoped] = await db.query(
+      'SELECT 1 FROM user_stores WHERE user_id = ? AND store_id = ? LIMIT 1',
+      [rows[0].user_id, project.store_id]
+    );
+    if (!scoped.length) badRequest('engineer_store_forbidden');
     engineerId = rows[0].id;
     engineerUserId = rows[0].user_id;
     engineerName = rows[0].name;

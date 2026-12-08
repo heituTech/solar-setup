@@ -83,7 +83,9 @@ async function act(path, payload, successText) {
     ElMessage.success(successText || t('操作成功'));
     await load();
   } catch (error) {
-    ElMessage.error(error.message || t('操作失败'));
+    ElMessage.error(error.code === 'engineer_store_forbidden'
+      ? t('该工程师未开通本项目门店服务权限')
+      : (error.message || t('操作失败')));
   }
 }
 
@@ -91,6 +93,16 @@ async function act(path, payload, successText) {
 const surveyForm = reactive({
   engineer_id: null, survey_date: '', roof_type: '彩钢瓦', roof_area: 0, roof_condition: '',
   grid_phase: '三相', meter_no: '', remarks: '', photo_ids: [],
+});
+// 勘测员仅展示归属该项目门店的工程师（跨门店资源池按服务门店过滤）
+const projectEngineers = computed(() => {
+  const storeId = Number(project.value.store_id);
+  return (options.value.engineers || []).filter((engineer) => {
+    if (surveyForm.engineer_id && Number(engineer.id) === Number(surveyForm.engineer_id)) return true;
+    if (!storeId) return true;
+    const storeIds = Array.isArray(engineer.store_ids) ? engineer.store_ids.map(Number) : [];
+    return storeIds.includes(storeId);
+  });
 });
 function resetSurveyForm() {
   if (survey.value) {
@@ -509,7 +521,7 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
               <el-col :xs="24" :sm="12">
                 <el-form-item :label="$t('勘测工程师')">
                   <el-select v-model="surveyForm.engineer_id" style="width:100%" :disabled="auth.role !== 'admin' && auth.role !== 'store_manager' && auth.role !== 'store_clerk'">
-                    <el-option v-for="engineer in options.engineers" :key="engineer.id" :value="engineer.id"
+                    <el-option v-for="engineer in projectEngineers" :key="engineer.id" :value="engineer.id"
                       :label="`${engineer.name}（${engineer.type === 'electrical' ? $t('电气') : $t('结构')}）`" />
                   </el-select>
                 </el-form-item>

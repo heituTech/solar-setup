@@ -9,6 +9,8 @@ const { sendMail } = require('../common/mailer');
 
 const ROLES = ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain'];
 const STORE_ROLES = ['store_manager', 'store_clerk'];
+// 跨门店资源池角色：可关联多个服务门店
+const ENGINEER_ROLES = ['electrical_engineer', 'structural_engineer'];
 // 自助注册账号的占位角色：待管理员分配真实角色后方可启用
 const PENDING_ROLE = 'applicant';
 
@@ -20,6 +22,33 @@ function publicUser(row) {
 
 function assertRole(role) {
   if (!ROLES.includes(role)) badRequest('invalid_role');
+}
+
+const isEngineerRole = (role) => ENGINEER_ROLES.includes(role);
+
+/** 工程师服务门店：去重并校验门店有效，至少选择一个。 */
+async function normalizeEngineerStores(db, input) {
+  const ids = Array.isArray(input) ? [...new Set(input.map(Number).filter(Boolean))] : [];
+  if (!ids.length) badRequest('engineer_stores_required');
+  const [stores] = await db.query(
+    `SELECT id FROM stores WHERE status = 'active' AND id IN (${ids.map(() => '?').join(',')})`, ids
+  );
+  if (stores.length !== ids.length) badRequest('store_not_found');
+  return ids;
+}
+
+async function attachStoreScopes(db, items) {
+  if (!items.length) return items;
+  const ids = items.map((item) => item.id);
+  const [rows] = await db.query(
+    `SELECT user_id, store_id FROM user_stores WHERE user_id IN (${ids.map(() => '?').join(',')})`, ids
+  );
+  const map = new Map();
+  for (const row of rows) {
+    if (!map.has(row.user_id)) map.set(row.user_id, []);
+    map.get(row.user_id).push(Number(row.store_id));
+  }
+  return items.map((item) => ({ ...item, store_ids: map.get(item.id) || [] }));
 }
 
 async function findByUsername(db, username) {
@@ -67,7 +96,7 @@ async function list(db, query = {}) {
      FROM users ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
-  return paged(items, total, page, pageSize);
+  return paged(await attachStoreScopes(db, items), total, page, pageSize);
 }
 
 async function create(db, payload, actor) {
@@ -87,6 +116,9 @@ async function create(db, payload, actor) {
   } else {
     storeId = null;
   }
+  const engineerStores = isEngineerRole(role)
+    ? await normalizeEngineerStores(db, payload.store_ids)
+    : [];
 
   const [exists] = await db.query('SELECT id FROM users WHERE username = ? LIMIT 1', [username]);
   if (exists.length) conflict('username_exists');
@@ -97,8 +129,12 @@ async function create(db, payload, actor) {
     [username, bcrypt.hashSync(password, 10), name, role, storeId,
       str(payload.phone, { max: 40 }), str(payload.email, { max: 120 }), 'active']
   );
+  for (const scopeId of engineerStores) {
+    await db.query('INSERT IGNORE INTO user_stores (user_id, store_id) VALUES (?,?)', [inserted.insertId, scopeId]);
+  }
   const [rows] = await db.query('SELECT * FROM users WHERE id = ?', [inserted.insertId]);
   const user = publicUser(rows[0]);
+  user.store_ids = engineerStores;
   const { record } = require('../common/audit');
   await record(db, { module: 'auth', entity: 'user', entityId: user.id, action: 'create', actor, after: user });
   return user;
@@ -108,6 +144,15 @@ async function update(db, id, payload, actor) {
   const [rows] = await db.query('SELECT * FROM users WHERE id = ? LIMIT 1', [id]);
   if (!rows.length) notFound('user_not_found');
   const before = publicUser(rows[0]);
+  const nextRole = payload.role !== undefined ? String(payload.role) : before.role;
+  let engineerStores = null;
+  if (isEngineerRole(nextRole)) {
+    if (payload.store_ids !== undefined) {
+      engineerStores = await normalizeEngineerStores(db, payload.store_ids);
+    } else if (!isEngineerRole(before.role)) {
+      badRequest('engineer_stores_required');
+    }
+  }
 
   const sets = [];
   const params = [];
@@ -147,9 +192,21 @@ async function update(db, id, payload, actor) {
   if (!sets.length) badRequest('nothing_to_update');
   params.push(id);
   await db.query(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params);
+  if (isEngineerRole(nextRole) && engineerStores !== null) {
+    await db.query('DELETE FROM user_stores WHERE user_id = ?', [id]);
+    for (const scopeId of engineerStores) {
+      await db.query('INSERT IGNORE INTO user_stores (user_id, store_id) VALUES (?,?)', [id, scopeId]);
+    }
+  } else if (!isEngineerRole(nextRole) && isEngineerRole(before.role)) {
+    await db.query('DELETE FROM user_stores WHERE user_id = ?', [id]);
+  }
 
   const [afterRows] = await db.query('SELECT * FROM users WHERE id = ?', [id]);
   const after = publicUser(afterRows[0]);
+  if (isEngineerRole(nextRole)) {
+    const [scopes] = await db.query('SELECT store_id FROM user_stores WHERE user_id = ?', [id]);
+    after.store_ids = scopes.map((row) => Number(row.store_id));
+  }
   const { record } = require('../common/audit');
   await record(db, { module: 'auth', entity: 'user', entityId: id, action: 'update', actor, before, after });
   return after;

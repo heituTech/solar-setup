@@ -214,6 +214,22 @@ async function options(db) {
   const [engineers] = await db.query(
     "SELECT id, code, name, type, phone, user_id FROM engineers WHERE status = 'active' ORDER BY id"
   );
+  const engineerUserIds = [...new Set(engineers.map((item) => Number(item.user_id)).filter(Boolean))];
+  const engineerScopeMap = new Map();
+  if (engineerUserIds.length) {
+    const [scopes] = await db.query(
+      `SELECT user_id, store_id FROM user_stores WHERE user_id IN (${engineerUserIds.map(() => '?').join(',')})`,
+      engineerUserIds
+    );
+    for (const row of scopes) {
+      const key = Number(row.user_id);
+      if (!engineerScopeMap.has(key)) engineerScopeMap.set(key, []);
+      engineerScopeMap.get(key).push(Number(row.store_id));
+    }
+  }
+  for (const engineer of engineers) {
+    engineer.store_ids = engineerScopeMap.get(Number(engineer.user_id)) || [];
+  }
   const [crews] = await db.query(
     "SELECT id, code, name, leader_name, captain_user_id, store_id FROM crews WHERE status = 'active' ORDER BY id"
   );

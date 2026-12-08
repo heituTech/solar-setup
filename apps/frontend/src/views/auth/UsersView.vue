@@ -18,7 +18,17 @@ const deleteEmail = ref('');
 const deleteCode = ref('');
 const codeSending = ref(false);
 const deleting = ref(false);
-const form = reactive({ username: '', password: '', name: '', role: 'store_clerk', store_id: null, phone: '', email: '', status: 'active' });
+const form = reactive({ username: '', password: '', name: '', role: 'store_clerk', store_id: null, store_ids: [], phone: '', email: '', status: 'active' });
+const ENGINEER_ROLES = ['electrical_engineer', 'structural_engineer'];
+const needEngineerStores = (role) => ENGINEER_ROLES.includes(role);
+function storeLabel(row) {
+  if (needEngineerStores(row.role) && Array.isArray(row.store_ids) && row.store_ids.length) {
+    return row.store_ids
+      .map((id) => (options.value.stores.find((store) => Number(store.id) === Number(id)) || {}).name)
+      .filter(Boolean).join(' / ');
+  }
+  return (options.value.stores.find((store) => Number(store.id) === Number(row.store_id)) || {}).name || '-';
+}
 const ROLES = computed(() => Object.entries(ROLE_LABEL)
   .filter(([value]) => value !== 'applicant')
   .map(([value, label]) => ({ value, label: t(label) })));
@@ -32,7 +42,11 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
 
 function load() { tableRef.value?.reload(); }
 function openCreate() {
-  Object.assign(form, { username: '', password: '', name: '', role: 'store_clerk', store_id: options.value.stores[0]?.id || null, phone: '', email: '', status: 'active' });
+  Object.assign(form, {
+    username: '', password: '', name: '', role: 'store_clerk',
+    store_id: options.value.stores[0]?.id || null, store_ids: [],
+    phone: '', email: '', status: 'active',
+  });
   editingId.value = null;
   dialog.value = true;
 }
@@ -40,7 +54,9 @@ function openEdit(row) {
   Object.assign(form, {
     username: row.username, password: '', name: row.name,
     role: row.role === 'applicant' ? '' : row.role,
-    store_id: row.store_id, phone: row.phone, email: row.email,
+    store_id: row.store_id,
+    store_ids: Array.isArray(row.store_ids) ? row.store_ids.map(Number) : (row.store_id ? [Number(row.store_id)] : []),
+    phone: row.phone, email: row.email,
     status: row.status === 'disabled' ? 'disabled' : 'active',
   });
   editingId.value = row.id;
@@ -48,8 +64,17 @@ function openEdit(row) {
 }
 async function save() {
   if (!form.role) return ElMessage.warning(t('请选择角色'));
+  if (needEngineerStores(form.role) && !form.store_ids.length) {
+    return ElMessage.warning(t('请选择服务门店'));
+  }
   try {
     const payload = { ...form };
+    if (needEngineerStores(form.role)) {
+      payload.store_ids = form.store_ids.map(Number);
+      delete payload.store_id;
+    } else {
+      delete payload.store_ids;
+    }
     if (editingId.value) {
       if (!payload.password) delete payload.password;
       delete payload.username;
@@ -62,7 +87,10 @@ async function save() {
     dialog.value = false;
     await load();
   } catch (error) {
-    const map = { role_required: t('请选择角色'), store_required: t('请选择门店'), store_not_found: t('请选择门店') };
+    const map = {
+      role_required: t('请选择角色'), store_required: t('请选择门店'), store_not_found: t('请选择门店'),
+      engineer_stores_required: t('请选择服务门店'),
+    };
     ElMessage.error(map[error.code] || error.message || t('保存失败'));
   }
 }
@@ -135,8 +163,8 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <el-table-column prop="username" :label="$t('账号')" min-width="130" sortable="custom" />
       <el-table-column prop="name" :label="$t('姓名')" min-width="120" sortable="custom" />
       <el-table-column prop="role" :label="$t('角色')" min-width="120" sortable="custom"><template #default="{ row }">{{ $t(ROLE_LABEL[row.role] || row.role) }}</template></el-table-column>
-      <el-table-column prop="store_id" :label="$t('门店')" min-width="140" sortable="custom">
-        <template #default="{ row }">{{ (options.stores.find((store) => store.id === row.store_id) || {}).name || '-' }}</template>
+      <el-table-column prop="store_id" :label="$t('门店')" min-width="160" sortable="custom">
+        <template #default="{ row }">{{ storeLabel(row) }}</template>
       </el-table-column>
       <el-table-column prop="phone" :label="$t('电话')" min-width="140" sortable="custom" />
       <el-table-column prop="email" :label="$t('邮箱')" min-width="180" sortable="custom" />
@@ -167,6 +195,11 @@ onMounted(async () => { options.value = await get('/master/options'); });
         <el-form-item :label="$t('角色')">
           <el-select v-model="form.role" :placeholder="$t('请选择角色')" style="width:100%">
             <el-option v-for="role in ROLES" :key="role.value" :value="role.value" :label="role.label" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="needEngineerStores(form.role)" :label="$t('服务门店')" required>
+          <el-select v-model="form.store_ids" multiple filterable :placeholder="$t('请选择可服务门店')" style="width:100%">
+            <el-option v-for="store in options.stores" :key="store.id" :value="store.id" :label="store.name" />
           </el-select>
         </el-form-item>
         <el-form-item v-if="needStore(form.role)" :label="$t('所属门店')" required>

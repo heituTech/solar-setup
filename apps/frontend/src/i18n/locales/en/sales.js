@@ -323,4 +323,15 @@ export default {
   '支架、线缆、配电箱等默认不计入折算成交': 'Brackets, cables and distribution boxes are excluded by default.',
   '装机当量 = 装机容量(kW) × 业务类型系数；营收当量 = 行折后销售额 ÷ 3.6kW 全包基准售价；零散小件（支架/线缆/配电箱/其他）默认不计入，可在开单时勾选纳入；退单按原确认月追溯扣减；结果保留两位小数。':
     'Capacity equivalent = installed capacity (kW) × business coefficient; revenue equivalent = discounted line amount ÷ 3.6kW turnkey base price; minor items (bracket/cable/distribution box/other) are excluded by default and can be included when creating an order; cancelled orders subtract from the originally confirmed month; results keep two decimals.',
+
+  // 线索认领审批
+  待店长审批: 'Pending manager approval',
+  '申请人：{name}': 'Applicant: {name}',
+  申请认领线索: 'Request Lead Claim',
+  提交申请: 'Submit Request',
+  '确认提交认领申请「{name}」？需店长审批通过后完成归属。':
+    'Submit a claim request for "{name}"? The lead will be assigned after store manager approval.',
+  '认领申请已提交，等待店长审批': 'Claim request submitted; waiting for store manager approval.',
+  该线索已有待审批的认领申请: 'This lead already has a pending claim request.',
+  线索认领审批: 'Lead Claim Approval',
 };

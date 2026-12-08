@@ -141,7 +141,17 @@ async function createLead(ctx) {
 }
 
 async function claimLead(ctx) {
-  ctx.body = await projectService.claimLead(ctx.app.db, ctx.params.id, ctx.state.user);
+  const result = await projectService.claimLead(ctx.app.db, ctx.params.id, ctx.state.user);
+  ctx.body = result;
+  // 店员提交认领申请后通知本店店长审批
+  if (result && result.status === 'pending' && result.claim_request_id) {
+    await notificationService.dispatch(ctx.app, {
+      roles: ['store_manager'], storeId: result.store_id,
+      title: '线索认领申请待审批',
+      content: `店员 ${result.requested_by_name} 申请认领线索「${result.contact_name}」（${result.lead_no}），请及时审批。`,
+      type: 'lead', bizType: 'lead', bizId: result.lead_id,
+    });
+  }
 }
 
 async function getLeadDetail(ctx) {

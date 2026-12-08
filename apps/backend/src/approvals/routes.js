@@ -10,6 +10,7 @@ const BIZ_LABELS = {
   customer_owner: '客户所属销售变更申请',
   quote: '报价审批',
   material_issue: '领料申请',
+  lead_claim: '线索认领申请',
 };
 
 async function list(ctx) {

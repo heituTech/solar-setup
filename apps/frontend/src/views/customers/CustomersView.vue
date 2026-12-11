@@ -19,7 +19,7 @@ const owners = ref([]);
 const ownersLoading = ref(false);
 
 const tableRef = ref(null);
-const filters = reactive({ keyword: '', status: '', level: '' });
+const filters = reactive({ keyword: '', status: '' });
 const dialog = ref(false);
 const editingId = ref(null);
 const saving = ref(false);
@@ -71,14 +71,11 @@ const RISK_LEVEL_OPTIONS = [
   { value: 'high', label: '高风险' },
 ];
 const SCORE_ITEMS = [
-  { key: 'score_urgency', label: '紧迫度', max: 25 },
-  { key: 'score_budget', label: '预算', max: 25 },
-  { key: 'score_payment', label: '回款', max: 20 },
-  { key: 'score_site', label: '场地', max: 20 },
-  { key: 'score_scale', label: '规模', max: 10 },
+  { key: 'score_scale', label: '规模' },
+  { key: 'score_urgency', label: '紧迫度' },
+  { key: 'score_payment', label: '回款可靠性' },
+  { key: 'score_difficulty', label: '施工难度' },
 ];
-const LEVEL_CODES = { A: 'LV0001', B: 'LV0002', C: 'LV0003', D: 'LV0004' };
-const LEVEL_OPTIONS = ['A', 'B', 'C', 'D'];
 const gradeHelp = ref(false);
 
 const scoringActive = computed(() => SCORE_ITEMS.some((item) => form.value[item.key] !== null
@@ -89,37 +86,14 @@ const scoreTotal = computed(() => {
   return SCORE_ITEMS.reduce((sum, item) => sum + (Number(form.value[item.key]) || 0), 0);
 });
 
-// 等级阈值：>=80 A；55-79 B；30-54 C；<30 D
-const scoreLevel = computed(() => {
-  const total = scoreTotal.value;
-  if (total === null) return null;
-  if (total >= 80) return 'A';
-  if (total >= 55) return 'B';
-  if (total >= 30) return 'C';
-  return 'D';
+// 评分变化时动态升降级，按分级配置的分数区间自动匹配
+watch(scoreTotal, (total) => {
+  if (total === null) return;
+  const level = options.value.levels.find((item) => item.min_score !== null
+    && item.min_score !== undefined && item.max_score !== null && item.max_score !== undefined
+    && total >= Number(item.min_score) && total <= Number(item.max_score));
+  if (level) form.value.customer_level_id = level.id;
 });
-
-// 评分变化时自动绑定 A/B/C/D 分级
-watch(scoreLevel, (level) => {
-  if (!level) return;
-  const target = options.value.levels.find((item) => item.code === LEVEL_CODES[level]);
-  if (target) form.value.customer_level_id = target.id;
-});
-
-function parseTags(value) {
-  if (!value) return [];
-  if (Array.isArray(value)) return value;
-  try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function levelTagType(level) {
-  return { A: 'success', B: 'primary', C: 'warning', D: 'info' }[level] || 'info';
-}
 
 function sourceLabel(value) {
   const item = SOURCE_OPTIONS.find((option) => option.value === value);
@@ -143,10 +117,10 @@ function levelName(row) {
   return level ? levelOptionLabel(level) : (row.customer_level_name || '-');
 }
 
-// 等级对应的勘测资源配置（响应时效、排期策略、推荐套餐）
+// 客户分级对应的勘测资源配置（响应时效、排期策略、推荐套餐）
 function levelPolicy(row) {
-  if (!row || !row.level) return null;
-  return options.value.levels.find((item) => item.code === LEVEL_CODES[row.level]) || null;
+  if (!row || !row.customer_level_id) return null;
+  return options.value.levels.find((item) => Number(item.id) === Number(row.customer_level_id)) || null;
 }
 
 async function loadOwners(storeId) {
@@ -171,7 +145,6 @@ function onStoreChange(storeId) {
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
   if (filters.status) params.set('status', filters.status);
-  if (filters.level) params.set('level', filters.level);
   if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
   return get(`/project/customers?${params.toString()}`);
 }
@@ -191,15 +164,11 @@ function resetForm(row) {
     address: row?.address || '',
     source: row?.source || 'store',
     customer_level_id: row?.customer_level_id || null,
-    level: row?.level || '',
     score_scale: row?.score_scale ?? null,
     score_urgency: row?.score_urgency ?? null,
     score_payment: row?.score_payment ?? null,
-    score_budget: row?.score_budget ?? null,
-    score_site: row?.score_site ?? null,
+    score_difficulty: row?.score_difficulty ?? null,
     total_score: row?.total_score ?? null,
-    score: row?.score ?? null,
-    tags: parseTags(row?.tags),
     customer_type: row?.customer_type || '',
     grid_type: row?.grid_type || '',
     risk_level: row?.risk_level || '',
@@ -590,9 +559,6 @@ onMounted(async () => {
       <el-select v-model="filters.status" clearable style="width:150px" :placeholder="$t('客户状态')" @change="load">
         <el-option v-for="(label, code) in CUSTOMER_STATUS" :key="code" :value="code" :label="$t(label)" />
       </el-select>
-      <el-select v-model="filters.level" clearable style="width:120px" :placeholder="$t('等级')" @change="load">
-        <el-option v-for="level in LEVEL_OPTIONS" :key="level" :value="level" :label="`${level} ${$t('级')}`" />
-      </el-select>
       <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>
 
@@ -610,12 +576,6 @@ onMounted(async () => {
           <el-tag size="small" :type="customerStatusType(row.status)">{{ customerStatusLabel(row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="level" :label="$t('等级')" width="90" sortable="custom">
-        <template #default="{ row }">
-          <el-tag v-if="row.level" size="small" :type="levelTagType(row.level)">{{ row.level }}</el-tag>
-          <span v-else class="muted">-</span>
-        </template>
-      </el-table-column>
       <el-table-column prop="customer_level_name" :label="$t('客户分级')" width="190" sortable="custom">
         <template #default="{ row }">
           <span>{{ levelName(row) }}</span>
@@ -630,21 +590,19 @@ onMounted(async () => {
       <el-table-column prop="owner_user_name" :label="$t('所属销售')" min-width="110" sortable="custom">
         <template #default="{ row }">{{ row.owner_user_name || '-' }}</template>
       </el-table-column>
-      <el-table-column prop="score" :label="$t('评分')" width="80" align="right" sortable="custom">
-        <template #default="{ row }">{{ row.score ?? row.total_score ?? '-' }}</template>
+      <el-table-column prop="total_score" :label="$t('评分')" width="80" align="right" sortable="custom">
+        <template #default="{ row }">{{ row.total_score ?? '-' }}</template>
       </el-table-column>
       <el-table-column :label="$t('标签')" min-width="200">
         <template #default="{ row }">
           <div class="tags-cell">
-            <el-tag v-for="tag in parseTags(row.tags)" :key="tag" size="small" effect="plain">{{ tag }}</el-tag>
             <el-tag v-if="row.customer_type" size="small" type="info">{{ optionLabel(CUSTOMER_TYPE_OPTIONS, row.customer_type) }}</el-tag>
             <el-tag v-if="row.grid_type" size="small" type="info">{{ optionLabel(GRID_TYPE_OPTIONS, row.grid_type) }}</el-tag>
             <el-tag v-if="row.risk_level" size="small" :type="row.risk_level === 'high' ? 'danger' : row.risk_level === 'medium' ? 'warning' : 'success'">
               {{ optionLabel(RISK_LEVEL_OPTIONS, row.risk_level) }}
             </el-tag>
             <el-tag v-if="row.source" size="small" type="info">{{ sourceLabel(row.source) }}</el-tag>
-            <span v-if="!row.customer_type && !row.grid_type && !row.risk_level && !row.source
-              && !parseTags(row.tags).length" class="muted">-</span>
+            <span v-if="!row.customer_type && !row.grid_type && !row.risk_level && !row.source" class="muted">-</span>
           </div>
         </template>
       </el-table-column>
@@ -729,14 +687,13 @@ onMounted(async () => {
         <el-form-item :label="$t('客户评分')">
           <div class="score-grid">
             <div v-for="item in SCORE_ITEMS" :key="item.key" class="score-item">
-              <span>{{ $t(item.label) }}（0-{{ item.max }}）</span>
-              <el-input-number v-model="form[item.key]" :min="0" :max="item.max" :precision="0" size="small" />
+              <span>{{ $t(item.label) }}</span>
+              <el-input-number v-model="form[item.key]" :min="0" :max="25" :precision="0" size="small" />
             </div>
           </div>
           <div class="score-total">
             {{ $t('总分') }}：<strong>{{ scoreTotal === null ? '-' : scoreTotal }}</strong> / 100
-            <el-tag v-if="scoreLevel" size="small" :type="levelTagType(scoreLevel)">{{ scoreLevel }} {{ $t('级') }}</el-tag>
-            <span class="muted">（{{ $t('紧迫度25 + 预算25 + 回款20 + 场地20 + 规模10；≥80 A，55-79 B，30-54 C，低于30为 D') }}）</span>
+            <span class="muted">（{{ $t('每项 0-25 分，施工难度越易得分越高') }}）</span>
           </div>
         </el-form-item>
         <el-form-item :label="$t('客户标签')">
@@ -751,10 +708,6 @@ onMounted(async () => {
               <el-option v-for="item in RISK_LEVEL_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" />
             </el-select>
           </div>
-          <el-select
-            v-model="form.tags" multiple filterable allow-create default-first-option
-            style="width:100%; margin-top:8px" :placeholder="$t('自定义客户标签，输入后回车创建')"
-          />
         </el-form-item>
         <el-form-item :label="$t('邮箱')">
           <el-input v-model="form.email" />
@@ -799,12 +752,7 @@ onMounted(async () => {
             <el-descriptions-item :label="$t('WhatsApp')">{{ detail.customer.whatsapp || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('WeChat')">{{ detail.customer.wechat || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('地址')">{{ detail.customer.address || '-' }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('客户分级')">
-              <el-tag v-if="detail.customer.level" size="small" :type="levelTagType(detail.customer.level)">
-                {{ detail.customer.level }}
-              </el-tag>
-              {{ levelName(detail.customer) }}
-            </el-descriptions-item>
+            <el-descriptions-item :label="$t('客户分级')">{{ levelName(detail.customer) }}</el-descriptions-item>
             <el-descriptions-item :label="$t('勘测服务策略')">
               <template v-if="levelPolicy(detail.customer)">
                 <span v-if="levelPolicy(detail.customer).response_hours">
@@ -821,22 +769,19 @@ onMounted(async () => {
             </el-descriptions-item>
             <el-descriptions-item :label="$t('所属销售')">{{ detail.customer.owner_user_name || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('评分')">
-              <template v-if="(detail.customer.score ?? detail.customer.total_score) !== null
-                && (detail.customer.score ?? detail.customer.total_score) !== undefined">
-                {{ detail.customer.score ?? detail.customer.total_score }} / 100
+              <template v-if="detail.customer.total_score !== null && detail.customer.total_score !== undefined">
+                {{ detail.customer.total_score }} / 100
                 <span class="muted">
-                  （{{ $t('紧迫度') }} {{ detail.customer.score_urgency || 0 }} ·
-                  {{ $t('预算') }} {{ detail.customer.score_budget || 0 }} ·
-                  {{ $t('回款') }} {{ detail.customer.score_payment || 0 }} ·
-                  {{ $t('场地') }} {{ detail.customer.score_site || 0 }} ·
-                  {{ $t('规模') }} {{ detail.customer.score_scale || 0 }}）
+                  （{{ $t('规模') }} {{ detail.customer.score_scale || 0 }} ·
+                  {{ $t('紧迫度') }} {{ detail.customer.score_urgency || 0 }} ·
+                  {{ $t('回款可靠性') }} {{ detail.customer.score_payment || 0 }} ·
+                  {{ $t('施工难度') }} {{ detail.customer.score_difficulty || 0 }}）
                 </span>
               </template>
               <span v-else>-</span>
             </el-descriptions-item>
             <el-descriptions-item :label="$t('标签')">
               <div class="tags-cell">
-                <el-tag v-for="tag in parseTags(detail.customer.tags)" :key="tag" size="small" effect="plain">{{ tag }}</el-tag>
                 <el-tag v-if="detail.customer.customer_type" size="small" type="info">
                   {{ optionLabel(CUSTOMER_TYPE_OPTIONS, detail.customer.customer_type) }}
                 </el-tag>
@@ -849,8 +794,7 @@ onMounted(async () => {
                 </el-tag>
                 <el-tag v-if="detail.customer.source" size="small" type="info">{{ sourceLabel(detail.customer.source) }}</el-tag>
                 <span v-if="!detail.customer.customer_type && !detail.customer.grid_type
-                  && !detail.customer.risk_level && !detail.customer.source
-                  && !parseTags(detail.customer.tags).length" class="muted">-</span>
+                  && !detail.customer.risk_level && !detail.customer.source" class="muted">-</span>
               </div>
             </el-descriptions-item>
             <el-descriptions-item :label="$t('创建人')">{{ detail.customer.created_by_name || '-' }}</el-descriptions-item>
@@ -953,15 +897,6 @@ onMounted(async () => {
         <el-table-column prop="store_name" :label="$t('门店')" min-width="110" />
         <el-table-column prop="old_level_name" :label="$t('原分级')" min-width="130" />
         <el-table-column prop="new_level_name" :label="$t('目标分级')" min-width="130" />
-        <el-table-column prop="new_level" :label="$t('新等级')" width="90">
-          <template #default="{ row }">
-            <el-tag v-if="row.new_level" size="small" :type="levelTagType(row.new_level)">{{ row.new_level }}</el-tag>
-            <span v-else class="muted">-</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="new_score" :label="$t('新评分')" width="90" align="right">
-          <template #default="{ row }">{{ row.new_score ?? '-' }}</template>
-        </el-table-column>
         <el-table-column prop="requested_by_name" :label="$t('申请人')" min-width="100" sortable="custom" />
         <el-table-column prop="created_at" :label="$t('申请时间')" min-width="155" sortable="custom" />
         <el-table-column prop="status" :label="$t('状态')" width="110">

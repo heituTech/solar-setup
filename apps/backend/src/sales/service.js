@@ -79,11 +79,11 @@ async function createOrder(db, payload, user) {
   );
   const productMap = new Map(products.map((product) => [Number(product.id), product]));
 
-  // 套餐行：按 BOM 生成组件快照，历史单据不受后续 BOM 变更影响
-  const packageIds = products
-    .filter((product) => product.product_type === 'package')
+  // 套餐/产品组合行：按 BOM 生成组件快照，历史单据不受后续 BOM 变更影响
+  const bundleIds = products
+    .filter((product) => product.product_type === 'package' || product.product_type === 'combination')
     .map((product) => Number(product.id));
-  const snapshotMap = packageIds.length ? await pdmService.packageSnapshot(db, packageIds) : new Map();
+  const snapshotMap = bundleIds.length ? await pdmService.packageSnapshot(db, bundleIds) : new Map();
 
   const lines = items.map((item) => {
     const product = productMap.get(Number(item.product_id));
@@ -91,23 +91,25 @@ async function createOrder(db, payload, user) {
     const amount = qty(item.qty);
     // 单价以产品资料为准，销售开单不允许改价
     const unitPrice = Number(product.sale_price);
-    const isPackage = product.product_type === 'package';
-    const components = isPackage ? (snapshotMap.get(Number(product.id)) || []) : [];
-    if (isPackage && !components.length) badRequest('package_has_no_bom');
+    const isBundle = product.product_type === 'package' || product.product_type === 'combination';
+    const components = isBundle ? (snapshotMap.get(Number(product.id)) || []) : [];
+    if (product.product_type === 'package' && !components.length) badRequest('package_has_no_bom');
+    if (product.product_type === 'combination' && !components.length) badRequest('combination_items_required');
     return {
       product_id: product.id,
-      item_type: isPackage ? 'package' : 'material',
+      item_type: product.product_type,
       product_code: product.code,
       product_name: product.name,
       unit: product.unit,
       qty: amount,
       unit_price: unitPrice,
       amount: Math.round(amount * unitPrice * 100) / 100,
-      package_components: isPackage
+      package_components: isBundle
         ? JSON.stringify(components.map((line) => ({
           product_id: line.product_id,
           product_code: line.product_code,
           product_name: line.product_name,
+          product_type: line.product_type,
           unit: line.unit,
           qty: Math.round(line.qty * amount * 1000) / 1000,
         })))

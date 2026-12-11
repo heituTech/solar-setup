@@ -31,7 +31,9 @@ export default {
   单号: 'Order No.',
   '单号 / 客户 / 电话': 'Order No. / Customer / Phone',
   '选择产品 / 服务 / 套餐': 'Select product / service / package',
+  '选择产品 / 服务 / 产品组合 / 套餐': 'Select product / service / product combo / package',
   '请至少选择一项产品、服务或套餐': 'Please select at least one product, service, or package',
+  '请至少选择一项产品或服务': 'Please select at least one product or service',
 
   // 客户分级
   客户分级: 'Customer Level',

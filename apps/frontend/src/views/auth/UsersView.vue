@@ -143,6 +143,59 @@ async function confirmDelete() {
   } catch (error) { ElMessage.error(error.message); } finally { deleting.value = false; }
 }
 
+const handoverDialog = ref(false);
+const handoverSource = ref(null);
+const handoverSummary = ref(null);
+const handoverTargets = ref([]);
+const handoverForm = reactive({ to_user_id: null });
+const handoverLoading = ref(false);
+const handoverSaving = ref(false);
+
+async function openHandover(row) {
+  handoverSource.value = row;
+  handoverSummary.value = null;
+  handoverForm.to_user_id = null;
+  handoverDialog.value = true;
+  handoverLoading.value = true;
+  try {
+    const [summary, ownerData] = await Promise.all([
+      get(`/project/user-handover/${row.id}`),
+      get('/project/leads/owners'),
+    ]);
+    handoverSummary.value = summary;
+    handoverTargets.value = (ownerData.items || []).filter((user) => (
+      Number(user.id) !== Number(row.id)
+      && Number(user.store_id) === Number(row.store_id)
+      && user.status === 'active'
+    ));
+  } catch (error) {
+    ElMessage.error(error.message || t('加载失败'));
+  } finally {
+    handoverLoading.value = false;
+  }
+}
+
+async function submitHandover() {
+  if (!handoverForm.to_user_id) return ElMessage.warning(t('请选择接任销售'));
+  handoverSaving.value = true;
+  try {
+    const result = await post('/project/user-handover', {
+      from_user_id: handoverSource.value.id,
+      to_user_id: handoverForm.to_user_id,
+    });
+    const counts = result.transferred || {};
+    ElMessage.success(t('已移交：线索 {leads} 条、商机 {prospects} 个、客户 {customers} 个', {
+      leads: counts.leads || 0, prospects: counts.prospects || 0, customers: counts.customers || 0,
+    }));
+    handoverDialog.value = false;
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || t('移交失败'));
+  } finally {
+    handoverSaving.value = false;
+  }
+}
+
 onMounted(async () => { options.value = await get('/master/options'); });
 </script>
 
@@ -175,9 +228,11 @@ onMounted(async () => { options.value = await get('/master/options'); });
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column :label="$t('操作')" width="280" class-name="col-actions" fixed="right">
+      <el-table-column :label="$t('操作')" width="380" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
+          <el-button v-if="['store_manager', 'store_clerk'].includes(row.role)" size="small" text type="primary"
+            @click="openHandover(row)">{{ $t('离职移交') }}</el-button>
           <el-button v-if="row.status !== 'active'" size="small" text type="success" @click="enable(row)">{{ $t('启用') }}</el-button>
           <el-button v-if="row.status === 'active'" size="small" text type="warning" @click="disable(row)">{{ $t('停用') }}</el-button>
           <el-button size="small" text type="danger" @click="openDelete(row)">{{ $t('删除') }}</el-button>
@@ -219,6 +274,33 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <template #footer>
         <el-button @click="dialog = false">{{ $t('取消') }}</el-button>
         <el-button type="primary" @click="save">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="handoverDialog" :title="$t('离职移交')" width="580px">
+      <p class="muted">
+        {{ $t('移交后，该销售名下未完成的线索、在途商机与在服务客户将转给接任销售；已成交业绩与已关闭客户保留原归属。') }}
+      </p>
+      <div v-loading="handoverLoading">
+        <el-descriptions v-if="handoverSummary" :column="3" border size="small" class="mt12">
+          <el-descriptions-item :label="$t('待移交线索')">{{ handoverSummary.leads }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('待移交商机')">{{ handoverSummary.prospects }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('待移交客户')">{{ handoverSummary.customers }}</el-descriptions-item>
+        </el-descriptions>
+        <el-form label-width="100px" class="mt12">
+          <el-form-item :label="$t('接任销售')" required>
+            <el-select v-model="handoverForm.to_user_id" filterable style="width:100%"
+              :placeholder="$t('请选择同店接任销售')">
+              <el-option v-for="user in handoverTargets" :key="user.id" :value="user.id"
+                :label="`${user.name}（${user.username}）`" />
+            </el-select>
+          </el-form-item>
+        </el-form>
+      </div>
+      <template #footer>
+        <el-button @click="handoverDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" :loading="handoverSaving" :disabled="!handoverForm.to_user_id"
+          @click="submitHandover">{{ $t('确认移交') }}</el-button>
       </template>
     </el-dialog>
 

@@ -1,0 +1,226 @@
+<script setup>
+import { onMounted, reactive, ref } from 'vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { get, patch, post } from '@/api/client';
+import { useAuthStore } from '@/stores/auth';
+import { t } from '@/i18n';
+import { PROSPECT_STATUS, PROSPECT_STATUS_TYPE } from '@/utils/format';
+import ScrollTable from '@/components/ScrollTable.vue';
+
+const auth = useAuthStore();
+const tableRef = ref(null);
+const filters = reactive({ keyword: '', status: '', owner_user_id: '' });
+const owners = ref([]);
+
+const STATUS_OPTIONS = [
+  { value: 'in_progress', label: '进行中' },
+  { value: 'quoted', label: '已报价' },
+  { value: 'negotiating', label: '谈判中' },
+  { value: 'won', label: '已成交' },
+  { value: 'lost', label: '已流失' },
+  { value: 'on_hold', label: '暂缓' },
+];
+const EDIT_STATUS_OPTIONS = STATUS_OPTIONS.filter((item) => !['won', 'lost'].includes(item.value));
+
+const dialog = ref(false);
+const editingId = ref(null);
+const saving = ref(false);
+const form = ref({});
+
+const statusLabel = (value) => t(PROSPECT_STATUS[value] || value || '-');
+const statusType = (value) => PROSPECT_STATUS_TYPE[value] || 'info';
+// 同店可读；店员仅本人名下可写
+const canWrite = (row) => auth.isAdmin || auth.role === 'store_manager'
+  || (auth.role === 'store_clerk' && Number(row.owner_user_id) === Number(auth.user?.id));
+const canAssignOwner = auth.isAdmin || auth.role === 'store_manager';
+
+function fetchPage({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
+  if (filters.status) params.set('status', filters.status);
+  if (filters.owner_user_id) params.set('owner_user_id', filters.owner_user_id);
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/project/prospects?${params.toString()}`);
+}
+
+function load() { tableRef.value?.reload(); }
+
+function openEdit(row) {
+  editingId.value = row.id;
+  form.value = {
+    name: row.name || '',
+    phone: row.phone || '',
+    email: row.email || '',
+    expected_amount: Number(row.expected_amount) || 0,
+    quoted_amount: Number(row.quoted_amount) || 0,
+    status: row.status === 'lost' ? 'negotiating' : row.status,
+    owner_user_id: row.owner_user_id ?? null,
+  };
+  dialog.value = true;
+}
+
+async function save() {
+  if (!String(form.value.name || '').trim()) return ElMessage.warning(t('请填写姓名'));
+  saving.value = true;
+  try {
+    const payload = { ...form.value };
+    if (!canAssignOwner || !payload.owner_user_id) delete payload.owner_user_id;
+    await patch(`/project/prospects/${editingId.value}`, payload);
+    ElMessage.success(t('已保存'));
+    dialog.value = false;
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || t('保存失败'));
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function win(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认商机「{name}」已成交？成交后将自动转为客户。', { name: row.name }),
+      t('商机成交'),
+      { confirmButtonText: t('确认成交'), cancelButtonText: t('取消'), type: 'success' },
+    );
+  } catch { return; }
+  try {
+    const result = await post(`/project/prospects/${row.id}/win`, {});
+    ElMessage.success(t('已成交并转为客户 {code}', { code: result.customer_code || '-' }));
+    await load();
+  } catch (error) {
+    ElMessage.error(
+      error.code === 'prospect_already_won' ? t('该商机已成交') : (error.message || t('操作失败')),
+    );
+  }
+}
+
+async function markStatus(row, status) {
+  const label = status === 'lost' ? t('流失原因') : t('暂缓原因');
+  let reason;
+  try {
+    const result = await ElMessageBox.prompt(label, status === 'lost' ? t('标记流失') : t('标记暂缓'), {
+      confirmButtonText: t('确认'), cancelButtonText: t('取消'), inputType: 'textarea',
+    });
+    reason = result.value;
+  } catch { return; }
+  try {
+    const payload = { status };
+    if (status === 'lost') payload.lost_reason = reason;
+    else payload.on_hold_reason = reason;
+    await patch(`/project/prospects/${row.id}`, payload);
+    ElMessage.success(t('已保存'));
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || t('操作失败'));
+  }
+}
+
+onMounted(async () => {
+  const ownerData = await get('/project/leads/owners');
+  owners.value = ownerData.items || [];
+});
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-header">
+      <div class="page-title">{{ $t('商机管理') }}</div>
+    </div>
+
+    <div class="filters">
+      <el-input
+        v-model="filters.keyword"
+        :placeholder="$t('商机号 / 姓名 / 电话')"
+        clearable style="width:240px" @keyup.enter="load"
+      />
+      <el-select v-model="filters.status" clearable style="width:140px" :placeholder="$t('状态')" @change="load">
+        <el-option v-for="item in STATUS_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" />
+      </el-select>
+      <el-select v-model="filters.owner_user_id" clearable filterable style="width:170px"
+        :placeholder="$t('负责人')" @change="load">
+        <el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="owner.name" />
+      </el-select>
+      <el-button @click="load">{{ $t('查询') }}</el-button>
+    </div>
+
+    <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)">
+      <el-table-column prop="prospect_no" :label="$t('商机号')" width="140" sortable="custom" />
+      <el-table-column prop="name" :label="$t('姓名')" width="130" sortable="custom" />
+      <el-table-column prop="phone" :label="$t('电话')" width="150" />
+      <el-table-column prop="status" :label="$t('状态')" width="110" sortable="custom">
+        <template #default="{ row }">
+          <el-tag size="small" :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="expected_amount" :label="$t('预计金额')" width="120" align="right" sortable="custom">
+        <template #default="{ row }">{{ Number(row.expected_amount || 0).toFixed(2) }}</template>
+      </el-table-column>
+      <el-table-column prop="quoted_amount" :label="$t('报价金额')" width="120" align="right" sortable="custom">
+        <template #default="{ row }">{{ Number(row.quoted_amount || 0).toFixed(2) }}</template>
+      </el-table-column>
+      <el-table-column prop="won_amount" :label="$t('成交金额')" width="120" align="right" sortable="custom">
+        <template #default="{ row }">{{ Number(row.won_amount || 0).toFixed(2) }}</template>
+      </el-table-column>
+      <el-table-column prop="owner_user_name" :label="$t('负责人')" width="120" sortable="custom" />
+      <el-table-column prop="lead_no" :label="$t('来源线索')" width="140" />
+      <el-table-column prop="customer_code" :label="$t('关联客户')" width="120" />
+      <el-table-column prop="store_name" :label="$t('门店')" min-width="120" />
+      <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
+      <el-table-column :label="$t('操作')" width="240" class-name="col-actions" fixed="right">
+        <template #default="{ row }">
+          <el-button v-if="canWrite(row) && !['won', 'lost'].includes(row.status)" size="small" text type="primary"
+            @click="openEdit(row)">{{ $t('编辑') }}</el-button>
+          <el-button v-if="canWrite(row) && !['won', 'lost', 'on_hold'].includes(row.status)"
+            size="small" text type="success" @click="win(row)">{{ $t('成交') }}</el-button>
+          <el-button v-if="canWrite(row) && !['won', 'lost'].includes(row.status)"
+            size="small" text type="warning" @click="markStatus(row, 'on_hold')">{{ $t('暂缓') }}</el-button>
+          <el-button v-if="canWrite(row) && !['won', 'lost'].includes(row.status)"
+            size="small" text type="danger" @click="markStatus(row, 'lost')">{{ $t('流失') }}</el-button>
+        </template>
+      </el-table-column>
+    </ScrollTable>
+
+    <el-dialog v-model="dialog" :title="$t('编辑商机')" width="560px">
+      <el-form label-position="top">
+        <el-form-item :label="$t('姓名')" required>
+          <el-input v-model="form.name" maxlength="120" />
+        </el-form-item>
+        <el-form-item :label="$t('电话')">
+          <el-input v-model="form.phone" maxlength="40" />
+        </el-form-item>
+        <el-form-item :label="$t('邮箱')">
+          <el-input v-model="form.email" maxlength="120" />
+        </el-form-item>
+        <el-form-item :label="$t('预计金额')">
+          <el-input-number v-model="form.expected_amount" :min="0" :precision="2" style="width:100%" />
+        </el-form-item>
+        <el-form-item :label="$t('报价金额')">
+          <el-input-number v-model="form.quoted_amount" :min="0" :precision="2" style="width:100%" />
+        </el-form-item>
+        <el-form-item :label="$t('状态')">
+          <el-select v-model="form.status" style="width:100%">
+            <el-option v-for="item in EDIT_STATUS_OPTIONS" :key="item.value"
+              :value="item.value" :label="$t(item.label)" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="canAssignOwner" :label="$t('负责人')">
+          <el-select v-model="form.owner_user_id" clearable filterable style="width:100%"
+            :placeholder="$t('请选择负责人')">
+            <el-option
+              v-for="owner in owners" :key="owner.id" :value="owner.id"
+              :label="owner.store_name ? `${owner.name}（${owner.store_name}）` : owner.name"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" :loading="saving" @click="save">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.page-header { display: flex; align-items: center; justify-content: space-between; }
+</style>

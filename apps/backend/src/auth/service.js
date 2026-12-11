@@ -214,9 +214,30 @@ async function update(db, id, payload, actor) {
   return after;
 }
 
-async function disable(db, id, actor) {
+async function disable(db, id, actor, payload = {}) {
   const [rows] = await db.query('SELECT * FROM users WHERE id = ? LIMIT 1', [id]);
   if (!rows.length) notFound('user_not_found');
+  const target = rows[0];
+  // 销售离职/停用前必须先完成线索、商机、客户的离职移交，避免数据无主
+  if (STORE_ROLES.includes(target.role) && !payload.force) {
+    const [[leadRow]] = await db.query(
+      "SELECT COUNT(*) AS total FROM leads WHERE owner_user_id = ? AND status NOT IN ('lost_lead','disqualified')", [id]
+    );
+    const [[prospectRow]] = await db.query(
+      "SELECT COUNT(*) AS total FROM prospects WHERE owner_user_id = ? AND status NOT IN ('won','lost')", [id]
+    );
+    const [[customerRow]] = await db.query(
+      "SELECT COUNT(*) AS total FROM customers WHERE owner_user_id = ? AND status NOT IN ('closed','refunded')", [id]
+    );
+    const pending = {
+      leads: Number(leadRow.total) || 0,
+      prospects: Number(prospectRow.total) || 0,
+      customers: Number(customerRow.total) || 0,
+    };
+    if (pending.leads + pending.prospects + pending.customers > 0) {
+      fail('user_handover_required', 409, pending);
+    }
+  }
   await db.query("UPDATE users SET status = 'disabled' WHERE id = ?", [id]);
   const { record } = require('../common/audit');
   await record(db, {

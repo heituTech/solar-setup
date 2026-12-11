@@ -23,11 +23,13 @@ const PRODUCTS = [
   { code: 'PRD0006', name: '铝合金屋顶支架', category: 'bracket', brand: '通用', model: 'AL-RF', spec: '彩钢瓦/瓦屋面', unit: 'm', sale: 45, cost: 32 },
   { code: 'PRD0007', name: '光伏直流线缆 4mm²', category: 'cable', brand: '通用', model: 'PV1-F', spec: '4mm² 1500V', unit: 'm', sale: 6, cost: 4 },
   { code: 'PRD0008', name: '交流配电箱 20kW', category: 'distribution_box', brand: '通用', model: 'AC-20K', spec: '含防雷/断路', unit: 'pcs', sale: 1200, cost: 900 },
+  { code: 'PRD0012', name: '交流电缆 3×6mm²', category: 'cable', brand: '通用', model: 'YJV-3×6', spec: '3×6mm² 0.6/1kV', unit: 'm', sale: 12, cost: 8 },
 ];
 
 const STOCKS = [
   ['PRD0001', 200, 50], ['PRD0002', 150, 50], ['PRD0003', 12, 3], ['PRD0004', 8, 3],
   ['PRD0005', 6, 2], ['PRD0006', 800, 200], ['PRD0007', 3000, 500], ['PRD0008', 10, 2],
+  ['PRD0012', 1000, 200],
 ];
 
 // 套餐（销售 BOM）：组件不建库存，销售/领料时按 BOM 展开
@@ -120,6 +122,12 @@ async function main() {
     const [[electrical]] = await db.query("SELECT id, name FROM users WHERE username = 'engineer'");
     const [[structural]] = await db.query("SELECT id, name FROM users WHERE username = 'engineer2'");
     const [[captain]] = await db.query("SELECT id, name FROM users WHERE username = 'captain'");
+
+    // 电气/结构工程师默认服务本门店，保证勘测指派开箱可用
+    await db.query(
+      'INSERT IGNORE INTO user_stores (user_id, store_id) VALUES (?,?),(?,?)',
+      [electrical.id, store.id, structural.id, store.id]
+    );
 
     await db.query(
       `INSERT INTO engineers (code, name, type, phone, user_id)

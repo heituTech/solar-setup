@@ -93,7 +93,7 @@ async function updateUser(ctx) {
 
 async function disableUser(ctx) {
   if (Number(ctx.params.id) === Number(ctx.state.user.id)) badRequest('cannot_disable_self');
-  ctx.body = await service.disable(ctx.app.db, ctx.params.id, actorOf(ctx));
+  ctx.body = await service.disable(ctx.app.db, ctx.params.id, actorOf(ctx), ctx.request.body || {});
 }
 
 async function requestDeleteCode(ctx) {

@@ -141,12 +141,32 @@ async function actualsOf(db, storeId, month, userId = null, mode = 'capacity') {
          WHERE o.store_id = ?
            AND COALESCE(o.confirmed_at, o.created_at) >= ?
            AND COALESCE(o.confirmed_at, o.created_at) < ?${dealOwner}
-           AND o.status IN (${marks})`,
+           AND o.status IN (${marks})
+           AND NOT EXISTS (
+             SELECT 1 FROM customer_refunds r
+             WHERE r.order_id = o.id AND r.status = 'completed' AND r.refund_type = 'full'
+           )`,
         [...MINOR_CATEGORIES, config.base_price_3_6kw,
           storeId, start, end, ...dealOwnerParams, ...dealStatuses]
       );
       dealCount = Number(row.total) || 0;
       dealWeighted = round2(row.weighted);
+      // 部分退款按营收当量折算扣减
+      const [[partialRow]] = await db.query(
+        `SELECT COALESCE(SUM(r.amount), 0) AS total
+         FROM customer_refunds r
+         JOIN sales_orders o ON o.id = r.order_id
+         WHERE o.store_id = ?
+           AND COALESCE(o.confirmed_at, o.created_at) >= ?
+           AND COALESCE(o.confirmed_at, o.created_at) < ?${dealOwner}
+           AND o.status IN (${marks})
+           AND r.status = 'completed' AND r.refund_type = 'partial'`,
+        [storeId, start, end, ...dealOwnerParams, ...dealStatuses]
+      );
+      const basePrice = Number(config.base_price_3_6kw) || 0;
+      if (basePrice > 0) {
+        dealWeighted = Math.max(0, round2(dealWeighted - Number(partialRow.total) / basePrice));
+      }
     } else if (mode !== 'revenue') {
       const [[row]] = await db.query(
         `SELECT COUNT(DISTINCT o.id) AS total,
@@ -159,7 +179,11 @@ async function actualsOf(db, storeId, month, userId = null, mode = 'capacity') {
          WHERE o.store_id = ?
            AND COALESCE(o.confirmed_at, o.created_at) >= ?
            AND COALESCE(o.confirmed_at, o.created_at) < ?${dealOwner}
-           AND o.status IN (${marks})`,
+           AND o.status IN (${marks})
+           AND NOT EXISTS (
+             SELECT 1 FROM customer_refunds r
+             WHERE r.order_id = o.id AND r.status = 'completed' AND r.refund_type = 'full'
+           )`,
         [config.commercial_coefficient, config.residential_coefficient,
           storeId, start, end, ...dealOwnerParams, ...dealStatuses]
       );
@@ -172,8 +196,55 @@ async function actualsOf(db, storeId, month, userId = null, mode = 'capacity') {
     ? round2((dealWeighted / newCustomerWeighted) * 100)
     : 0;
 
+  // 销售漏斗指标：新增线索 / 线索转商机 / 商机成交 / 成交金额（扣除已完成退款）
+  const [[newLeadRow]] = await db.query(
+    `SELECT COUNT(*) AS total FROM leads
+     WHERE store_id = ? AND created_at >= ? AND created_at < ?`,
+    [storeId, start, end]
+  );
+  const [[prospectRow]] = await db.query(
+    `SELECT COUNT(*) AS total FROM prospects
+     WHERE store_id = ? AND qualified_at >= ? AND qualified_at < ?`,
+    [storeId, start, end]
+  );
+  const [[prospectDealRow]] = await db.query(
+    `SELECT COUNT(*) AS total FROM prospects pr
+     WHERE pr.store_id = ? AND pr.won_at >= ? AND pr.won_at < ?
+       AND NOT EXISTS (
+         SELECT 1 FROM customer_refunds r
+         WHERE r.prospect_id = pr.id AND r.status = 'completed' AND r.refund_type = 'full'
+       )`,
+    [storeId, start, end]
+  );
+
+  let dealAmount = 0;
+  if (dealStatuses.length) {
+    const marks = dealStatuses.map(() => '?').join(',');
+    const [[amountRow]] = await db.query(
+      `SELECT
+         COALESCE(SUM(o.total_amount), 0) AS gross,
+         COALESCE((
+           SELECT SUM(r.amount) FROM customer_refunds r
+           JOIN sales_orders o2 ON o2.id = r.order_id
+           WHERE o2.store_id = ? AND COALESCE(o2.confirmed_at, o2.created_at) >= ?
+             AND COALESCE(o2.confirmed_at, o2.created_at) < ?
+             AND o2.status IN (${marks}) AND r.status = 'completed'
+         ), 0) AS refunded
+       FROM sales_orders o
+       WHERE o.store_id = ? AND COALESCE(o.confirmed_at, o.created_at) >= ?
+         AND COALESCE(o.confirmed_at, o.created_at) < ? AND o.status IN (${marks})`,
+      [storeId, start, end, ...dealStatuses,
+        storeId, start, end, ...dealStatuses]
+    );
+    dealAmount = round2(Number(amountRow.gross) - Number(amountRow.refunded));
+  }
+
   return {
     valid_lead_count: validLeadCount,
+    new_lead_count: Number(newLeadRow.total) || 0,
+    lead_to_prospect_count: Number(prospectRow.total) || 0,
+    prospect_deal_count: Number(prospectDealRow.total) || 0,
+    deal_amount: dealAmount,
     new_customer_count: newCustomerCount,
     new_customer_weighted: newCustomerWeighted,
     deal_count: dealCount,
@@ -196,7 +267,14 @@ async function buildSummary(db, store, month, target) {
     converted_deal: round2(Number(target.converted_deal_target) * coefficient),
     new_customer: round2(Number(target.new_customer_target) * coefficient),
     valid_lead: Math.round(Number(target.valid_lead_target) * coefficient),
-  } : { converted_deal: 0, new_customer: 0, valid_lead: 0 };
+    new_lead: Math.round(Number(target.new_lead_target) * coefficient),
+    lead_to_prospect: Math.round(Number(target.lead_to_prospect_target) * coefficient),
+    prospect_deal: Math.round(Number(target.prospect_deal_target) * coefficient),
+    deal_amount: round2(Number(target.deal_amount_target) * coefficient),
+  } : {
+    converted_deal: 0, new_customer: 0, valid_lead: 0,
+    new_lead: 0, lead_to_prospect: 0, prospect_deal: 0, deal_amount: 0,
+  };
 
   return {
     store_id: Number(store.id),
@@ -213,6 +291,10 @@ async function buildSummary(db, store, month, target) {
       converted_deal: Number(target.converted_deal_target),
       new_customer: Number(target.new_customer_target),
       valid_lead: Number(target.valid_lead_target),
+      new_lead: Number(target.new_lead_target),
+      lead_to_prospect: Number(target.lead_to_prospect_target),
+      prospect_deal: Number(target.prospect_deal_target),
+      deal_amount: Number(target.deal_amount_target),
       baseline_conversion_rate: Number(target.baseline_conversion_rate),
       adjust_remark: target.adjust_remark || '',
       updated_by_name: target.updated_by_name || '',
@@ -225,12 +307,20 @@ async function buildSummary(db, store, month, target) {
       new_customer: actuals.new_customer_weighted,
       new_customer_count: actuals.new_customer_count,
       valid_lead: actuals.valid_lead_count,
+      new_lead: actuals.new_lead_count,
+      lead_to_prospect: actuals.lead_to_prospect_count,
+      prospect_deal: actuals.prospect_deal_count,
+      deal_amount: actuals.deal_amount,
       conversion_rate: actuals.conversion_rate,
     },
     achievement: {
       converted_deal: rate(actuals.deal_weighted, effective.converted_deal),
       new_customer: rate(actuals.new_customer_weighted, effective.new_customer),
       valid_lead: rate(actuals.valid_lead_count, effective.valid_lead),
+      new_lead: rate(actuals.new_lead_count, effective.new_lead),
+      lead_to_prospect: rate(actuals.lead_to_prospect_count, effective.lead_to_prospect),
+      prospect_deal: rate(actuals.prospect_deal_count, effective.prospect_deal),
+      deal_amount: rate(actuals.deal_amount, effective.deal_amount),
     },
   };
 }
@@ -359,19 +449,35 @@ async function listTargets(db, query, user) {
       converted_deal_target: Number(row.converted_deal_target),
       new_customer_target: Number(row.new_customer_target),
       valid_lead_target: Number(row.valid_lead_target),
+      new_lead_target: Number(row.new_lead_target),
+      lead_to_prospect_target: Number(row.lead_to_prospect_target),
+      prospect_deal_target: Number(row.prospect_deal_target),
+      deal_amount_target: Number(row.deal_amount_target),
       baseline_conversion_rate: Number(row.baseline_conversion_rate),
       effective_converted_deal_target: summary.effective_target.converted_deal,
       effective_new_customer_target: summary.effective_target.new_customer,
       effective_valid_lead_target: summary.effective_target.valid_lead,
+      effective_new_lead_target: summary.effective_target.new_lead,
+      effective_lead_to_prospect_target: summary.effective_target.lead_to_prospect,
+      effective_prospect_deal_target: summary.effective_target.prospect_deal,
+      effective_deal_amount_target: summary.effective_target.deal_amount,
       actual_deal_weighted: summary.actual.converted_deal,
       actual_deal_count: summary.actual.deal_count,
       actual_new_customer_weighted: summary.actual.new_customer,
       actual_new_customer_count: summary.actual.new_customer_count,
       actual_valid_lead_count: summary.actual.valid_lead,
+      actual_new_lead_count: summary.actual.new_lead,
+      actual_lead_to_prospect_count: summary.actual.lead_to_prospect,
+      actual_prospect_deal_count: summary.actual.prospect_deal,
+      actual_deal_amount: summary.actual.deal_amount,
       actual_conversion_rate: summary.actual.conversion_rate,
       achievement_deal: summary.achievement.converted_deal,
       achievement_new_customer: summary.achievement.new_customer,
       achievement_valid_lead: summary.achievement.valid_lead,
+      achievement_new_lead: summary.achievement.new_lead,
+      achievement_lead_to_prospect: summary.achievement.lead_to_prospect,
+      achievement_prospect_deal: summary.achievement.prospect_deal,
+      achievement_deal_amount: summary.achievement.deal_amount,
     });
   }
   return paged(items, total, page, pageSize);
@@ -385,12 +491,19 @@ function emptySummary(month) {
     equivalent_mode: 'capacity',
     has_target: false,
     target: null,
-    effective_target: { converted_deal: 0, new_customer: 0, valid_lead: 0 },
+    effective_target: {
+      converted_deal: 0, new_customer: 0, valid_lead: 0,
+      new_lead: 0, lead_to_prospect: 0, prospect_deal: 0, deal_amount: 0,
+    },
     actual: {
       converted_deal: 0, deal_count: 0, new_customer: 0,
-      new_customer_count: 0, valid_lead: 0, conversion_rate: 0,
+      new_customer_count: 0, valid_lead: 0, new_lead: 0,
+      lead_to_prospect: 0, prospect_deal: 0, deal_amount: 0, conversion_rate: 0,
     },
-    achievement: { converted_deal: 0, new_customer: 0, valid_lead: 0 },
+    achievement: {
+      converted_deal: 0, new_customer: 0, valid_lead: 0,
+      new_lead: 0, lead_to_prospect: 0, prospect_deal: 0, deal_amount: 0,
+    },
   };
 }
 
@@ -439,6 +552,22 @@ function targetPayload(body, before = null) {
       body.valid_lead_target !== undefined ? body.valid_lead_target : before?.valid_lead_target,
       { field: 'valid_lead_target', max: 1000000 }
     )),
+    new_lead_target: Math.round(numberField(
+      body.new_lead_target !== undefined ? body.new_lead_target : before?.new_lead_target,
+      { field: 'new_lead_target', max: 1000000 }
+    )),
+    lead_to_prospect_target: Math.round(numberField(
+      body.lead_to_prospect_target !== undefined ? body.lead_to_prospect_target : before?.lead_to_prospect_target,
+      { field: 'lead_to_prospect_target', max: 1000000 }
+    )),
+    prospect_deal_target: Math.round(numberField(
+      body.prospect_deal_target !== undefined ? body.prospect_deal_target : before?.prospect_deal_target,
+      { field: 'prospect_deal_target', max: 1000000 }
+    )),
+    deal_amount_target: numberField(
+      body.deal_amount_target !== undefined ? body.deal_amount_target : before?.deal_amount_target,
+      { field: 'deal_amount_target', max: 999999999 }
+    ),
     baseline_conversion_rate: numberField(
       body.baseline_conversion_rate !== undefined ? body.baseline_conversion_rate : before?.baseline_conversion_rate,
       { field: 'baseline_conversion_rate', max: 100 }
@@ -462,12 +591,15 @@ async function createTarget(db, payload, user) {
     const [inserted] = await conn.query(
       `INSERT INTO store_monthly_targets
        (store_id, target_month, season_type, season_coefficient, target_tier, equivalent_mode,
-        converted_deal_target, new_customer_target, valid_lead_target, baseline_conversion_rate,
-        adjust_remark, status, created_by, created_by_name, updated_by, updated_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        converted_deal_target, new_customer_target, valid_lead_target,
+        new_lead_target, lead_to_prospect_target, prospect_deal_target, deal_amount_target,
+        baseline_conversion_rate, adjust_remark, status,
+        created_by, created_by_name, updated_by, updated_by_name)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [storeId, month, data.season_type, data.season_coefficient, data.target_tier, data.equivalent_mode,
         data.converted_deal_target, data.new_customer_target, data.valid_lead_target,
-        data.baseline_conversion_rate, data.adjust_remark, data.status,
+        data.new_lead_target, data.lead_to_prospect_target, data.prospect_deal_target,
+        data.deal_amount_target, data.baseline_conversion_rate, data.adjust_remark, data.status,
         user.id || null, user.name || null, user.id || null, user.name || null]
     );
     const [rows] = await conn.query('SELECT * FROM store_monthly_targets WHERE id = ?', [inserted.insertId]);
@@ -493,12 +625,14 @@ async function updateTarget(db, id, payload, user) {
       `UPDATE store_monthly_targets SET
         season_type = ?, season_coefficient = ?, target_tier = ?, equivalent_mode = ?,
         converted_deal_target = ?, new_customer_target = ?, valid_lead_target = ?,
-        baseline_conversion_rate = ?, adjust_remark = ?, status = ?,
+        new_lead_target = ?, lead_to_prospect_target = ?, prospect_deal_target = ?,
+        deal_amount_target = ?, baseline_conversion_rate = ?, adjust_remark = ?, status = ?,
         updated_by = ?, updated_by_name = ?
        WHERE id = ?`,
       [data.season_type, data.season_coefficient, data.target_tier, data.equivalent_mode,
         data.converted_deal_target, data.new_customer_target, data.valid_lead_target,
-        data.baseline_conversion_rate, data.adjust_remark, data.status,
+        data.new_lead_target, data.lead_to_prospect_target, data.prospect_deal_target,
+        data.deal_amount_target, data.baseline_conversion_rate, data.adjust_remark, data.status,
         user.id || null, user.name || null, targetId]
     );
     const [afterRows] = await conn.query('SELECT * FROM store_monthly_targets WHERE id = ?', [targetId]);
@@ -588,6 +722,10 @@ async function exportTargets(db, query, user) {
   }
   const header = ['门店', '年月', '折算模式', '季节', '目标档位', '成交当量目标', '成交当量实际', '成交达成率%',
     '新增客户目标', '新增客户实际', '新增客户达成率%', '有效线索目标', '有效线索实际', '有效线索达成率%',
+    '新增线索目标', '新增线索实际', '新增线索达成率%',
+    '线索转商机目标', '线索转商机实际', '线索转商机达成率%',
+    '商机成交目标', '商机成交实际', '商机成交达成率%',
+    '成交金额目标', '成交金额实际', '成交金额达成率%',
     '基准转化率%', '实际转化率%', '调整说明'];
   const lines = [header];
   for (const row of rows) {
@@ -598,6 +736,10 @@ async function exportTargets(db, query, user) {
       row.effective_converted_deal_target, row.actual_deal_weighted, row.achievement_deal,
       row.effective_new_customer_target, row.actual_new_customer_weighted, row.achievement_new_customer,
       row.effective_valid_lead_target, row.actual_valid_lead_count, row.achievement_valid_lead,
+      row.effective_new_lead_target, row.actual_new_lead_count, row.achievement_new_lead,
+      row.effective_lead_to_prospect_target, row.actual_lead_to_prospect_count, row.achievement_lead_to_prospect,
+      row.effective_prospect_deal_target, row.actual_prospect_deal_count, row.achievement_prospect_deal,
+      row.effective_deal_amount_target, row.actual_deal_amount, row.achievement_deal_amount,
       row.baseline_conversion_rate, row.actual_conversion_rate, row.adjust_remark || '',
     ]);
   }

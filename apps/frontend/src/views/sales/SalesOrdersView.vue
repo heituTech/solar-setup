@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { get, post } from '@/api/client';
+import { get, post, del } from '@/api/client';
 import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
 import { money, ORDER_STATUS } from '@/utils/format';
@@ -164,6 +164,19 @@ async function cancelOrder(row) {
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
 
+async function deleteOrder(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认删除该销售单？仅已作废且未发生退款的订单可删除，删除后不可恢复。'),
+      t('提示'),
+      { confirmButtonText: t('确认删除'), cancelButtonText: t('取消'), type: 'warning' }
+    );
+    await del(`/sales/orders/${row.id}`);
+    ElMessage.success(t('已删除'));
+    load();
+  } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
+}
+
 onMounted(async () => { await loadOptions(); });
 </script>
 
@@ -208,6 +221,7 @@ onMounted(async () => { await loadOptions(); });
             <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('详情') }}</el-button>
             <el-button v-if="auth.isManager && row.status === 'draft'" size="small" text type="success" @click="confirmOrder(row)">{{ $t('确认') }}</el-button>
             <el-button v-if="auth.isManager && row.status === 'draft'" size="small" text type="danger" @click="cancelOrder(row)">{{ $t('作废') }}</el-button>
+            <el-button v-if="auth.isAdmin && row.status === 'cancelled'" size="small" text type="danger" @click="deleteOrder(row)">{{ $t('删除') }}</el-button>
           </div>
         </template>
       </el-table-column>

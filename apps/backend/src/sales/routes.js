@@ -58,6 +58,10 @@ async function cancel(ctx) {
   ctx.body = result;
 }
 
+async function remove(ctx) {
+  ctx.body = await salesService.deleteOrder(ctx.app.db, ctx.params.id, ctx.state.user);
+}
+
 async function summary(ctx) {
   ctx.body = await salesService.todaySummary(ctx.app.db, ctx.state.user);
 }
@@ -69,6 +73,7 @@ function mount(router, app) {
   router.post('/pv/api/erp/sales/orders/from-quote', app.auth, storeTeam, createFromQuote);
   router.post('/pv/api/erp/sales/orders/:id/confirm', app.auth, managers, confirm);
   router.post('/pv/api/erp/sales/orders/:id/cancel', app.auth, managers, cancel);
+  router.delete('/pv/api/erp/sales/orders/:id', app.auth, roles('admin'), remove);
   router.get('/pv/api/erp/sales/summary', app.auth, storeTeam, summary);
 }
 

@@ -91,33 +91,64 @@ async function act(path, payload, successText) {
 
 // ---------------- 勘测 ----------------
 const surveyForm = reactive({
-  engineer_id: null, survey_date: '', roof_type: '彩钢瓦', roof_area: 0, roof_condition: '',
+  structural_engineer_id: null, electrical_engineer_id: null,
+  survey_date: '', roof_type: '彩钢瓦', roof_area: 0, roof_condition: '',
   grid_phase: '三相', meter_no: '', remarks: '', photo_ids: [],
+  dc_cable_product_id: null, dc_cable_length: 0,
+  ac_cable_product_id: null, ac_cable_length: 0, electrical_remarks: '',
 });
-// 勘测员仅展示归属该项目门店的工程师（跨门店资源池按服务门店过滤）
+const canAssignSurvey = computed(() => ['admin', 'store_manager'].includes(auth.role));
+const canEditElectrical = computed(() => canAssignSurvey.value || auth.role === 'electrical_engineer');
+const assignedEngineers = computed(() => detail.value?.engineers || []);
+// 仅展示归属该项目门店的工程师（跨门店资源池按服务门店过滤）
 const projectEngineers = computed(() => {
   const storeId = Number(project.value.store_id);
   return (options.value.engineers || []).filter((engineer) => {
-    if (surveyForm.engineer_id && Number(engineer.id) === Number(surveyForm.engineer_id)) return true;
     if (!storeId) return true;
     const storeIds = Array.isArray(engineer.store_ids) ? engineer.store_ids.map(Number) : [];
     return storeIds.includes(storeId);
   });
 });
+const structuralEngineers = computed(() => projectEngineers.value.filter((item) => item.type === 'structural'));
+const electricalEngineers = computed(() => projectEngineers.value.filter((item) => item.type === 'electrical'));
+const cableProducts = computed(() => (options.value.products || []).filter((item) => item.category === 'cable'));
+function assignedEngineerOptionId(roleType) {
+  const assigned = assignedEngineers.value.find((item) => item.role_type === roleType);
+  if (!assigned) return null;
+  const engineer = (options.value.engineers || []).find((item) => Number(item.user_id) === Number(assigned.user_id));
+  return engineer ? engineer.id : null;
+}
 function resetSurveyForm() {
   if (survey.value) {
     Object.assign(surveyForm, {
-      engineer_id: survey.value.engineer_id || null, survey_date: survey.value.survey_date || '',
+      structural_engineer_id: assignedEngineerOptionId('structural'),
+      electrical_engineer_id: assignedEngineerOptionId('electrical'),
+      survey_date: survey.value.survey_date || '',
       roof_type: survey.value.roof_type || '彩钢瓦', roof_area: Number(survey.value.roof_area || 0),
       roof_condition: survey.value.roof_condition || '', grid_phase: survey.value.grid_phase || '三相',
       meter_no: survey.value.meter_no || '', remarks: survey.value.remarks || '',
       photo_ids: survey.value.photo_ids ? JSON.parse(survey.value.photo_ids) : [],
+      dc_cable_product_id: survey.value.dc_cable_product_id || null,
+      dc_cable_length: Number(survey.value.dc_cable_length || 0),
+      ac_cable_product_id: survey.value.ac_cable_product_id || null,
+      ac_cable_length: Number(survey.value.ac_cable_length || 0),
+      electrical_remarks: survey.value.electrical_remarks || '',
     });
   }
 }
 async function saveSurvey() {
   const payload = { ...surveyForm };
-  if (auth.role === 'electrical_engineer' || auth.role === 'structural_engineer') delete payload.engineer_id;
+  if (!canAssignSurvey.value) {
+    delete payload.structural_engineer_id;
+    delete payload.electrical_engineer_id;
+  }
+  if (!canEditElectrical.value) {
+    delete payload.dc_cable_product_id;
+    delete payload.dc_cable_length;
+    delete payload.ac_cable_product_id;
+    delete payload.ac_cable_length;
+    delete payload.electrical_remarks;
+  }
   await act(`/project/projects/${id}/survey`, payload, t('勘测信息已保存'));
 }
 function onSurveyPhoto(file) { surveyForm.photo_ids.push(file.id); }
@@ -135,8 +166,13 @@ const structuralForm = reactive({ labor: [], purchased_material: [], inventory_m
 const canEditStructural = computed(() => {
   if (!STRUCTURAL_EDIT_STATUS.includes(project.value.status)) return false;
   if (auth.role === 'admin') return true;
-  return ['electrical_engineer', 'structural_engineer'].includes(auth.role)
+  if (auth.role !== 'structural_engineer') return false;
+  const assigned = assignedEngineers.value.some(
+    (item) => item.role_type === 'structural' && Number(item.user_id) === Number(auth.user?.id)
+  );
+  const legacy = !assignedEngineers.value.length
     && Number(project.value.surveyor_id) === Number(auth.user?.id);
+  return assigned || legacy;
 });
 const canApproveStructural = computed(() => ['admin', 'store_manager'].includes(auth.role));
 const structuralSubmittable = computed(() => ['draft', 'rejected'].includes(structuralQuote.value?.status));
@@ -516,13 +552,21 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
         <el-tab-pane :label="$t('勘测')" name="survey">
           <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
             :title="$t('工程师录入现场勘测信息并上传照片，提交后进入方案报价环节。')" />
-          <el-form label-width="110px" style="max-width:720px">
+          <el-form label-width="120px" style="max-width:720px">
             <el-row :gutter="12">
               <el-col :xs="24" :sm="12">
-                <el-form-item :label="$t('勘测工程师')">
-                  <el-select v-model="surveyForm.engineer_id" style="width:100%" :disabled="auth.role !== 'admin' && auth.role !== 'store_manager' && auth.role !== 'store_clerk'">
-                    <el-option v-for="engineer in projectEngineers" :key="engineer.id" :value="engineer.id"
-                      :label="`${engineer.name}（${engineer.type === 'electrical' ? $t('电气') : $t('结构')}）`" />
+                <el-form-item :label="$t('结构工程师')">
+                  <el-select v-model="surveyForm.structural_engineer_id" clearable style="width:100%" :disabled="!canAssignSurvey">
+                    <el-option v-for="engineer in structuralEngineers" :key="engineer.id" :value="engineer.id"
+                      :label="`${engineer.name}（${$t('结构')}）`" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+              <el-col :xs="24" :sm="12">
+                <el-form-item :label="$t('电气工程师')">
+                  <el-select v-model="surveyForm.electrical_engineer_id" clearable style="width:100%" :disabled="!canAssignSurvey">
+                    <el-option v-for="engineer in electricalEngineers" :key="engineer.id" :value="engineer.id"
+                      :label="`${engineer.name}（${$t('电气')}）`" />
                   </el-select>
                 </el-form-item>
               </el-col>
@@ -534,6 +578,42 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
             </el-row>
             <el-form-item :label="$t('屋顶状况')"><el-input v-model="surveyForm.roof_condition" /></el-form-item>
             <el-form-item :label="$t('备注')"><el-input v-model="surveyForm.remarks" type="textarea" :rows="2" /></el-form-item>
+
+            <el-divider content-position="left">{{ $t('电气勘测') }}</el-divider>
+            <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
+              :title="$t('由电气工程师录入交/直流线缆长度，审批报价时按产品主数据单价自动生成线缆明细。')" />
+            <el-row :gutter="12">
+              <el-col :xs="24" :sm="12">
+                <el-form-item :label="$t('直流线缆产品')">
+                  <el-select v-model="surveyForm.dc_cable_product_id" clearable filterable style="width:100%" :disabled="!canEditElectrical">
+                    <el-option v-for="product in cableProducts" :key="product.id" :value="product.id"
+                      :label="`${product.code} ${product.name}（${product.unit}）`" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+              <el-col :xs="24" :sm="12">
+                <el-form-item :label="$t('直流线长（米）')">
+                  <el-input-number v-model="surveyForm.dc_cable_length" :min="0" :precision="2" style="width:100%" :disabled="!canEditElectrical" />
+                </el-form-item>
+              </el-col>
+              <el-col :xs="24" :sm="12">
+                <el-form-item :label="$t('交流线缆产品')">
+                  <el-select v-model="surveyForm.ac_cable_product_id" clearable filterable style="width:100%" :disabled="!canEditElectrical">
+                    <el-option v-for="product in cableProducts" :key="product.id" :value="product.id"
+                      :label="`${product.code} ${product.name}（${product.unit}）`" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+              <el-col :xs="24" :sm="12">
+                <el-form-item :label="$t('交流线长（米）')">
+                  <el-input-number v-model="surveyForm.ac_cable_length" :min="0" :precision="2" style="width:100%" :disabled="!canEditElectrical" />
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <el-form-item :label="$t('电气备注')">
+              <el-input v-model="surveyForm.electrical_remarks" type="textarea" :rows="2" :disabled="!canEditElectrical" />
+            </el-form-item>
+
             <el-form-item :label="$t('现场照片')">
               <div>
                 <FileUploader biz-type="survey" :biz-id="survey ? survey.id : 0" accept="image/*" :button-text="$t('上传现场照片')" @uploaded="onSurveyPhoto" />
@@ -553,7 +633,7 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
         <el-tab-pane v-if="['admin', 'store_manager', 'electrical_engineer', 'structural_engineer'].includes(auth.role)"
           :label="$t('结构工程报价')" name="structural">
           <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-            :title="$t('勘测员/结构工程师录入人天与配套材料，提交店长审批；审批通过后自动并入方案报价。店长仅审批，不可修改。')" />
+            :title="$t('结构工程师录入建造人工、外购材料与库存材料，提交店长审批；审批通过后自动并入方案报价。店长仅审批，不可修改。')" />
           <div class="page-header" style="margin:0 0 10px">
             <div>
               <template v-if="structuralQuote">

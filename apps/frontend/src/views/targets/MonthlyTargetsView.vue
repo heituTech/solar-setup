@@ -46,6 +46,50 @@
             </div>
           </div>
 
+          <!-- 销售提成：个人按成交额 2%，团队奖金按门店成交额 1.5% 由销售店员平分 -->
+          <div class="commission-block">
+            <div class="block-title">{{ $t('销售提成') }}</div>
+            <div v-if="isClerk" class="summary-grid">
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('个人成交额') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.deal_amount) }}</div>
+              </div>
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('个人提成（2%）') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.personal_commission) }}</div>
+              </div>
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('团队奖金（1.5% 平分）') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.team_bonus) }}</div>
+              </div>
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('提成合计') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.total) }}</div>
+              </div>
+            </div>
+            <div v-else class="summary-grid">
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('门店当月成交额') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.store_deal_amount) }}</div>
+              </div>
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('团队奖金池（1.5%）') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.team_pool) }}</div>
+              </div>
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('参与平分销售') }}</div>
+                <div class="card-value">{{ summary.commission?.team_member_count || 0 }}</div>
+              </div>
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('每人团队奖金') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.team_bonus_each) }}</div>
+              </div>
+            </div>
+            <div class="muted">
+              {{ $t('个人提成 = 个人当月成交额 × 2%；团队奖金 = 门店当月成交额 × 1.5% ÷ 在职销售店员人数；退款完成同步冲减。') }}
+            </div>
+          </div>
+
           <div v-if="!isClerk" class="members-block">
             <div class="block-title">{{ $t('店员目标') }}</div>
             <el-table :data="summary.members || []" size="small" border>
@@ -61,6 +105,18 @@
                     <el-tag size="small" :type="rateType(row.achievement[card.key])">{{ fmt(row.achievement[card.key]) }}%</el-tag>
                   </div>
                 </template>
+              </el-table-column>
+              <el-table-column :label="$t('个人成交额')" width="120" align="right">
+                <template #default="{ row }">{{ fmt(row.commission?.deal_amount) }}</template>
+              </el-table-column>
+              <el-table-column :label="$t('个人提成')" width="110" align="right">
+                <template #default="{ row }">{{ fmt(row.commission?.personal_commission) }}</template>
+              </el-table-column>
+              <el-table-column :label="$t('团队奖金')" width="110" align="right">
+                <template #default="{ row }">{{ fmt(row.commission?.team_bonus) }}</template>
+              </el-table-column>
+              <el-table-column :label="$t('提成合计')" width="110" align="right">
+                <template #default="{ row }">{{ fmt(row.commission?.total) }}</template>
               </el-table-column>
               <el-table-column :label="$t('操作')" width="110" fixed="right" class-name="col-actions">
                 <template #default="{ row }">

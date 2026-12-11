@@ -15,6 +15,9 @@ const EQUIVALENT_MODES = ['capacity', 'revenue'];
 const MINOR_CATEGORIES = ['bracket', 'cable', 'distribution_box', 'other'];
 // 新增客户计入时点：项目进入勘测（含）以后，即状态不再是待勘测
 const NEW_CUSTOMER_PROJECT_STATUS = "p.status <> 'created'";
+// 销售提成：个人按当月净成交额的 2%，团队奖金按门店当月净成交额的 1.5% 由销售店员平分
+const PERSONAL_COMMISSION_RATE = 0.02;
+const TEAM_BONUS_RATE = 0.015;
 
 function isAdmin(user) { return user.role === 'admin'; }
 function round2(value) { return Math.round((Number(value) || 0) * 100) / 100; }
@@ -259,9 +262,85 @@ function rate(actual, target) {
   return round2((Number(actual) || 0) / value * 100);
 }
 
+/**
+ * 当月净成交额：已成交商机的成交金额，整单退款剔除该商机，部分退款按退款金额扣减。
+ * userId 为空时统计整店，否则只统计该销售名下商机。
+ */
+async function wonPerformanceOf(db, storeId, month, userId = null) {
+  const { start, end } = monthRange(month);
+  const owner = userId ? ' AND pr.owner_user_id = ?' : '';
+  const ownerParams = userId ? [userId] : [];
+  const [[grossRow]] = await db.query(
+    `SELECT COALESCE(SUM(pr.won_amount), 0) AS gross, COUNT(*) AS deals
+     FROM prospects pr
+     WHERE pr.store_id = ? AND pr.status = 'won'
+       AND pr.won_at >= ? AND pr.won_at < ?${owner}
+       AND NOT EXISTS (
+         SELECT 1 FROM customer_refunds r
+         WHERE r.prospect_id = pr.id AND r.status = 'completed' AND r.refund_type = 'full'
+       )`,
+    [storeId, start, end, ...ownerParams]
+  );
+  const [[refundRow]] = await db.query(
+    `SELECT COALESCE(SUM(r.amount), 0) AS refunded
+     FROM customer_refunds r
+     JOIN prospects pr ON pr.id = r.prospect_id
+     WHERE pr.store_id = ? AND pr.status = 'won'
+       AND pr.won_at >= ? AND pr.won_at < ?${owner}
+       AND r.status = 'completed' AND r.refund_type = 'partial'`,
+    [storeId, start, end, ...ownerParams]
+  );
+  const gross = round2(grossRow.gross);
+  const refunded = round2(refundRow.refunded);
+  return {
+    gross,
+    refunded,
+    net: Math.max(0, round2(gross - refunded)),
+    deal_count: Number(grossRow.deals) || 0,
+  };
+}
+
+/** 参与团队奖金平分的销售店员人数（在职 store_clerk）。 */
+async function teamMemberCountOf(db, storeId) {
+  const [[row]] = await db.query(
+    "SELECT COUNT(*) AS total FROM users WHERE store_id = ? AND role = 'store_clerk' AND status = 'active'",
+    [storeId]
+  );
+  return Number(row.total) || 0;
+}
+
+/** 门店团队奖金池与人均金额：整店净成交额 × 1.5% ÷ 销售店员人数。 */
+async function teamBonusOf(db, storeId, month) {
+  const storeWon = await wonPerformanceOf(db, storeId, month);
+  const memberCount = await teamMemberCountOf(db, storeId);
+  const pool = round2(storeWon.net * TEAM_BONUS_RATE);
+  return {
+    store_deal_amount: storeWon.net,
+    team_pool: pool,
+    team_member_count: memberCount,
+    team_bonus_each: memberCount ? round2(pool / memberCount) : 0,
+  };
+}
+
+/** 个人提成 = 个人净成交额 × 2%，团队奖金 = 门店团队奖金池 ÷ 在职销售店员人数。 */
+function commissionOf(ownWon, teamBonus) {
+  const personal = round2(ownWon.net * PERSONAL_COMMISSION_RATE);
+  const team = round2(teamBonus || 0);
+  return {
+    personal_rate: PERSONAL_COMMISSION_RATE,
+    team_rate: TEAM_BONUS_RATE,
+    deal_amount: ownWon.net,
+    deal_count: ownWon.deal_count,
+    personal_commission: personal,
+    team_bonus: team,
+    total: round2(personal + team),
+  };
+}
+
 async function buildSummary(db, store, month, target) {
   const mode = target ? (target.equivalent_mode || 'capacity') : 'capacity';
   const actuals = await actualsOf(db, store.id, month, null, mode);
+  const teamBonus = await teamBonusOf(db, store.id, month);
   const coefficient = target ? Number(target.season_coefficient) : 0;
   const effective = target ? {
     converted_deal: round2(Number(target.converted_deal_target) * coefficient),
@@ -313,6 +392,11 @@ async function buildSummary(db, store, month, target) {
       deal_amount: actuals.deal_amount,
       conversion_rate: actuals.conversion_rate,
     },
+    commission: {
+      personal_rate: PERSONAL_COMMISSION_RATE,
+      team_rate: TEAM_BONUS_RATE,
+      ...teamBonus,
+    },
     achievement: {
       converted_deal: rate(actuals.deal_weighted, effective.converted_deal),
       new_customer: rate(actuals.new_customer_weighted, effective.new_customer),
@@ -325,7 +409,7 @@ async function buildSummary(db, store, month, target) {
   };
 }
 
-function buildStaffSummary(user, month, target, actuals, mode = 'capacity') {
+function buildStaffSummary(user, month, target, actuals, mode = 'capacity', commission = null) {
   const effective = target ? {
     converted_deal: Number(target.converted_deal_target),
     new_customer: Number(target.new_customer_target),
@@ -355,6 +439,15 @@ function buildStaffSummary(user, month, target, actuals, mode = 'capacity') {
       valid_lead: actuals.valid_lead_count,
       conversion_rate: actuals.conversion_rate,
     },
+    commission: commission || {
+      personal_rate: PERSONAL_COMMISSION_RATE,
+      team_rate: TEAM_BONUS_RATE,
+      deal_amount: 0,
+      deal_count: 0,
+      personal_commission: 0,
+      team_bonus: 0,
+      total: 0,
+    },
     achievement: {
       converted_deal: rate(actuals.deal_weighted, effective.converted_deal),
       new_customer: rate(actuals.new_customer_weighted, effective.new_customer),
@@ -378,11 +471,16 @@ async function staffSummaries(db, storeId, month) {
     [storeId, month]
   );
   const mode = storeTargets[0]?.equivalent_mode || 'capacity';
+  const teamBonus = await teamBonusOf(db, storeId, month);
   const targetMap = new Map(targets.map((row) => [Number(row.user_id), row]));
   const members = [];
   for (const staff of users) {
     const actuals = await actualsOf(db, storeId, month, staff.id, mode);
-    members.push(buildStaffSummary(staff, month, targetMap.get(Number(staff.id)) || null, actuals, mode));
+    const ownWon = await wonPerformanceOf(db, storeId, month, staff.id);
+    members.push(buildStaffSummary(
+      staff, month, targetMap.get(Number(staff.id)) || null, actuals, mode,
+      commissionOf(ownWon, teamBonus.team_bonus_each)
+    ));
   }
   return members;
 }
@@ -405,11 +503,16 @@ async function selfTargetSummary(db, user, month) {
   );
   const mode = storeTargets[0]?.equivalent_mode || 'capacity';
   const actuals = await actualsOf(db, storeId, month, user.id, mode);
+  const ownWon = await wonPerformanceOf(db, storeId, month, user.id);
+  const teamBonus = await teamBonusOf(db, storeId, month);
   return {
     scope: 'self',
     store_id: Number(store.id),
     store_name: store.name,
-    ...buildStaffSummary({ id: user.id, name: user.name }, month, rows[0] || null, actuals, mode),
+    ...buildStaffSummary(
+      { id: user.id, name: user.name }, month, rows[0] || null, actuals, mode,
+      commissionOf(ownWon, teamBonus.team_bonus_each)
+    ),
   };
 }
 
@@ -499,6 +602,13 @@ function emptySummary(month) {
       converted_deal: 0, deal_count: 0, new_customer: 0,
       new_customer_count: 0, valid_lead: 0, new_lead: 0,
       lead_to_prospect: 0, prospect_deal: 0, deal_amount: 0, conversion_rate: 0,
+    },
+    commission: {
+      personal_rate: PERSONAL_COMMISSION_RATE,
+      team_rate: TEAM_BONUS_RATE,
+      deal_amount: 0, deal_count: 0,
+      store_deal_amount: 0, team_pool: 0, team_member_count: 0,
+      team_bonus_each: 0, personal_commission: 0, team_bonus: 0, total: 0,
     },
     achievement: {
       converted_deal: 0, new_customer: 0, valid_lead: 0,

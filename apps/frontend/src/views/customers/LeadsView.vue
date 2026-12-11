@@ -1004,4 +1004,46 @@ onMounted(async () => {
 .customer-option-meta { color: #909399; font-size: 12px; white-space: nowrap; }
 .customer-tip { margin-top: 6px; font-size: 12px; line-height: 1.6; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .customer-tip-matched { color: #67c23a; }
+
+/* 手机端自适应：页头按钮两列、筛选区两列、表格与跟进区按视口收缩 */
+@media (max-width: 768px) {
+  .page-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+  .page-actions .el-button {
+    width: 100%;
+    margin: 0 !important;
+    min-height: 46px;
+    height: auto;
+    padding: 8px 10px;
+    font-size: 14px;
+    white-space: normal;
+  }
+  .page-actions .el-button:last-child { grid-column: 1 / -1; }
+  .filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .filters > .el-input { grid-column: 1 / -1; }
+  .filters > .el-select,
+  .filters > .el-input-number { width: 100% !important; }
+  .filters > .el-checkbox { grid-column: 1 / -1; margin-right: 0; }
+  .filters > .el-button {
+    grid-column: 1 / -1;
+    width: 100%;
+    margin-left: 0;
+    min-height: 44px;
+  }
+  .leads-table { height: calc(100vh - 420px) !important; min-height: 320px; }
+  .followup-row > .el-select,
+  .followup-row > .el-date-editor { width: 100% !important; }
+  .followup-row > .el-button { width: 100%; }
+  .customer-option-meta { max-width: 55%; overflow: hidden; text-overflow: ellipsis; }
+  .quiz-total { line-height: 1.8; }
+  .drawer-footer .el-button { width: 100%; min-height: 44px; }
+}
 </style>

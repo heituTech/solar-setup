@@ -252,17 +252,26 @@ async function winProspect(db, id, payload, user) {
       const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
       const levelId = lead.customer_level_id || null;
       const levelName = lead.customer_level_name || null;
+      // 线索等级字典映射到客户 A/B/C/D 枚举，等级绑定客户主体
+      const levelCodeMap = { LV0001: 'A', LV0002: 'B', LV0003: 'C', LV0004: 'D' };
+      let levelEnum = null;
+      if (levelId) {
+        const [levelRows] = await conn.query(
+          'SELECT code FROM customer_levels WHERE id = ? LIMIT 1', [levelId]
+        );
+        if (levelRows.length) levelEnum = levelCodeMap[levelRows[0].code] || null;
+      }
+      const leadScore = lead.quiz_total === null || lead.quiz_total === undefined ? null : Number(lead.quiz_total);
       const [inserted] = await conn.query(
         `INSERT INTO customers
          (code, store_id, name, phone, email, source, status,
           customer_level_id, customer_level_name,
-          quiz_willingness, quiz_requirement, quiz_budget, quiz_timeline, quiz_authority, quiz_total,
+          score, level, tags, score_update_at,
           owner_user_id, owner_user_name, created_by, created_by_name)
-         VALUES (?,?,?,?,?,'prospect','pending_installation',?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,?,?,'prospect','pending_installation',?,?,?,?,?,?,?,?,?,?)`,
         [code, current.store_id, current.name, current.phone || null, current.email || null,
           levelId, levelName,
-          lead.quiz_willingness ?? null, lead.quiz_requirement ?? null, lead.quiz_budget ?? null,
-          lead.quiz_timeline ?? null, lead.quiz_authority ?? null, lead.quiz_total ?? null,
+          leadScore, levelEnum, JSON.stringify([]), leadScore === null ? null : new Date(),
           current.owner_user_id || user.id, current.owner_user_name || user.name,
           user.id, user.name]
       );

@@ -51,6 +51,12 @@ async function listCustomers(db, query, user) {
   // 店员仅能查看所属销售为本人的客户档案；店长/管理员可查看本店/全部
   if (user.role === 'store_clerk') { where.push('c.owner_user_id = ?'); params.push(user.id); }
   if (query.customer_level_id) { where.push('c.customer_level_id = ?'); params.push(Number(query.customer_level_id)); }
+  if (query.level) {
+    const level = String(query.level).toUpperCase();
+    if (!['A', 'B', 'C', 'D'].includes(level)) badRequest('invalid_customer_level');
+    where.push('c.level = ?');
+    params.push(level);
+  }
   if (query.status) { where.push('c.status = ?'); params.push(String(query.status)); }
   if (query.customer_type) { where.push('c.customer_type = ?'); params.push(String(query.customer_type)); }
   if (query.grid_type) { where.push('c.grid_type = ?'); params.push(String(query.grid_type)); }
@@ -76,6 +82,8 @@ async function listCustomers(db, query, user) {
     status: 'c.status',
     customer_level_name: 'c.customer_level_name',
     total_score: 'c.total_score',
+    score: 'c.score',
+    level: 'c.level',
     owner_user_name: 'c.owner_user_name',
     created_by_name: 'c.created_by_name',
     created_at: 'c.created_at',
@@ -304,10 +312,23 @@ async function reviewCustomerLevelChangeRequest(db, id, approve, payload, user) 
     }
     const status = approve ? 'approved' : 'rejected';
     if (approve) {
-      await conn.query(
-        'UPDATE customers SET customer_level_id = ?, customer_level_name = ? WHERE id = ?',
-        [request.new_level_id, request.new_level_name, request.customer_id]
-      );
+      const sets = ['customer_level_id = ?', 'customer_level_name = ?', 'level = ?'];
+      const params = [request.new_level_id, request.new_level_name, request.new_level || null];
+      // 审批通过后一次性应用销售提交的评分快照
+      if (request.new_score !== null && request.new_score !== undefined) {
+        sets.push('total_score = ?', 'score = ?', 'score_update_at = NOW()');
+        params.push(request.new_score, request.new_score);
+        for (const field of SCORE_FIELDS) {
+          sets.push(`${field} = ?`);
+          params.push(request[field] === undefined ? null : request[field]);
+        }
+        if (request.tags !== undefined && request.tags !== null) {
+          sets.push('tags = ?');
+          params.push(typeof request.tags === 'string' ? request.tags : JSON.stringify(request.tags));
+        }
+      }
+      params.push(request.customer_id);
+      await conn.query(`UPDATE customers SET ${sets.join(', ')} WHERE id = ?`, params);
     }
     await conn.query(
       `UPDATE customer_level_change_requests
@@ -446,13 +467,15 @@ async function createCustomer(conn, payload, actor) {
   const gridType = tagValue(payload, 'grid_type', GRID_TYPES, {}, 'invalid_grid_type');
   const riskLevel = tagValue(payload, 'risk_level', RISK_LEVELS, {}, 'invalid_risk_level');
   const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
+  const tags = tagsOf(payload);
   const [inserted] = await conn.query(
     `INSERT INTO customers
      (code, store_id, name, phone, email, telegram, whatsapp, wechat,
       address, source, customer_level_id, customer_level_name,
-      score_scale, score_urgency, score_payment, score_difficulty, total_score,
+      score_scale, score_urgency, score_payment, score_budget, score_site, score_difficulty, total_score,
+      score, level, tags, score_update_at,
       customer_type, grid_type, risk_level, owner_user_id, owner_user_name, created_by, created_by_name, remark)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [code, storeId, name, str(payload.phone, { max: 40 }), str(payload.email, { max: 120 }),
       str(payload.telegram, { max: 120 }),
       str(payload.whatsapp, { max: 120 }),
@@ -460,8 +483,11 @@ async function createCustomer(conn, payload, actor) {
       str(payload.address, { max: 255 }), str(payload.source, { max: 40 }) || 'store',
       level.id, level.name,
       score ? score.score_scale : null, score ? score.score_urgency : null,
-      score ? score.score_payment : null, score ? score.score_difficulty : null,
+      score ? score.score_payment : null, score ? score.score_budget : null,
+      score ? score.score_site : null, null,
       score ? score.total_score : null,
+      score ? score.score : null, score ? score.level : null, tags,
+      score ? score.score_update_at : null,
       customerType, gridType, riskLevel,
       owner.id, owner.name || null, actor.id || null, actor.name || null,
       str(payload.remark, { max: 500 })]
@@ -474,7 +500,17 @@ async function createCustomer(conn, payload, actor) {
   return rows[0];
 }
 
-async function upsertLevelChangeRequest(conn, customer, level, user) {
+async function upsertLevelChangeRequest(conn, customer, level, user, score = null, tags = null) {
+  const snapshot = [
+    score ? score.score : null,
+    level.level || null,
+    score ? score.score_urgency : null,
+    score ? score.score_budget : null,
+    score ? score.score_payment : null,
+    score ? score.score_site : null,
+    score ? score.score_scale : null,
+    jsonText(tags),
+  ];
   const [existing] = await conn.query(
     "SELECT id FROM customer_level_change_requests WHERE customer_id = ? AND status = 'pending_manager' LIMIT 1",
     [customer.id]
@@ -482,21 +518,24 @@ async function upsertLevelChangeRequest(conn, customer, level, user) {
   if (existing.length) {
     await conn.query(
       `UPDATE customer_level_change_requests
-       SET new_level_id = ?, new_level_name = ?, requested_by = ?, requested_by_name = ?,
-           created_at = NOW()
+       SET new_level_id = ?, new_level_name = ?, new_score = ?, new_level = ?,
+           score_urgency = ?, score_budget = ?, score_payment = ?, score_site = ?, score_scale = ?, tags = ?,
+           requested_by = ?, requested_by_name = ?, created_at = NOW()
        WHERE id = ?`,
-      [level.id, level.name, user.id, user.name, existing[0].id]
+      [level.id, level.name, ...snapshot, user.id, user.name, existing[0].id]
     );
     return existing[0].id;
   }
   const [inserted] = await conn.query(
     `INSERT INTO customer_level_change_requests
      (customer_id, customer_code, customer_name, store_id, old_level_id, old_level_name,
-      new_level_id, new_level_name, requested_by, requested_by_name)
-     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      new_level_id, new_level_name, new_score, new_level,
+      score_urgency, score_budget, score_payment, score_site, score_scale, tags,
+      requested_by, requested_by_name)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [customer.id, customer.code, customer.name, customer.store_id,
-      customer.customer_level_id, customer.customer_level_name, level.id, level.name,
-      user.id, user.name]
+      customer.customer_level_id, customer.customer_level_name,
+      level.id, level.name, ...snapshot, user.id, user.name]
   );
   return inserted.insertId;
 }
@@ -582,13 +621,20 @@ async function updateCustomer(db, id, payload, user) {
         sets.push(`${field} = ?`);
         params.push(score[field]);
       }
-      sets.push('total_score = ?');
-      params.push(score.total_score);
+      sets.push('total_score = ?', 'score = ?', 'level = ?', 'score_update_at = NOW()');
+      params.push(score.total_score, score.score, score.level);
+    } else if (desiredLevel.level) {
+      sets.push('level = ?');
+      params.push(desiredLevel.level);
     }
     sets.push('customer_level_id = ?');
     params.push(desiredLevel.id);
     sets.push('customer_level_name = ?');
     params.push(desiredLevel.name);
+  }
+  if (payload.tags !== undefined) {
+    sets.push('tags = ?');
+    params.push(tagsOf(payload));
   }
   if (ownerChanged) {
     sets.push('owner_user_id = ?', 'owner_user_name = ?');
@@ -619,7 +665,9 @@ async function updateCustomer(db, id, payload, user) {
       await conn.query(`UPDATE customers SET ${sets.join(', ')} WHERE id = ?`, params);
     }
     if (levelNeedsApproval) {
-      const requestId = await upsertLevelChangeRequest(conn, before, desiredLevel, user);
+      const requestId = await upsertLevelChangeRequest(
+        conn, before, desiredLevel, user, score, tagsOf(payload, before)
+      );
       afterRowExtras.level_request_id = requestId;
       afterRowExtras.level_request_target_name = desiredLevel.name;
       await record(conn, {
@@ -755,24 +803,31 @@ function levelStatus(value, fallback = 'active') {
 /** 校验并返回客户分级（仅启用状态可被客户引用）。 */
 async function resolveCustomerLevel(db, value) {
   const levelId = parseId(value);
-  if (!levelId) return { id: null, name: null };
+  if (!levelId) return { id: null, name: null, level: null };
   const [rows] = await db.query(
-    "SELECT id, name FROM customer_levels WHERE id = ? AND status = 'active' LIMIT 1", [levelId]
+    "SELECT id, name, code FROM customer_levels WHERE id = ? AND status = 'active' LIMIT 1", [levelId]
   );
   if (!rows.length) badRequest('customer_level_not_found');
-  return { id: rows[0].id, name: rows[0].name };
+  return { id: rows[0].id, name: rows[0].name, level: LEVEL_BY_CODE[rows[0].code] || null };
 }
 
-// 客户评分：四个维度各 25 分，总分 100；按总分自动匹配 A/B/C/D 分级
-const SCORE_FIELDS = ['score_scale', 'score_urgency', 'score_payment', 'score_difficulty'];
+// 客户评分：紧迫度 25 + 预算 25 + 回款 20 + 场地 20 + 规模 10，总分 100
+// 等级阈值：>=80 A；55-79 B；30-54 C；<30 D，等级绑定客户主体，线索保持独立
+const SCORE_FIELDS = ['score_urgency', 'score_budget', 'score_payment', 'score_site', 'score_scale'];
+const SCORE_MAX = {
+  score_urgency: 25, score_budget: 25, score_payment: 20, score_site: 20, score_scale: 10,
+};
+const LEVEL_BY_CODE = { LV0001: 'A', LV0002: 'B', LV0003: 'C', LV0004: 'D' };
+const CODE_BY_LEVEL = { A: 'LV0001', B: 'LV0002', C: 'LV0003', D: 'LV0004' };
 const CUSTOMER_TYPES = ['residential', 'commercial'];
 const GRID_TYPES = ['on_grid', 'off_grid', 'hybrid'];
 const RISK_LEVELS = ['low', 'medium', 'high'];
 
-function clampScore(value) {
+function clampScore(value, field) {
+  const max = SCORE_MAX[field] || 0;
   const num = Number(value);
   if (!Number.isFinite(num)) return 0;
-  return Math.min(25, Math.max(0, Math.round(num)));
+  return Math.min(max, Math.max(0, Math.round(num)));
 }
 
 function hasScoreInput(payload) {
@@ -780,28 +835,58 @@ function hasScoreInput(payload) {
     && payload[field] !== null && payload[field] !== '');
 }
 
-/** 汇总四项评分；未传的维度按 0 分处理。 */
+/** 等级阈值：>=80 A；55-79 B；30-54 C；<30 D。 */
+function levelOfScore(total) {
+  if (total >= 80) return 'A';
+  if (total >= 55) return 'B';
+  if (total >= 30) return 'C';
+  return 'D';
+}
+
+/** 汇总五维评分；未传的维度按 0 分处理。 */
 function scorePayload(payload, before = {}) {
   const values = {};
   let total = 0;
   for (const field of SCORE_FIELDS) {
     const raw = payload[field] !== undefined ? payload[field] : before[field];
-    values[field] = clampScore(raw);
+    values[field] = clampScore(raw, field);
     total += values[field];
   }
   values.total_score = total;
+  values.score = total;
+  values.level = levelOfScore(total);
+  values.score_update_at = new Date();
   return values;
 }
 
+/** 按总分映射 A/B/C/D 分级字典。 */
 async function resolveLevelByScore(db, total) {
+  const level = levelOfScore(total);
   const [rows] = await db.query(
-    `SELECT id, name FROM customer_levels
-     WHERE status = 'active' AND min_score IS NOT NULL AND max_score IS NOT NULL
-       AND ? BETWEEN min_score AND max_score
-     ORDER BY min_score DESC LIMIT 1`,
-    [total]
+    "SELECT id, name FROM customer_levels WHERE code = ? AND status = 'active' LIMIT 1",
+    [CODE_BY_LEVEL[level]]
   );
-  return rows[0] ? { id: rows[0].id, name: rows[0].name } : { id: null, name: null };
+  return rows[0] ? { id: rows[0].id, name: rows[0].name, level } : { id: null, name: null, level };
+}
+
+/** 客户标签：JSON 数组，最多 20 个，每个不超过 30 字。 */
+function jsonText(value) {
+  if (value === undefined || value === null) return null;
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+function tagsOf(payload, before = {}) {
+  if (payload.tags === undefined) {
+    return before.tags === undefined ? null : jsonText(before.tags);
+  }
+  const raw = payload.tags;
+  const list = Array.isArray(raw) ? raw : (typeof raw === 'string' && raw.trim() ? raw.split(',') : []);
+  const tags = [];
+  for (const item of list) {
+    const tag = str(item, { max: 30 });
+    if (tag && !tags.includes(tag) && tags.length < 20) tags.push(tag);
+  }
+  return JSON.stringify(tags);
 }
 
 function tagValue(payload, field, allowed, before, errorCode) {
@@ -1162,10 +1247,8 @@ async function createLead(db, payload, user) {
     const status = requestedStatus || (owner ? 'assigned' : 'unassigned');
     if (status === 'qualified' && !owner) badRequest('lead_owner_required');
 
-    // 客户资料唯一：优先按 customer_id 关联；未指定时按同门店手机号自动匹配已有客户并回填资料。
-    // 同一客户允许存在多条独立线索（可归属不同销售），因此不再按电话硬性拦截。
+    // 关联已有客户时，线索表单信息直接取自客户主档；未匹配时可选择同时新建客户档案
     let customer = await resolveLeadCustomer(conn, payload.customer_id, user);
-    if (!customer && phone) customer = await matchCustomerByPhone(conn, storeId, phone);
     const customerOwnerId = owner ? owner.id : (user.role === 'store_manager' ? user.id : null);
     if (!customer && payload.create_customer && customerOwnerId) {
       customer = await createCustomer(conn, {
@@ -1185,18 +1268,13 @@ async function createLead(db, payload, user) {
     const finalWhatsapp = customer ? customer.whatsapp : whatsapp;
     const finalWechat = customer ? customer.wechat : wechat;
 
-    // 同一客户已有在途商机：登记重复机会仲裁，由店长判定是否属于同一业务机会
-    let duplicateProspect = null;
-    if (customer) {
-      const [active] = await conn.query(
-        `SELECT id, prospect_no, owner_user_id, owner_user_name
-         FROM prospects
-         WHERE customer_id = ? AND store_id = ?
-           AND status IN ('in_progress','quoted','negotiating','on_hold')
-         ORDER BY id DESC LIMIT 1`,
-        [customer.id, storeId]
+    // 同门店同电话未流失线索视为重复，避免重复抢客
+    if (finalPhone) {
+      const [dup] = await conn.query(
+        "SELECT id, lead_no FROM leads WHERE store_id = ? AND phone = ? AND status NOT IN ('lost_lead','disqualified') LIMIT 1",
+        [storeId, finalPhone]
       );
-      if (active.length) duplicateProspect = active[0];
+      if (dup.length) conflict('lead_duplicate');
     }
 
     const leadNo = await nextCode(conn, 'lead', 'LD', { period: dayPeriod(), separator: '-', width: 4 });
@@ -1223,37 +1301,7 @@ async function createLead(db, payload, user) {
       module: 'project', entity: 'lead', entityId: inserted.insertId,
       action: 'create', actor: { id: user.id, name: user.name }, after: rows[0],
     });
-
-    let arbitration = null;
-    if (duplicateProspect) {
-      const [arb] = await conn.query(
-        `INSERT INTO lead_duplicate_arbitrations
-         (store_id, customer_id, customer_code, customer_name, lead_id, lead_no,
-          prospect_id, prospect_no, new_owner_user_id, new_owner_user_name,
-          original_owner_user_id, original_owner_user_name, status, reason)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)`,
-        [storeId, customer.id, customer.code, customer.name, inserted.insertId, leadNo,
-          duplicateProspect.id, duplicateProspect.prospect_no,
-          rows[0].owner_user_id, rows[0].owner_user_name,
-          duplicateProspect.owner_user_id, duplicateProspect.owner_user_name,
-          '同一客户已存在在途商机，待店长判定是否重复机会']
-      );
-      arbitration = {
-        id: Number(arb.insertId),
-        status: 'pending',
-        customer_id: Number(customer.id),
-        customer_code: customer.code,
-        prospect_id: Number(duplicateProspect.id),
-        prospect_no: duplicateProspect.prospect_no,
-        original_owner_user_name: duplicateProspect.owner_user_name || null,
-      };
-      await record(conn, {
-        module: 'project', entity: 'lead_duplicate_arbitration', entityId: arb.insertId,
-        action: 'create', actor: { id: user.id, name: user.name },
-        after: { lead_id: inserted.insertId, lead_no: leadNo, prospect_id: duplicateProspect.id },
-      });
-    }
-    return { ...rows[0], duplicate_arbitration: arbitration };
+    return rows[0];
   });
 }
 
@@ -1519,205 +1567,6 @@ async function resolveLeadCustomer(db, customerId, user) {
   return customer;
 }
 
-/** 按同门店手机号匹配唯一客户档案，用于录线索时自动回填客户资料。 */
-async function matchCustomerByPhone(db, storeId, phone) {
-  const normalized = str(phone, { max: 40 });
-  if (!normalized) return null;
-  const [rows] = await db.query(
-    `SELECT id, code, name, phone, email, telegram, whatsapp, wechat, address,
-            store_id, owner_user_id
-     FROM customers WHERE store_id = ? AND phone = ? ORDER BY id LIMIT 1`,
-    [storeId, normalized]
-  );
-  return rows[0] || null;
-}
-
-// ---------------------------------------------------------------------------
-// 重复机会仲裁：同一客户多条线索中，只有被判定为独立机会的线索才能转商机、
-// 计业绩；判定重复则关闭新线索，避免同一业务机会被重复计入业绩。
-// ---------------------------------------------------------------------------
-async function listDuplicateArbitrations(db, query, user) {
-  const { page, pageSize, offset } = pageParams(query);
-  const where = [];
-  const params = [];
-  const filter = storeFilter(user, 'a.store_id');
-  if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
-  const status = str(query.status, { max: 20 }) || 'pending';
-  if (status !== 'all') { where.push('a.status = ?'); params.push(status); }
-  if (query.keyword) {
-    where.push('(a.lead_no LIKE ? OR a.prospect_no LIKE ? OR a.customer_name LIKE ? OR a.customer_code LIKE ?)');
-    const like = `%${query.keyword}%`;
-    params.push(like, like, like, like);
-  }
-  const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const order = sortClause(query, {
-    id: 'a.id', lead_no: 'a.lead_no', prospect_no: 'a.prospect_no',
-    status: 'a.status', created_at: 'a.created_at',
-  }, 'a.id DESC');
-  const [[{ total }]] = await db.query(
-    `SELECT COUNT(*) AS total FROM lead_duplicate_arbitrations a ${clause}`, params
-  );
-  const [items] = await db.query(
-    `SELECT a.*, s.name AS store_name
-     FROM lead_duplicate_arbitrations a
-     LEFT JOIN stores s ON s.id = a.store_id
-     ${clause} ${order} LIMIT ? OFFSET ?`,
-    [...params, pageSize, offset]
-  );
-  return paged(items, total, page, pageSize);
-}
-
-/** 店长/管理员判定：duplicate=关闭重复线索；independent=允许作为独立机会继续推进。 */
-async function reviewDuplicateArbitration(db, id, decision, payload, user) {
-  if (!['store_manager', 'admin'].includes(user.role)) fail('arbitration_forbidden', 403);
-  if (!['duplicate', 'independent'].includes(decision)) badRequest('invalid_arbitration_decision');
-  const arbitrationId = Number(id);
-  if (!arbitrationId) notFound('arbitration_not_found');
-  const remark = str(payload.remark, { max: 500 });
-
-  return withTransaction(db, async (conn) => {
-    const [rows] = await conn.query(
-      'SELECT * FROM lead_duplicate_arbitrations WHERE id = ? FOR UPDATE', [arbitrationId]
-    );
-    if (!rows.length) notFound('arbitration_not_found');
-    const arbitration = rows[0];
-    if (arbitration.status !== 'pending') fail('arbitration_processed', 409);
-    if (!isAdmin(user) && Number(arbitration.store_id) !== Number(user.store_id)) {
-      fail('store_forbidden', 403);
-    }
-    const status = decision === 'duplicate' ? 'closed_duplicate' : 'independent';
-    await conn.query(
-      `UPDATE lead_duplicate_arbitrations
-       SET status = ?, reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(), review_remark = ?
-       WHERE id = ?`,
-      [status, user.id, user.name, remark || null, arbitrationId]
-    );
-    if (decision === 'duplicate') {
-      await conn.query(
-        `UPDATE leads SET status = 'disqualified', remark = CONCAT(COALESCE(remark, ''), ?)
-         WHERE id = ? AND status NOT IN ('qualified')`,
-        [`；重复机会仲裁关闭（仲裁单 #${arbitrationId}）`, arbitration.lead_id]
-      );
-    }
-    await record(conn, {
-      module: 'project', entity: 'lead_duplicate_arbitration', entityId: arbitrationId,
-      action: decision === 'duplicate' ? 'close_duplicate' : 'allow_independent',
-      actor: { id: user.id, name: user.name },
-      before: { status: 'pending' },
-      after: {
-        status, lead_id: Number(arbitration.lead_id),
-        prospect_id: arbitration.prospect_id ? Number(arbitration.prospect_id) : null,
-        remark: remark || null,
-      },
-    });
-    return {
-      id: arbitrationId, status, decision,
-      lead_id: Number(arbitration.lead_id), lead_no: arbitration.lead_no,
-      prospect_id: arbitration.prospect_id ? Number(arbitration.prospect_id) : null,
-      store_id: Number(arbitration.store_id),
-      new_owner_user_id: arbitration.new_owner_user_id ? Number(arbitration.new_owner_user_id) : null,
-    };
-  });
-}
-
-// ---------------------------------------------------------------------------
-// 销售离职移交：未完成线索/商机与在服务客户批量转给同店接任销售。
-// 已成交商机、已关闭/已退款客户保留在原销售名下，保证历史业绩不漂移。
-// ---------------------------------------------------------------------------
-const HANDOVER_LEAD_EXCLUDE = ['lost_lead', 'disqualified'];
-const HANDOVER_PROSPECT_EXCLUDE = ['won', 'lost'];
-const HANDOVER_CUSTOMER_EXCLUDE = ['closed', 'refunded'];
-
-async function resolveHandoverUser(db, userId, user) {
-  const targetId = Number(userId || 0);
-  if (!targetId) badRequest('user_required');
-  const [rows] = await db.query(
-    'SELECT id, name, role, store_id, status FROM users WHERE id = ? LIMIT 1', [targetId]
-  );
-  if (!rows.length) notFound('user_not_found');
-  const target = rows[0];
-  if (!['store_manager', 'store_clerk'].includes(target.role)) badRequest('invalid_handover_role');
-  if (!isAdmin(user) && Number(target.store_id) !== Number(user.store_id)) fail('store_forbidden', 403);
-  return target;
-}
-
-/** 离职移交前核对：待移交线索/商机/客户数量。 */
-async function getUserHandoverSummary(db, userId, user) {
-  const target = await resolveHandoverUser(db, userId, user);
-  const [leadRows] = await db.query(
-    `SELECT COUNT(*) AS total FROM leads
-     WHERE owner_user_id = ? AND status NOT IN (${HANDOVER_LEAD_EXCLUDE.map(() => '?').join(',')})`,
-    [target.id, ...HANDOVER_LEAD_EXCLUDE]
-  );
-  const [prospectRows] = await db.query(
-    `SELECT COUNT(*) AS total FROM prospects
-     WHERE owner_user_id = ? AND status NOT IN (${HANDOVER_PROSPECT_EXCLUDE.map(() => '?').join(',')})`,
-    [target.id, ...HANDOVER_PROSPECT_EXCLUDE]
-  );
-  const [customerRows] = await db.query(
-    `SELECT COUNT(*) AS total FROM customers
-     WHERE owner_user_id = ? AND status NOT IN (${HANDOVER_CUSTOMER_EXCLUDE.map(() => '?').join(',')})`,
-    [target.id, ...HANDOVER_CUSTOMER_EXCLUDE]
-  );
-  return {
-    user: target,
-    leads: Number(leadRows[0].total) || 0,
-    prospects: Number(prospectRows[0].total) || 0,
-    customers: Number(customerRows[0].total) || 0,
-  };
-}
-
-async function transferUserOwnership(db, payload, user) {
-  if (!isAdmin(user) && user.role !== 'store_manager') fail('transfer_forbidden', 403);
-  const from = await resolveHandoverUser(db, payload.from_user_id, user);
-  const toId = Number(payload.to_user_id || 0);
-  if (!toId) badRequest('handover_target_required');
-  if (toId === Number(from.id)) badRequest('handover_target_same');
-  const [toRows] = await db.query(
-    "SELECT id, name, role, store_id, status FROM users WHERE id = ? AND status = 'active' LIMIT 1", [toId]
-  );
-  if (!toRows.length) notFound('handover_target_not_found');
-  const to = toRows[0];
-  if (!['store_manager', 'store_clerk'].includes(to.role)) badRequest('invalid_handover_role');
-  if (Number(to.store_id) !== Number(from.store_id)) fail('handover_store_mismatch', 403);
-  if (!isAdmin(user) && Number(to.store_id) !== Number(user.store_id)) fail('store_forbidden', 403);
-
-  return withTransaction(db, async (conn) => {
-    const [leads] = await conn.query(
-      `UPDATE leads SET owner_user_id = ?, owner_user_name = ?
-       WHERE owner_user_id = ? AND status NOT IN (${HANDOVER_LEAD_EXCLUDE.map(() => '?').join(',')})`,
-      [to.id, to.name, from.id, ...HANDOVER_LEAD_EXCLUDE]
-    );
-    const [prospects] = await conn.query(
-      `UPDATE prospects SET owner_user_id = ?, owner_user_name = ?
-       WHERE owner_user_id = ? AND status NOT IN (${HANDOVER_PROSPECT_EXCLUDE.map(() => '?').join(',')})`,
-      [to.id, to.name, from.id, ...HANDOVER_PROSPECT_EXCLUDE]
-    );
-    const [customers] = await conn.query(
-      `UPDATE customers SET owner_user_id = ?, owner_user_name = ?
-       WHERE owner_user_id = ? AND status NOT IN (${HANDOVER_CUSTOMER_EXCLUDE.map(() => '?').join(',')})`,
-      [to.id, to.name, from.id, ...HANDOVER_CUSTOMER_EXCLUDE]
-    );
-    const transferred = {
-      leads: Number(leads.affectedRows) || 0,
-      prospects: Number(prospects.affectedRows) || 0,
-      customers: Number(customers.affectedRows) || 0,
-    };
-    await record(conn, {
-      module: 'project', entity: 'user_handover', entityId: from.id,
-      action: 'transfer', actor: { id: user.id, name: user.name },
-      before: { from_user_id: Number(from.id), from_user_name: from.name },
-      after: { to_user_id: Number(to.id), to_user_name: to.name, ...transferred },
-    });
-    return {
-      from: { id: Number(from.id), name: from.name },
-      to: { id: Number(to.id), name: to.name },
-      transferred,
-    };
-  });
-}
-
-
 async function getLeadDetail(db, id, user) {
   const lead = await getLeadRaw(db, id);
   assertLead(user, lead);
@@ -1975,21 +1824,23 @@ async function convertLeadToCustomer(db, id, payload, user) {
         && payload.customer_level_id !== null && payload.customer_level_id !== '') {
         level = await resolveCustomerLevel(conn, payload.customer_level_id);
       } else if (current.customer_level_id) {
-        level = { id: Number(current.customer_level_id), name: current.customer_level_name || null };
+        level = { id: Number(current.customer_level_id), name: current.customer_level_name || null, level: null };
       } else {
-        level = { id: null, name: null };
+        level = { id: null, name: null, level: null };
       }
       const customerType = tagValue(payload, 'customer_type', CUSTOMER_TYPES, {}, 'invalid_customer_type');
       const gridType = tagValue(payload, 'grid_type', GRID_TYPES, {}, 'invalid_grid_type');
       const riskLevel = tagValue(payload, 'risk_level', RISK_LEVELS, {}, 'invalid_risk_level');
       const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
+      const tags = tagsOf(payload);
       const [inserted] = await conn.query(
         `INSERT INTO customers
          (code, store_id, name, phone, email, telegram, whatsapp, wechat,
           address, source, status, customer_level_id, customer_level_name,
-          score_scale, score_urgency, score_payment, score_difficulty, total_score,
+          score_scale, score_urgency, score_payment, score_budget, score_site, score_difficulty, total_score,
+          score, level, tags, score_update_at,
           customer_type, grid_type, risk_level, owner_user_id, owner_user_name, created_by, created_by_name, remark)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [code, storeId, name, current.phone || null, str(payload.email, { max: 120 }),
           payload.telegram !== undefined
             ? str(payload.telegram, { max: 120 })
@@ -2002,8 +1853,11 @@ async function convertLeadToCustomer(db, id, payload, user) {
             : (current.wechat || null),
           str(payload.address, { max: 255 }), 'lead', 'pending_installation', level.id, level.name,
           score ? score.score_scale : null, score ? score.score_urgency : null,
-          score ? score.score_payment : null, score ? score.score_difficulty : null,
+          score ? score.score_payment : null, score ? score.score_budget : null,
+          score ? score.score_site : null, null,
           score ? score.total_score : null,
+          score ? score.score : null, score ? score.level : null, tags,
+          score ? score.score_update_at : null,
           customerType, gridType, riskLevel, ownerId, ownerName, ownerId, ownerName,
           str(payload.remark, { max: 500 })]
       );
@@ -3152,8 +3006,6 @@ module.exports = {
   listCustomerLevels, customerLevelOptions, createCustomerLevel, updateCustomerLevel, deleteCustomerLevel,
   listLeads, listLeadOwners, leadQuizStats, createLead, claimLead, getLeadDetail, updateLead, deleteLead, addLeadFollowup, convertLeadToCustomer,
   reviewLeadClaimRequest,
-  listDuplicateArbitrations, reviewDuplicateArbitration,
-  getUserHandoverSummary, transferUserOwnership,
   getStructuralQuote, saveStructuralQuote, submitStructuralQuote, reviewStructuralQuote,
   listProjects, getProjectRaw, getProject, getProjectByNo, getProjectBundle, createFromOrder,
   createOpportunity, updateProjectBasics,

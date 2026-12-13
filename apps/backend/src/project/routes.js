@@ -4,6 +4,8 @@ const { roles } = require('../common/auth');
 const { withTransaction } = require('../common/db');
 const { actorOf } = require('../common/http');
 const projectService = require('./service');
+const prospectService = require('./prospect-service');
+const refundService = require('./refund-service');
 const financeService = require('../finance/service');
 const inventoryService = require('../inventory/service');
 const notificationService = require('../notification/service');
@@ -125,10 +127,22 @@ async function listLeadOwners(ctx) {
   ctx.body = await projectService.listLeadOwners(ctx.app.db, ctx.state.user);
 }
 
+async function leadQuizStats(ctx) {
+  ctx.body = await projectService.leadQuizStats(ctx.app.db, ctx.query, ctx.state.user);
+}
+
 async function createLead(ctx) {
   const lead = await projectService.createLead(ctx.app.db, ctx.request.body || {}, ctx.state.user);
   ctx.body = lead;
   ctx.status = 201;
+  if (lead.duplicate_arbitration) {
+    await notificationService.dispatch(ctx.app, {
+      roles: ['store_manager'], storeId: lead.store_id,
+      title: '线索重复机会待仲裁',
+      content: `线索「${lead.contact_name}」（${lead.lead_no}）与客户 ${lead.duplicate_arbitration.customer_code || ''} 的在途商机重复，请判定是否属于同一业务机会。`,
+      type: 'approval', bizType: 'lead_duplicate_arbitration', bizId: lead.duplicate_arbitration.id,
+    });
+  }
   // 管理员发布到公共池（待店长认领）时通知该门店全部店长
   if (lead.claim_stage === 'manager') {
     await notificationService.dispatch(ctx.app, {
@@ -189,6 +203,107 @@ async function convertLead(ctx) {
   ctx.body = await projectService.convertLeadToCustomer(
     ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
   );
+}
+
+async function qualifyLead(ctx) {
+  ctx.body = await prospectService.qualifyLead(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
+  );
+  ctx.status = 201;
+}
+
+async function listDuplicateArbitrations(ctx) {
+  ctx.body = await projectService.listDuplicateArbitrations(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+async function reviewDuplicateArbitration(decision) {
+  return async function handler(ctx) {
+    const result = await projectService.reviewDuplicateArbitration(
+      ctx.app.db, Number(ctx.params.id), decision, ctx.request.body || {}, ctx.state.user
+    );
+    if (result.new_owner_user_id) {
+      await notificationService.dispatch(ctx.app, {
+        userIds: [result.new_owner_user_id],
+        title: decision === 'duplicate' ? '线索被判为重复机会已关闭' : '线索被判为独立机会',
+        content: decision === 'duplicate'
+          ? `线索「${result.lead_no || ''}」与已有商机重复，已由店长关闭，不可再转为商机。`
+          : `线索「${result.lead_no || ''}」已判定为独立业务机会，可继续跟进并转为商机。`,
+        type: 'approval', bizType: 'lead_duplicate_arbitration', bizId: result.id,
+      });
+    }
+    ctx.body = result;
+  };
+}
+
+async function getUserHandoverSummary(ctx) {
+  ctx.body = await projectService.getUserHandoverSummary(
+    ctx.app.db, Number(ctx.params.userId), ctx.state.user
+  );
+}
+
+async function transferUserOwnership(ctx) {
+  ctx.body = await projectService.transferUserOwnership(
+    ctx.app.db, ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function listProspects(ctx) {
+  ctx.body = await prospectService.listProspects(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+async function createProspect(ctx) {
+  const body = ctx.request.body || {};
+  ctx.body = await prospectService.qualifyLead(
+    ctx.app.db, body.lead_id, body, ctx.state.user
+  );
+  ctx.status = 201;
+}
+
+async function getProspect(ctx) {
+  ctx.body = await prospectService.getProspect(ctx.app.db, ctx.params.id, ctx.state.user);
+}
+
+async function updateProspect(ctx) {
+  ctx.body = await prospectService.updateProspect(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function winProspect(ctx) {
+  ctx.body = await prospectService.winProspect(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function setProspectStatus(status) {
+  return async function handler(ctx) {
+    ctx.body = await prospectService.updateProspect(
+      ctx.app.db, ctx.params.id, { status }, ctx.state.user
+    );
+  };
+}
+
+async function updateCustomerStatus(ctx) {
+  ctx.body = await projectService.updateCustomerStatus(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function listRefunds(ctx) {
+  ctx.body = await refundService.listRefunds(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+async function createRefund(ctx) {
+  ctx.body = await refundService.createRefund(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+  ctx.status = 201;
+}
+
+async function reviewRefund(action) {
+  return async function handler(ctx) {
+    ctx.body = await refundService.reviewRefund(
+      ctx.app.db, ctx.params.id, action, ctx.request.body || {}, ctx.state.user
+    );
+  };
 }
 
 async function requestCustomerDelete(ctx) {
@@ -490,7 +605,15 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/customers/:id/orders', app.auth, storeTeam, customerOrders);
   router.post('/pv/api/erp/project/customers', app.auth, storeTeam, createCustomer);
   router.patch('/pv/api/erp/project/customers/:id', app.auth, storeTeam, updateCustomer);
+  router.patch('/pv/api/erp/project/customers/:id/status', app.auth, managers, updateCustomerStatus);
   router.delete('/pv/api/erp/project/customers/:id', app.auth, roles('admin'), deleteCustomer);
+
+  // 客户退款：申请 → 店长审批 → 管理员终审
+  router.get('/pv/api/erp/project/customer-refunds', app.auth, storeTeam, listRefunds);
+  router.post('/pv/api/erp/project/customer-refunds', app.auth, storeTeam, createRefund);
+  router.post('/pv/api/erp/project/customer-refunds/:id/approve', app.auth, managers, reviewRefund('approve'));
+  router.post('/pv/api/erp/project/customer-refunds/:id/reject', app.auth, managers, reviewRefund('reject'));
+  router.post('/pv/api/erp/project/customer-refunds/:id/complete', app.auth, roles('admin'), reviewRefund('approve'));
 
   // 客户删除申请与审批（店员/店长申请，店员需店长+管理员，店长需管理员）
   router.post('/pv/api/erp/project/customers/:id/delete-request', app.auth, roles('store_clerk', 'store_manager'), requestCustomerDelete);
@@ -521,6 +644,7 @@ function mount(router, app) {
   // 线索：门店/负责人数据权限；跟进记录 + 转客户
   router.get('/pv/api/erp/project/leads', app.auth, storeTeam, listLeads);
   router.get('/pv/api/erp/project/leads/owners', app.auth, storeTeam, listLeadOwners);
+  router.get('/pv/api/erp/project/leads/quiz-stats', app.auth, storeTeam, leadQuizStats);
   router.post('/pv/api/erp/project/leads', app.auth, storeTeam, createLead);
   router.post('/pv/api/erp/project/leads/:id/claim', app.auth, roles('store_manager', 'store_clerk'), claimLead);
   router.get('/pv/api/erp/project/leads/:id', app.auth, storeTeam, getLeadDetail);
@@ -528,6 +652,25 @@ function mount(router, app) {
   router.delete('/pv/api/erp/project/leads/:id', app.auth, storeTeam, deleteLead);
   router.post('/pv/api/erp/project/leads/:id/followups', app.auth, storeTeam, addLeadFollowup);
   router.post('/pv/api/erp/project/leads/:id/convert', app.auth, storeTeam, convertLead);
+  router.post('/pv/api/erp/project/leads/:id/qualify', app.auth, storeTeam, qualifyLead);
+
+  // 重复机会仲裁：同客户已有在途商机时由店长判定是否同一业务机会
+  router.get('/pv/api/erp/project/lead-duplicate-arbitrations', app.auth, managers, listDuplicateArbitrations);
+  router.post('/pv/api/erp/project/lead-duplicate-arbitrations/:id/close', app.auth, managers, reviewDuplicateArbitration('duplicate'));
+  router.post('/pv/api/erp/project/lead-duplicate-arbitrations/:id/allow', app.auth, managers, reviewDuplicateArbitration('independent'));
+
+  // 销售离职移交：未完成线索/商机与在服务客户批量转给同店接任销售
+  router.get('/pv/api/erp/project/user-handover/:userId', app.auth, managers, getUserHandoverSummary);
+  router.post('/pv/api/erp/project/user-handover', app.auth, managers, transferUserOwnership);
+
+  // 商机：同门店可读，店员仅本人可写，成交自动转客户
+  router.get('/pv/api/erp/project/prospects', app.auth, storeTeam, listProspects);
+  router.post('/pv/api/erp/project/prospects', app.auth, storeTeam, createProspect);
+  router.get('/pv/api/erp/project/prospects/:id', app.auth, storeTeam, getProspect);
+  router.patch('/pv/api/erp/project/prospects/:id', app.auth, storeTeam, updateProspect);
+  router.post('/pv/api/erp/project/prospects/:id/win', app.auth, storeTeam, winProspect);
+  router.post('/pv/api/erp/project/prospects/:id/lose', app.auth, storeTeam, setProspectStatus('lost'));
+  router.post('/pv/api/erp/project/prospects/:id/hold', app.auth, storeTeam, setProspectStatus('on_hold'));
 
   router.get('/pv/api/erp/project/projects', app.auth, listProjects);
   router.get('/pv/api/erp/project/dashboard', app.auth, dashboard);
@@ -539,8 +682,8 @@ function mount(router, app) {
   router.post('/pv/api/erp/project/projects/:id/survey/submit', app.auth, surveyTeam, submitSurvey);
 
   router.get('/pv/api/erp/project/projects/:id/structural-quote', app.auth, roles('store_manager', 'electrical_engineer', 'structural_engineer'), getStructuralQuote);
-  router.put('/pv/api/erp/project/projects/:id/structural-quote', app.auth, roles('electrical_engineer', 'structural_engineer'), saveStructuralQuote);
-  router.post('/pv/api/erp/project/projects/:id/structural-quote/submit', app.auth, roles('electrical_engineer', 'structural_engineer'), submitStructuralQuote);
+  router.put('/pv/api/erp/project/projects/:id/structural-quote', app.auth, roles('structural_engineer'), saveStructuralQuote);
+  router.post('/pv/api/erp/project/projects/:id/structural-quote/submit', app.auth, roles('structural_engineer'), submitStructuralQuote);
   router.post('/pv/api/erp/project/projects/:id/structural-quote/approve', app.auth, roles('store_manager'), approveStructuralQuote);
   router.post('/pv/api/erp/project/projects/:id/structural-quote/reject', app.auth, roles('store_manager'), rejectStructuralQuote);
 

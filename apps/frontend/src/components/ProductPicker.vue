@@ -9,7 +9,7 @@ import { money } from '@/utils/format';
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   title: { type: String, default: '' },
-  types: { type: Array, default: () => ['material', 'service', 'package'] },
+  types: { type: Array, default: () => ['material', 'service', 'combination', 'package'] },
 });
 const emit = defineEmits(['update:modelValue', 'select']);
 
@@ -34,8 +34,8 @@ const typeOptions = computed(() => {
   return [
     { value: 'material', label: t('产品') },
     { value: 'service', label: t('服务') },
-    { value: 'package', label: t('套餐') },
     { value: 'combination', label: t('产品组合') },
+    { value: 'package', label: t('套餐') },
   ].filter((item) => allowed.has(item.value));
 });
 const categoryOptions = computed(() => categories.value.filter((item) => props.types.includes(item.value)

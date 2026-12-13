@@ -36,13 +36,57 @@
             type="info" :closable="false" show-icon
           />
           <div class="summary-grid">
-            <div v-for="card in SUMMARY_METRICS" :key="card.key" class="summary-card">
+            <div v-for="card in (isClerk ? SUMMARY_METRICS : STORE_SUMMARY_METRICS)" :key="card.key" class="summary-card">
               <div class="summary-label">{{ $t(card.label) }}</div>
               <div class="summary-line"><span class="muted">{{ $t('目标') }}</span> {{ fmtMetric(summary.effective_target[card.key], card.key) }}</div>
               <div class="summary-line"><span class="muted">{{ $t('实际') }}</span> {{ fmtMetric(summary.actual[card.key], card.key) }}</div>
               <el-tag size="small" :type="rateType(summary.achievement[card.key])">
                 {{ fmt(summary.achievement[card.key]) }}%
               </el-tag>
+            </div>
+          </div>
+
+          <!-- 销售提成：个人按成交额 2%，团队奖金按门店成交额 1.5% 由销售店员平分 -->
+          <div class="commission-block">
+            <div class="block-title">{{ $t('销售提成') }}</div>
+            <div v-if="isClerk" class="summary-grid">
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('个人成交额') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.deal_amount) }}</div>
+              </div>
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('个人提成（2%）') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.personal_commission) }}</div>
+              </div>
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('团队奖金（1.5% 平分）') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.team_bonus) }}</div>
+              </div>
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('提成合计') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.total) }}</div>
+              </div>
+            </div>
+            <div v-else class="summary-grid">
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('门店当月成交额') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.store_deal_amount) }}</div>
+              </div>
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('团队奖金池（1.5%）') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.team_pool) }}</div>
+              </div>
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('参与平分销售') }}</div>
+                <div class="card-value">{{ summary.commission?.team_member_count || 0 }}</div>
+              </div>
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('每人团队奖金') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.team_bonus_each) }}</div>
+              </div>
+            </div>
+            <div class="muted">
+              {{ $t('个人提成 = 个人当月成交额 × 2%；团队奖金 = 门店当月成交额 × 1.5% ÷ 在职销售店员人数；退款完成同步冲减。') }}
             </div>
           </div>
 
@@ -61,6 +105,18 @@
                     <el-tag size="small" :type="rateType(row.achievement[card.key])">{{ fmt(row.achievement[card.key]) }}%</el-tag>
                   </div>
                 </template>
+              </el-table-column>
+              <el-table-column :label="$t('个人成交额')" width="120" align="right">
+                <template #default="{ row }">{{ fmt(row.commission?.deal_amount) }}</template>
+              </el-table-column>
+              <el-table-column :label="$t('个人提成')" width="110" align="right">
+                <template #default="{ row }">{{ fmt(row.commission?.personal_commission) }}</template>
+              </el-table-column>
+              <el-table-column :label="$t('团队奖金')" width="110" align="right">
+                <template #default="{ row }">{{ fmt(row.commission?.team_bonus) }}</template>
+              </el-table-column>
+              <el-table-column :label="$t('提成合计')" width="110" align="right">
+                <template #default="{ row }">{{ fmt(row.commission?.total) }}</template>
               </el-table-column>
               <el-table-column :label="$t('操作')" width="110" fixed="right" class-name="col-actions">
                 <template #default="{ row }">
@@ -115,6 +171,42 @@
                 <span>{{ row.effective_valid_lead_target }}</span>
                 <span class="muted">/ {{ row.actual_valid_lead_count }}</span>
                 <el-tag size="small" :type="rateType(row.achievement_valid_lead)">{{ fmt(row.achievement_valid_lead) }}%</el-tag>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column :label="$t('新增线索（目标/实际/达成）')" min-width="180">
+            <template #default="{ row }">
+              <div class="metric">
+                <span>{{ row.effective_new_lead_target }}</span>
+                <span class="muted">/ {{ row.actual_new_lead_count }}</span>
+                <el-tag size="small" :type="rateType(row.achievement_new_lead)">{{ fmt(row.achievement_new_lead) }}%</el-tag>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column :label="$t('线索转商机（目标/实际/达成）')" min-width="190">
+            <template #default="{ row }">
+              <div class="metric">
+                <span>{{ row.effective_lead_to_prospect_target }}</span>
+                <span class="muted">/ {{ row.actual_lead_to_prospect_count }}</span>
+                <el-tag size="small" :type="rateType(row.achievement_lead_to_prospect)">{{ fmt(row.achievement_lead_to_prospect) }}%</el-tag>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column :label="$t('商机成交（目标/实际/达成）')" min-width="190">
+            <template #default="{ row }">
+              <div class="metric">
+                <span>{{ row.effective_prospect_deal_target }}</span>
+                <span class="muted">/ {{ row.actual_prospect_deal_count }}</span>
+                <el-tag size="small" :type="rateType(row.achievement_prospect_deal)">{{ fmt(row.achievement_prospect_deal) }}%</el-tag>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column :label="$t('成交金额（目标/实际/达成）')" min-width="200">
+            <template #default="{ row }">
+              <div class="metric">
+                <span>{{ fmt(row.effective_deal_amount_target) }}</span>
+                <span class="muted">/ {{ fmt(row.actual_deal_amount) }}</span>
+                <el-tag size="small" :type="rateType(row.achievement_deal_amount)">{{ fmt(row.achievement_deal_amount) }}%</el-tag>
               </div>
             </template>
           </el-table-column>
@@ -229,6 +321,20 @@
           </el-form-item>
           <el-form-item :label="$t('有效线索目标')">
             <el-input-number v-model="form.valid_lead_target" :min="0" :precision="0" style="width:100%" />
+          </el-form-item>
+        </div>
+        <div class="form-row">
+          <el-form-item :label="$t('新增线索量目标')">
+            <el-input-number v-model="form.new_lead_target" :min="0" :precision="0" style="width:100%" />
+          </el-form-item>
+          <el-form-item :label="$t('线索转商机目标')">
+            <el-input-number v-model="form.lead_to_prospect_target" :min="0" :precision="0" style="width:100%" />
+          </el-form-item>
+          <el-form-item :label="$t('商机成交数量目标')">
+            <el-input-number v-model="form.prospect_deal_target" :min="0" :precision="0" style="width:100%" />
+          </el-form-item>
+          <el-form-item :label="$t('成交金额目标')">
+            <el-input-number v-model="form.deal_amount_target" :min="0" :precision="2" style="width:100%" />
           </el-form-item>
         </div>
         <el-form-item :label="$t('基准转化率（%）')">
@@ -356,11 +462,19 @@ const SUMMARY_METRICS = [
   { key: 'new_customer', label: '新增客户（折算）' },
   { key: 'valid_lead', label: '有效线索' },
 ];
+const FUNNEL_METRICS = [
+  { key: 'new_lead', label: '新增线索量' },
+  { key: 'lead_to_prospect', label: '线索转商机' },
+  { key: 'prospect_deal', label: '商机成交数量' },
+  { key: 'deal_amount', label: '成交金额' },
+];
+const STORE_SUMMARY_METRICS = [...SUMMARY_METRICS, ...FUNNEL_METRICS];
 
 const fmt = (value) => (value === null || value === undefined ? '-' : Number(value).toFixed(2));
+const INT_METRICS = new Set(['valid_lead', 'new_lead', 'lead_to_prospect', 'prospect_deal']);
 const fmtMetric = (value, key) => {
   if (value === null || value === undefined) return '-';
-  return key === 'valid_lead' ? String(Math.round(Number(value))) : Number(value).toFixed(2);
+  return INT_METRICS.has(key) ? String(Math.round(Number(value))) : Number(value).toFixed(2);
 };
 const rateType = (value) => (Number(value) >= 100 ? 'success' : Number(value) >= 60 ? 'warning' : 'danger');
 const tierLabel = (value) => t((TIERS.find((item) => item.value === value) || {}).label || value || '-');
@@ -425,6 +539,10 @@ function openCreate() {
     converted_deal_target: 0,
     new_customer_target: 0,
     valid_lead_target: 0,
+    new_lead_target: 0,
+    lead_to_prospect_target: 0,
+    prospect_deal_target: 0,
+    deal_amount_target: 0,
     baseline_conversion_rate: 0,
     adjust_remark: '',
   };
@@ -442,6 +560,10 @@ function openEdit(row) {
     converted_deal_target: Number(row.converted_deal_target),
     new_customer_target: Number(row.new_customer_target),
     valid_lead_target: Number(row.valid_lead_target),
+    new_lead_target: Number(row.new_lead_target),
+    lead_to_prospect_target: Number(row.lead_to_prospect_target),
+    prospect_deal_target: Number(row.prospect_deal_target),
+    deal_amount_target: Number(row.deal_amount_target),
     baseline_conversion_rate: Number(row.baseline_conversion_rate),
     adjust_remark: row.adjust_remark || '',
   };

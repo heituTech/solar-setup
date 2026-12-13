@@ -12,7 +12,7 @@ const options = ref({ suppliers: [], product_categories: [], products: [] });
 
 const productTableRef = ref(null);
 const packageTableRef = ref(null);
-const productState = reactive({ keyword: '', category: '', product_type: '', status: '' });
+const productState = reactive({ keyword: '', category: '', status: '' });
 const packageState = reactive({ keyword: '', status: '' });
 
 // 按产品分类展示不同的结构化规格字段，落到 products.spec_json
@@ -151,10 +151,10 @@ async function loadOptions() { options.value = await get('/master/options'); }
 
 function fetchProducts({ page, page_size, sort_by, sort_order }) {
   const query = new URLSearchParams({ page, page_size });
-  query.set('exclude_package', '1');
+  // 产品与服务中心分页签展示，类型由当前页签固定
+  query.set('product_type', active.value === 'services' ? 'service' : 'material');
   if (productState.keyword) query.set('keyword', productState.keyword);
-  if (productState.category) query.set('category', productState.category);
-  if (productState.product_type) query.set('product_type', productState.product_type);
+  if (active.value === 'products' && productState.category) query.set('category', productState.category);
   if (productState.status) query.set('status', productState.status);
   if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
   return get(`/pdm/products?${query.toString()}`);
@@ -179,15 +179,16 @@ const lastCostPrice = ref(null);
 const specForm = ref({});
 const specFields = computed(() => SPEC_SCHEMA[productForm.value.category] || []);
 
-function blankProduct() {
+function blankProduct(productType = 'material') {
   return {
-    product_type: 'material', name: '', name_en: '', name_km: '', category: 'module',
+    product_type: productType, name: '', name_en: '', name_km: '',
+    category: productType === 'service' ? 'other' : 'module',
     brand: '', model: '', spec: '', unit: 'pcs', sale_price: 0, cost_price: 0, supplier_id: null,
   };
 }
 
-function openProductCreate() {
-  productForm.value = blankProduct();
+function openProductCreate(productType = 'material') {
+  productForm.value = blankProduct(productType);
   specForm.value = {};
   productEditingId.value = null;
   lastCostPrice.value = 0;
@@ -541,29 +542,27 @@ onMounted(loadOptions);
   <div class="page">
     <div class="page-header">
       <div class="page-title">{{ $t('产品数据（PDM）') }}</div>
-      <el-button v-if="active === 'products'" type="primary" @click="openProductCreate">+ {{ $t('新增产品/服务') }}</el-button>
+      <el-button v-if="active === 'products'" type="primary" @click="openProductCreate('material')">+ {{ $t('新增产品') }}</el-button>
+      <el-button v-else-if="active === 'services'" type="primary" @click="openProductCreate('service')">+ {{ $t('新增服务') }}</el-button>
       <el-button v-else-if="active === 'packages'" type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>
       <el-button v-else type="primary" @click="openComboCreate">+ {{ $t('新增产品组合') }}</el-button>
     </div>
 
     <el-tabs v-model="active" type="border-card">
-      <el-tab-pane :label="$t('产品物料')" name="products" />
+      <el-tab-pane :label="$t('产品')" name="products" />
+      <el-tab-pane :label="$t('服务')" name="services" />
       <el-tab-pane :label="$t('产品组合')" name="combinations" />
       <el-tab-pane :label="$t('套餐')" name="packages" />
     </el-tabs>
 
-    <!-- 产品物料 -->
-    <template v-if="active === 'products'">
+    <!-- 产品 / 服务 -->
+    <template v-if="active === 'products' || active === 'services'">
       <div class="filters mt12">
         <el-input v-model="productState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:220px"
           @keyup.enter="loadProducts" />
-        <el-select v-model="productState.category" :placeholder="$t('分类')" clearable style="width:140px" @change="loadProducts">
+        <el-select v-if="active === 'products'" v-model="productState.category" :placeholder="$t('分类')" clearable style="width:140px" @change="loadProducts">
           <el-option v-for="item in options.product_categories.filter((c) => !['package', 'combination'].includes(c.value))"
             :key="item.value" :label="$t(item.label)" :value="item.value" />
-        </el-select>
-        <el-select v-model="productState.product_type" :placeholder="$t('产品类型')" clearable style="width:130px" @change="loadProducts">
-          <el-option :label="$t('物料')" value="material" />
-          <el-option :label="$t('服务')" value="service" />
         </el-select>
         <el-select v-model="productState.status" :placeholder="$t('状态')" clearable style="width:110px" @change="loadProducts">
           <el-option :label="$t('启用')" value="active" />
@@ -571,14 +570,11 @@ onMounted(loadOptions);
         </el-select>
         <el-button @click="loadProducts">{{ $t('查询') }}</el-button>
       </div>
-      <ScrollTable ref="productTableRef" :loader="fetchProducts" height="calc(100vh - 360px)">
+      <ScrollTable ref="productTableRef" :key="active" :loader="fetchProducts" height="calc(100vh - 360px)">
         <el-table-column prop="code" :label="$t('编码')" min-width="110" sortable="custom" />
-        <el-table-column prop="name" :label="$t('产品名称')" min-width="180" sortable="custom" />
+        <el-table-column prop="name" :label="$t(active === 'services' ? '服务名称' : '产品名称')" min-width="180" sortable="custom" />
         <el-table-column prop="category" :label="$t('分类')" min-width="110" sortable="custom">
           <template #default="{ row }">{{ $t(categoryLabel(row.category)) }}</template>
-        </el-table-column>
-        <el-table-column prop="product_type" :label="$t('产品类型')" width="100" sortable="custom">
-          <template #default="{ row }">{{ row.product_type === 'service' ? $t('服务') : $t('物料') }}</template>
         </el-table-column>
         <el-table-column prop="brand" :label="$t('品牌')" min-width="110" sortable="custom" />
         <el-table-column prop="model" :label="$t('型号')" min-width="130" sortable="custom" />
@@ -771,25 +767,15 @@ onMounted(loadOptions);
       </div>
     </el-dialog>
 
-    <!-- 产品物料编辑 -->
-    <el-dialog v-model="productDialog" :title="$t(`${productEditingId ? '编辑' : '新增'}产品物料`)" width="760px">
+    <!-- 产品 / 服务编辑 -->
+    <el-dialog v-model="productDialog" :title="$t(`${productEditingId ? '编辑' : '新增'}${productForm.product_type === 'service' ? '服务' : '产品'}`)" width="760px">
       <el-form label-width="120px">
         <el-row :gutter="12">
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('产品名称')" required><el-input v-model="productForm.name" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="12">
-            <el-form-item :label="$t('产品类型')">
-              <el-select v-model="productForm.product_type" style="width:100%">
-                <el-option :label="$t('物料')" value="material" />
-                <el-option :label="$t('服务')" value="service" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t(productForm.product_type === 'service' ? '服务名称' : '产品名称')" required><el-input v-model="productForm.name" /></el-form-item></el-col>
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="productForm.name_en" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="productForm.name_km" /></el-form-item></el-col>
         </el-row>
         <el-row :gutter="12">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="productForm.name_km" /></el-form-item></el-col>
           <el-col :xs="24" :sm="12">
             <el-form-item :label="$t('分类')">
               <el-select v-model="productForm.category" style="width:100%">
@@ -798,6 +784,8 @@ onMounted(loadOptions);
               </el-select>
             </el-form-item>
           </el-col>
+        </el-row>
+        <el-row :gutter="12">
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('供应商')">
             <el-select v-model="productForm.supplier_id" clearable filterable style="width:100%">
               <el-option v-for="item in options.suppliers" :key="item.id" :label="item.name" :value="item.id" />

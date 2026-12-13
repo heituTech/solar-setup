@@ -61,7 +61,7 @@ async function returnMaterials(ctx) {
 }
 
 function mount(router, app) {
-  router.get('/pv/api/erp/inventory/stocks', app.auth, storeTeam, listStocks);
+  router.get('/pv/api/erp/inventory/stocks', app.auth, staff, listStocks);
   router.post('/pv/api/erp/inventory/stocks/adjust', app.auth, managers, adjust);
   router.post('/pv/api/erp/inventory/precheck', app.auth, storeTeam, precheck);
   router.get('/pv/api/erp/inventory/low-stock', app.auth, staff, lowStock);

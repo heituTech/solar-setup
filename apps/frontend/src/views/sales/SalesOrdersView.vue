@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { get, post } from '@/api/client';
+import { get, post, del } from '@/api/client';
 import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
 import { money, ORDER_STATUS } from '@/utils/format';
@@ -106,7 +106,7 @@ function openItemPicker(index) {
   itemPickerVisible.value = true;
 }
 
-// 选中产品/服务/套餐：套餐额外展开组件用于明细展示，价格与后端一致取产品售价
+// 选中产品/服务/产品组合/套餐：组合与套餐展开组件用于明细展示，价格与后端一致取产品售价
 async function chooseProduct(row) {
   const line = form.items[itemPickerIndex.value];
   if (!line) return;
@@ -114,24 +114,32 @@ async function chooseProduct(row) {
   line.product_type = row.product_type || 'material';
   line.unit_price = Number(row.sale_price || 0);
   line.product_label = `${row.code || ''} ${row.name || ''}（${row.unit || ''}）`.trim();
-  line.is_package = row.product_type === 'package';
-  line.package_name = line.is_package ? row.name : '';
+  line.show_components = ['package', 'combination'].includes(line.product_type);
   line.components = [];
-  if (line.is_package) {
-    try {
+  if (!line.show_components) return;
+  try {
+    if (line.product_type === 'package') {
       const expanded = await get(`/pdm/packages/${row.id}/expand?qty=1`);
       line.components = expanded.components || [];
       line.product_label = `${row.code || ''} ${expanded.name || row.name}（${row.unit || ''}）`.trim();
-    } catch (error) {
-      line.components = [];
+    } else {
+      const detail = await get(`/pdm/products/${row.id}`);
+      line.components = (detail.components || []).map((item) => ({
+        product_id: item.component_product_id,
+        product_name: item.component_name,
+        unit: item.component_unit,
+        qty: item.qty,
+      }));
     }
+  } catch (error) {
+    line.components = [];
   }
 }
 
 async function submit() {
   const items = form.items.filter((item) => item.product_id && Number(item.qty) > 0)
     .map((item) => ({ product_id: item.product_id, qty: item.qty, unit_price: item.unit_price }));
-  if (!items.length) return ElMessage.warning(t('请至少选择一项产品、服务或套餐'));
+  if (!items.length) return ElMessage.warning(t('请至少选择一项产品或服务'));
   saving.value = true;
   try {
     const data = await post('/sales/orders', { ...form, items });
@@ -160,6 +168,19 @@ async function cancelOrder(row) {
     await ElMessageBox.confirm(t('确认作废该销售单？'), t('提示'), { confirmButtonText: t('确认'), cancelButtonText: t('取消'), type: 'warning' });
     await post(`/sales/orders/${row.id}/cancel`);
     ElMessage.success(t('已作废'));
+    load();
+  } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
+}
+
+async function deleteOrder(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认删除该销售单？仅已作废且未发生退款的订单可删除，删除后不可恢复。'),
+      t('提示'),
+      { confirmButtonText: t('确认删除'), cancelButtonText: t('取消'), type: 'warning' }
+    );
+    await del(`/sales/orders/${row.id}`);
+    ElMessage.success(t('已删除'));
     load();
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
@@ -208,6 +229,7 @@ onMounted(async () => { await loadOptions(); });
             <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('详情') }}</el-button>
             <el-button v-if="auth.isManager && row.status === 'draft'" size="small" text type="success" @click="confirmOrder(row)">{{ $t('确认') }}</el-button>
             <el-button v-if="auth.isManager && row.status === 'draft'" size="small" text type="danger" @click="cancelOrder(row)">{{ $t('作废') }}</el-button>
+            <el-button v-if="auth.isAdmin && row.status === 'cancelled'" size="small" text type="danger" @click="deleteOrder(row)">{{ $t('删除') }}</el-button>
           </div>
         </template>
       </el-table-column>
@@ -255,14 +277,14 @@ onMounted(async () => { await loadOptions(); });
                 <el-tag v-if="line.product_type" size="small"
                   :type="line.product_type === 'package' ? 'warning' : (line.product_type === 'service' ? 'success' : 'info')"
                   style="flex:none">{{ lineTypeLabel(line.product_type) }}</el-tag>
-                <el-input :model-value="line.product_label || ''" readonly :placeholder="$t('选择产品 / 服务 / 套餐')" style="flex:1" />
+                <el-input :model-value="line.product_label || ''" readonly :placeholder="$t('选择产品 / 服务 / 产品组合 / 套餐')" style="flex:1" />
                 <el-button @click="openItemPicker(index)">{{ $t('选择') }}</el-button>
                 <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:120px" />
                 <span style="width:140px;text-align:right">{{ money(line.unit_price) }}</span>
                 <span style="width:110px;text-align:right">{{ money(Number(line.qty) * Number(line.unit_price)) }}</span>
                 <el-button text type="danger" @click="removeLine(index)">{{ $t('删除') }}</el-button>
               </div>
-              <div v-if="line.is_package" class="muted" style="margin-top:4px">
+              <div v-if="line.show_components" class="muted" style="margin-top:4px">
                 {{ $t('包含组件') }}：{{ (line.components || []).map((c) => `${c.product_name}×${Math.round(Number(c.qty) * Number(line.qty))}`).join(' / ') }}
               </div>
             </div>
@@ -309,7 +331,7 @@ onMounted(async () => { await loadOptions(); });
       </ScrollTable>
     </el-dialog>
 
-    <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品 / 服务 / 套餐')" @select="chooseProduct" />
+    <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品 / 服务 / 产品组合 / 套餐')" @select="chooseProduct" />
 
     <el-dialog v-model="detailDialog" :title="$t('销售单详情')" width="700px">
       <template v-if="detail">
@@ -329,10 +351,11 @@ onMounted(async () => { await loadOptions(); });
           <el-table-column :label="$t('产品')" min-width="220">
             <template #default="{ row }">
               <div>
-                <el-tag v-if="row.item_type === 'package'" size="small" type="warning" style="margin-right:6px">{{ $t('套餐') }}</el-tag>
+                <el-tag v-if="['package', 'combination'].includes(row.item_type)" size="small"
+                  :type="row.item_type === 'package' ? 'warning' : 'info'" style="margin-right:6px">{{ lineTypeLabel(row.item_type) }}</el-tag>
                 {{ row.product_name }}
               </div>
-              <div v-if="row.item_type === 'package'" class="muted">
+              <div v-if="['package', 'combination'].includes(row.item_type)" class="muted">
                 {{ $t('包含组件') }}：{{ parseComponents(row.package_components).map((c) => `${c.product_name}×${c.qty}`).join(' / ') }}
               </div>
             </template>

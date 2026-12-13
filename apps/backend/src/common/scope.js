@@ -34,7 +34,12 @@ function assertStore(user, storeId) {
 function projectFilter(user, alias = 'p') {
   if (isAdmin(user)) return { sql: '', params: [] };
   if (isStoreRole(user)) return { sql: `${alias}.store_id = ?`, params: [user.store_id] };
-  if (isEngineer(user)) return { sql: `${alias}.surveyor_id = ?`, params: [user.id] };
+  if (isEngineer(user)) {
+    return {
+      sql: `(${alias}.surveyor_id = ? OR EXISTS (SELECT 1 FROM project_engineers pe WHERE pe.project_id = ${alias}.id AND pe.user_id = ?))`,
+      params: [user.id, user.id],
+    };
+  }
   if (isCaptain(user)) return { sql: `${alias}.captain_user_id = ?`, params: [user.id] };
   return { sql: '1 = 0', params: [] };
 }
@@ -43,7 +48,11 @@ function canAccessProject(user, project) {
   if (!user || !project) return false;
   if (isAdmin(user)) return true;
   if (isStoreRole(user)) return Number(project.store_id) === Number(user.store_id);
-  if (isEngineer(user)) return Number(project.surveyor_id) === Number(user.id);
+  if (isEngineer(user)) {
+    if (Number(project.surveyor_id) === Number(user.id)) return true;
+    const assigned = Array.isArray(project.engineer_user_ids) ? project.engineer_user_ids : [];
+    return assigned.map(Number).includes(Number(user.id));
+  }
   if (isCaptain(user)) return Number(project.captain_user_id) === Number(user.id);
   return false;
 }
@@ -62,36 +71,22 @@ function assertProject(user, project) {
 }
 
 /**
- * 线索级过滤条件（线索表别名默认 l）：
+ * 线索级读权限（线索表别名默认 l）：
  *   - 管理员：全部
- *   - 店长：本门店
- *   - 门店店员：本门店，本人负责/创建，或待店员认领（不含待店长认领）
+ *   - 店长 / 门店店员：本门店全部线索
  *   - 其他角色：不可见
+ * 写权限由 assertLeadWritable 单独控制。
  */
 function leadFilter(user, alias = 'l') {
   if (isAdmin(user)) return { sql: '', params: [] };
-  if (user.role === 'store_manager') return { sql: `${alias}.store_id = ?`, params: [user.store_id] };
-  if (user.role === 'store_clerk') {
-    return {
-      sql: `${alias}.store_id = ? AND (${alias}.owner_user_id = ? OR ${alias}.created_by = ?`
-        + ` OR (${alias}.owner_user_id IS NULL AND ${alias}.claim_stage = 'clerk'))`,
-      params: [user.store_id, user.id, user.id],
-    };
-  }
+  if (isStoreRole(user)) return { sql: `${alias}.store_id = ?`, params: [user.store_id] };
   return { sql: '1 = 0', params: [] };
 }
 
 function canAccessLead(user, lead) {
   if (!user || !lead) return false;
   if (isAdmin(user)) return true;
-  if (user.role === 'store_manager') return Number(lead.store_id) === Number(user.store_id);
-  if (user.role === 'store_clerk') {
-    if (Number(lead.store_id) !== Number(user.store_id)) return false;
-    if (Number(lead.owner_user_id) === Number(user.id)) return true;
-    if (Number(lead.created_by) === Number(user.id)) return true;
-    const stage = lead.claim_stage || (lead.owner_user_id ? 'claimed' : 'clerk');
-    return (lead.owner_user_id === null || lead.owner_user_id === undefined) && stage === 'clerk';
-  }
+  if (isStoreRole(user)) return Number(lead.store_id) === Number(user.store_id);
   return false;
 }
 
@@ -108,9 +103,74 @@ function assertLead(user, lead) {
   }
 }
 
+/** 线索写权限：店员仅本人名下，店长本店，管理员全部。 */
+function canWriteLead(user, lead) {
+  if (!user || !lead) return false;
+  if (isAdmin(user)) return true;
+  if (user.role === 'store_manager') return Number(lead.store_id) === Number(user.store_id);
+  if (user.role === 'store_clerk') {
+    return Number(lead.store_id) === Number(user.store_id)
+      && Number(lead.owner_user_id) === Number(user.id);
+  }
+  return false;
+}
+
+function assertLeadWritable(user, lead) {
+  if (!canWriteLead(user, lead)) {
+    const error = new Error('lead_write_forbidden');
+    error.status = 403;
+    error.details = {
+      role: user && user.role, user_id: user && user.id,
+      lead_id: lead && lead.id, store_id: lead && lead.store_id,
+      owner_user_id: lead && lead.owner_user_id,
+    };
+    throw error;
+  }
+}
+
+/** 商机数据权限与线索一致：同店可读，店员仅本人可写。 */
+function prospectFilter(user, alias = 'pr') {
+  if (isAdmin(user)) return { sql: '', params: [] };
+  if (isStoreRole(user)) return { sql: `${alias}.store_id = ?`, params: [user.store_id] };
+  return { sql: '1 = 0', params: [] };
+}
+
+function canAccessProspect(user, prospect) {
+  if (!user || !prospect) return false;
+  if (isAdmin(user)) return true;
+  if (isStoreRole(user)) return Number(prospect.store_id) === Number(user.store_id);
+  return false;
+}
+
+function canWriteProspect(user, prospect) {
+  if (!user || !prospect) return false;
+  if (isAdmin(user)) return true;
+  if (user.role === 'store_manager') return Number(prospect.store_id) === Number(user.store_id);
+  if (user.role === 'store_clerk') {
+    return Number(prospect.store_id) === Number(user.store_id)
+      && Number(prospect.owner_user_id) === Number(user.id);
+  }
+  return false;
+}
+
+function assertProspectWritable(user, prospect) {
+  if (!canWriteProspect(user, prospect)) {
+    const error = new Error('prospect_write_forbidden');
+    error.status = 403;
+    error.details = {
+      role: user && user.role, user_id: user && user.id,
+      prospect_id: prospect && prospect.id,
+      store_id: prospect && prospect.store_id,
+      owner_user_id: prospect && prospect.owner_user_id,
+    };
+    throw error;
+  }
+}
+
 module.exports = {
   STORE_ROLES, ENGINEER_ROLES,
   isAdmin, isStoreRole, isEngineer, isCaptain,
   storeFilter, assertStore, projectFilter, canAccessProject, assertProject,
-  leadFilter, canAccessLead, assertLead,
+  leadFilter, canAccessLead, assertLead, canWriteLead, assertLeadWritable,
+  prospectFilter, canAccessProspect, canWriteProspect, assertProspectWritable,
 };

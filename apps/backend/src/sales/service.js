@@ -79,11 +79,11 @@ async function createOrder(db, payload, user) {
   );
   const productMap = new Map(products.map((product) => [Number(product.id), product]));
 
-  // 套餐行：按 BOM 生成组件快照，历史单据不受后续 BOM 变更影响
-  const packageIds = products
-    .filter((product) => product.product_type === 'package')
+  // 套餐/产品组合行：按 BOM 生成组件快照，历史单据不受后续 BOM 变更影响
+  const bundleIds = products
+    .filter((product) => product.product_type === 'package' || product.product_type === 'combination')
     .map((product) => Number(product.id));
-  const snapshotMap = packageIds.length ? await pdmService.packageSnapshot(db, packageIds) : new Map();
+  const snapshotMap = bundleIds.length ? await pdmService.packageSnapshot(db, bundleIds) : new Map();
 
   const lines = items.map((item) => {
     const product = productMap.get(Number(item.product_id));
@@ -91,23 +91,25 @@ async function createOrder(db, payload, user) {
     const amount = qty(item.qty);
     // 单价以产品资料为准，销售开单不允许改价
     const unitPrice = Number(product.sale_price);
-    const isPackage = product.product_type === 'package';
-    const components = isPackage ? (snapshotMap.get(Number(product.id)) || []) : [];
-    if (isPackage && !components.length) badRequest('package_has_no_bom');
+    const isBundle = product.product_type === 'package' || product.product_type === 'combination';
+    const components = isBundle ? (snapshotMap.get(Number(product.id)) || []) : [];
+    if (product.product_type === 'package' && !components.length) badRequest('package_has_no_bom');
+    if (product.product_type === 'combination' && !components.length) badRequest('combination_items_required');
     return {
       product_id: product.id,
-      item_type: isPackage ? 'package' : 'material',
+      item_type: product.product_type,
       product_code: product.code,
       product_name: product.name,
       unit: product.unit,
       qty: amount,
       unit_price: unitPrice,
       amount: Math.round(amount * unitPrice * 100) / 100,
-      package_components: isPackage
+      package_components: isBundle
         ? JSON.stringify(components.map((line) => ({
           product_id: line.product_id,
           product_code: line.product_code,
           product_name: line.product_name,
+          product_type: line.product_type,
           unit: line.unit,
           qty: Math.round(line.qty * amount * 1000) / 1000,
         })))
@@ -393,6 +395,45 @@ async function cancelOrder(db, id, user) {
   });
 }
 
+/**
+ * 删除订单：仅系统管理员，对已取消且未产生退款的订单做数据清理。
+ * 关联项目尚未进入领料/施工前解除订单关联，项目工单与审计记录保留。
+ */
+async function deleteOrder(db, id, user) {
+  if (!isAdmin(user)) fail('order_delete_forbidden', 403);
+  const [rows] = await db.query('SELECT * FROM sales_orders WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) notFound('sales_order_not_found');
+  const order = rows[0];
+  if (order.status !== 'cancelled') fail('order_delete_requires_cancelled', 409);
+  // 已收款订单不允许物理删除（财务凭证必须保留），需先完成退款冲销
+  if (Number(order.paid_amount) > 0) fail('order_delete_has_payment', 409);
+  const [[receiptRow]] = await db.query(
+    'SELECT COUNT(*) AS total FROM receipts WHERE sales_order_id = ?', [id]
+  );
+  if (Number(receiptRow.total)) fail('order_delete_has_payment', 409);
+  const [[refundRow]] = await db.query(
+    'SELECT COUNT(*) AS total FROM customer_refunds WHERE order_id = ?', [id]
+  );
+  if (Number(refundRow.total)) fail('order_delete_has_refund', 409);
+  const [projects] = await db.query('SELECT * FROM projects WHERE sales_order_id = ? LIMIT 1', [id]);
+  const project = projects[0] || null;
+  if (project && !['created', 'surveying', 'surveyed'].includes(project.status)) {
+    fail('order_delete_project_progressed', 409, { project_status: project.status });
+  }
+  return withTransaction(db, async (conn) => {
+    if (project) await conn.query('UPDATE projects SET sales_order_id = NULL WHERE id = ?', [project.id]);
+    await conn.query('DELETE FROM sales_order_items WHERE order_id = ?', [id]);
+    await conn.query('DELETE FROM sales_orders WHERE id = ?', [id]);
+    await record(conn, {
+      module: 'sales', entity: 'sales_order', entityId: order.id, action: 'delete',
+      actor: { id: user.id, name: user.name },
+      before: { ...order, project_id: project ? Number(project.id) : null },
+      after: { deleted: true, project_unlinked: Boolean(project) },
+    });
+    return { ok: true, id: Number(order.id), project_id: project ? Number(project.id) : null };
+  });
+}
+
 async function todaySummary(db, user) {
   const filter = storeFilter(user, 'store_id');
   const where = ['DATE(created_at) = CURDATE()'];
@@ -406,5 +447,5 @@ async function todaySummary(db, user) {
 }
 
 module.exports = {
-  listOrders, getOrder, createOrder, createOrderFromQuote, confirmOrder, cancelOrder, todaySummary,
+  listOrders, getOrder, createOrder, createOrderFromQuote, confirmOrder, cancelOrder, deleteOrder, todaySummary,
 };

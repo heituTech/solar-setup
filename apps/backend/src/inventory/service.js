@@ -17,6 +17,17 @@ async function listStocks(db, query, user) {
   const where = [];
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
+  // 电气/结构工程师按账号关联的服务门店查看库存
+  if (['electrical_engineer', 'structural_engineer'].includes(user.role)) {
+    const [scopes] = await db.query('SELECT store_id FROM user_stores WHERE user_id = ?', [user.id]);
+    const storeIds = scopes.map((row) => Number(row.store_id));
+    if (!storeIds.length) {
+      where.push('1 = 0');
+    } else {
+      where.push(`st.store_id IN (${storeIds.map(() => '?').join(',')})`);
+      params.push(...storeIds);
+    }
+  }
   if (query.store_id) { where.push('st.store_id = ?'); params.push(Number(query.store_id)); }
   if (query.keyword) {
     where.push('(p.code LIKE ? OR p.name LIKE ? OR p.brand LIKE ?)');
@@ -422,6 +433,16 @@ async function lowStock(db, user) {
   const where = ['st.qty <= st.safety_qty'];
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
+  if (['electrical_engineer', 'structural_engineer'].includes(user.role)) {
+    const [scopes] = await db.query('SELECT store_id FROM user_stores WHERE user_id = ?', [user.id]);
+    const storeIds = scopes.map((row) => Number(row.store_id));
+    if (!storeIds.length) {
+      where.push('1 = 0');
+    } else {
+      where.push(`st.store_id IN (${storeIds.map(() => '?').join(',')})`);
+      params.push(...storeIds);
+    }
+  }
   const [rows] = await db.query(
     `SELECT st.*, p.code AS product_code, p.name AS product_name, p.unit, s.name AS store_name
      FROM stocks st JOIN products p ON p.id = st.product_id

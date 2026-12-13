@@ -8,6 +8,7 @@ const {
 } = require('../common/http');
 const { storeFilter, assertStore, isAdmin } = require('../common/scope');
 const projectService = require('../project/service');
+const commissionService = require('../project/commission-service');
 const financeService = require('../finance/service');
 const pdmService = require('../pdm/service');
 const inventoryService = require('../inventory/service');
@@ -378,6 +379,14 @@ async function confirmOrder(db, id, user) {
   if (rows[0].status !== 'draft') fail('order_not_draft', 409);
   return withTransaction(db, async (conn) => {
     await conn.query("UPDATE sales_orders SET status = 'confirmed', confirmed_by = ?, confirmed_at = NOW() WHERE id = ?", [user.id, id]);
+    await commissionService.allocateForOrder(conn, {
+      orderId: Number(id), orderNo: rows[0].order_no, storeId: rows[0].store_id,
+      customerId: rows[0].customer_id, totalAmount: rows[0].total_amount,
+      actor: {
+        id: rows[0].created_by || user.id,
+        name: rows[0].created_by_name || user.name,
+      },
+    });
     await record(conn, {
       module: 'sales', entity: 'sales_order', entityId: id, action: 'confirm',
       actor: { id: user.id, name: user.name }, before: { status: 'draft' }, after: { status: 'confirmed' },
@@ -393,6 +402,7 @@ async function cancelOrder(db, id, user) {
   if (!['draft', 'confirmed'].includes(rows[0].status)) fail('order_not_cancellable', 409);
   return withTransaction(db, async (conn) => {
     await conn.query("UPDATE sales_orders SET status = 'cancelled' WHERE id = ?", [id]);
+    await commissionService.reverseForOrder(conn, id);
     if (rows[0].customer_id) {
       await projectService.recomputeCustomerTier(conn, rows[0].customer_id);
     }
@@ -431,6 +441,7 @@ async function deleteOrder(db, id, user) {
   }
   return withTransaction(db, async (conn) => {
     if (project) await conn.query('UPDATE projects SET sales_order_id = NULL WHERE id = ?', [project.id]);
+    await commissionService.reverseForOrder(conn, id);
     await conn.query('DELETE FROM sales_order_items WHERE order_id = ?', [id]);
     await conn.query('DELETE FROM sales_orders WHERE id = ?', [id]);
     if (order.customer_id) {

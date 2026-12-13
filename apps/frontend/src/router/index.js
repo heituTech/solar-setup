@@ -11,6 +11,7 @@ const routes = [
     children: [
       { path: 'dashboard', component: () => import('@/views/DashboardView.vue'), meta: { title: '概览', perm: 'page:dashboard' } },
       { path: 'sales', component: () => import('@/views/sales/SalesOrdersView.vue'), meta: { title: '门店销售', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' } },
+      { path: 'commissions', component: () => import('@/views/sales/CommissionsView.vue'), meta: { title: '提成与成交当量', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:commissions' } },
       { path: 'customers', name: 'customers', component: () => import('@/views/customers/CustomersView.vue'), meta: { title: '客户档案', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customers' } },
       { path: 'prospect-levels', name: 'prospect-levels', component: () => import('@/views/customers/ProspectLevelsView.vue'), meta: { title: '商机等级', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customer-levels' } },
       { path: 'leads', name: 'leads', component: () => import('@/views/customers/LeadsView.vue'), meta: { title: '线索管理', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:leads' } },

@@ -12,7 +12,7 @@ import { QUIZ_ITEMS } from '@/constants/quiz';
 const auth = useAuthStore();
 const tableRef = ref(null);
 const filters = reactive({
-  keyword: '', status: '', owner_user_id: '', claim_stage: '', source: '', unassigned: false,
+  keyword: '', status: '', owner_user_id: '', provider_user_id: '', claim_stage: '', source: '', unassigned: false,
   convertible: false,
 });
 const owners = ref([]);
@@ -95,11 +95,21 @@ const statusType = (value) => LEAD_STATUS_TYPE[value] || 'info';
 // 同店可读；店员仅本人名下可写
 const canWriteRow = (row) => auth.isAdmin || auth.role === 'store_manager'
   || (auth.role === 'store_clerk' && Number(row.owner_user_id) === Number(auth.user?.id));
+const canTransfer = auth.isAdmin || auth.role === 'store_manager';
+const ownersForStore = (storeId) => owners.value.filter(
+  (owner) => !storeId || Number(owner.store_id) === Number(storeId),
+);
+
+const transferDialog = ref(false);
+const transferSaving = ref(false);
+const transferTarget = ref(null);
+const transferForm = reactive({ provider_user_id: null, owner_user_id: null, reason: '' });
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
   if (filters.status) params.set('status', filters.status);
   if (filters.owner_user_id) params.set('owner_user_id', filters.owner_user_id);
+  if (filters.provider_user_id) params.set('provider_user_id', filters.provider_user_id);
   if (filters.claim_stage) params.set('claim_stage', filters.claim_stage);
   if (filters.source) params.set('source', filters.source);
   if (filters.unassigned) params.set('unassigned', '1');
@@ -124,6 +134,7 @@ function resetForm(row) {
     store_id: row?.store_id || (auth.isAdmin ? null : auth.user?.store_id || null),
     source: row?.source || 'store_visit',
     owner_user_id: row?.owner_user_id ?? null,
+    provider_user_id: row?.provider_user_id ?? (auth.role === 'store_clerk' ? auth.user?.id : null),
     remark: row?.remark || '',
   };
   matchedCustomer.value = row?.customer_id
@@ -192,6 +203,7 @@ function onCustomerInput(value) {
 function onStoreChange() {
   // 管理员更换门店后原负责人失效，线索回到新门店的店员认领池
   form.value.owner_user_id = null;
+  form.value.provider_user_id = null;
 }
 
 function openCreate() {
@@ -212,6 +224,7 @@ async function save() {
   saving.value = true;
   try {
     const payload = { ...form.value };
+    if (editingId.value || !payload.provider_user_id) delete payload.provider_user_id;
     if (editingId.value) await patch(`/project/leads/${editingId.value}`, payload);
     else await post('/project/leads', payload);
     ElMessage.success(t('已保存'));
@@ -223,6 +236,43 @@ async function save() {
     );
   } finally {
     saving.value = false;
+  }
+}
+
+function openTransfer(row) {
+  transferTarget.value = row;
+  Object.assign(transferForm, {
+    provider_user_id: row.provider_user_id || null,
+    owner_user_id: row.owner_user_id || null,
+    reason: '',
+  });
+  transferDialog.value = true;
+}
+
+async function submitTransfer() {
+  const row = transferTarget.value;
+  if (!row) return;
+  const payload = { reason: transferForm.reason };
+  if (Number(transferForm.provider_user_id || 0) !== Number(row.provider_user_id || 0)) {
+    payload.provider_user_id = transferForm.provider_user_id;
+  }
+  if (Number(transferForm.owner_user_id || 0) !== Number(row.owner_user_id || 0)) {
+    payload.owner_user_id = transferForm.owner_user_id;
+  }
+  if (payload.provider_user_id === undefined && payload.owner_user_id === undefined) {
+    return ElMessage.warning(t('请至少变更一个角色'));
+  }
+  transferSaving.value = true;
+  try {
+    await post(`/project/leads/${row.id}/transfer`, payload);
+    ElMessage.success(t('移交成功'));
+    transferDialog.value = false;
+    await load();
+    if (detail.value?.lead?.id === row.id) await refreshDetail();
+  } catch (error) {
+    ElMessage.error(error.message || t('移交失败'));
+  } finally {
+    transferSaving.value = false;
   }
 }
 
@@ -467,8 +517,12 @@ onMounted(async () => {
       <el-select v-model="filters.source" clearable style="width:130px" :placeholder="$t('来源')" @change="load">
         <el-option v-for="item in SOURCE_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" />
       </el-select>
-      <el-select v-model="filters.owner_user_id" clearable filterable style="width:170px"
-        :placeholder="$t('负责人')" @change="load">
+      <el-select v-model="filters.owner_user_id" clearable filterable style="width:160px"
+        :placeholder="$t('跟进负责人')" @change="load">
+        <el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="owner.name" />
+      </el-select>
+      <el-select v-model="filters.provider_user_id" clearable filterable style="width:160px"
+        :placeholder="$t('线索提供人')" @change="load">
         <el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="owner.name" />
       </el-select>
       <el-checkbox v-model="filters.unassigned" @change="load">{{ $t('仅看待认领') }}</el-checkbox>
@@ -522,7 +576,10 @@ onMounted(async () => {
       <el-table-column :label="$t('来源')" width="110">
         <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
       </el-table-column>
-      <el-table-column :label="$t('负责人')" width="150" sortable="custom" prop="owner_user_name">
+      <el-table-column prop="provider_user_name" :label="$t('线索提供人')" width="140" sortable="custom">
+        <template #default="{ row }">{{ row.provider_user_name || '-' }}</template>
+      </el-table-column>
+      <el-table-column :label="$t('跟进负责人')" width="150" sortable="custom" prop="owner_user_name">
         <template #default="{ row }">
           <el-tag v-if="!row.owner_user_id" size="small" type="danger">{{ $t('待认领') }}</el-tag>
           <span v-else>{{ row.owner_user_name || '-' }}</span>
@@ -551,6 +608,10 @@ onMounted(async () => {
             v-if="canWriteRow(row)"
             size="small" text type="primary" @click="openEdit(row)"
           >{{ !row.owner_user_id ? $t('分配') : $t('编辑') }}</el-button>
+          <el-button
+            v-if="canTransfer"
+            size="small" text type="warning" @click="openTransfer(row)"
+          >{{ $t('移交') }}</el-button>
           <el-button
             v-if="row.status === 'qualified' && canWriteRow(row) && !row.customer_id && !row.prospect_id"
             size="small" text type="success" @click="qualifyLead(row)"
@@ -632,14 +693,21 @@ onMounted(async () => {
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="editingId && auth.role !== 'store_clerk'" :label="$t('负责人')">
+        <el-form-item v-if="!editingId && auth.role !== 'store_clerk'" :label="$t('线索提供人')">
+          <el-select v-model="form.provider_user_id" filterable clearable style="width:100%"
+            :placeholder="$t('不选择则默认为创建人')">
+            <el-option v-for="owner in ownersForStore(form.store_id)" :key="owner.id" :value="owner.id"
+              :label="owner.store_name ? `${owner.name}（${owner.store_name}）` : owner.name" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="editingId && auth.role !== 'store_clerk'" :label="$t('跟进负责人')">
           <el-select
             v-model="form.owner_user_id"
             filterable clearable style="width:100%"
             :placeholder="$t('请选择负责人')"
           >
             <el-option
-              v-for="owner in owners"
+              v-for="owner in ownersForStore(form.store_id)"
               :key="owner.id"
               :value="owner.id"
               :label="owner.store_name ? `${owner.name}（${owner.store_name}）` : owner.name"
@@ -655,6 +723,33 @@ onMounted(async () => {
         <el-button type="primary" :loading="saving" @click="save">
           {{ $t('保存') }}
         </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="transferDialog" :title="$t('移交线索')" width="560px">
+      <el-alert :title="$t('提供人或跟进人变更都会写入系统移交日志')" type="info" :closable="false" show-icon />
+      <el-form label-position="top" style="margin-top:16px">
+        <el-form-item :label="$t('线索提供人')">
+          <el-select v-model="transferForm.provider_user_id" filterable style="width:100%"
+            :placeholder="$t('请选择线索提供人')">
+            <el-option v-for="owner in ownersForStore(transferTarget?.store_id)" :key="owner.id" :value="owner.id"
+              :label="owner.name" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="$t('跟进负责人')">
+          <el-select v-model="transferForm.owner_user_id" filterable style="width:100%"
+            :placeholder="$t('请选择跟进负责人')">
+            <el-option v-for="owner in ownersForStore(transferTarget?.store_id)" :key="owner.id" :value="owner.id"
+              :label="owner.name" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="$t('移交原因')">
+          <el-input v-model="transferForm.reason" type="textarea" :rows="3" maxlength="500" show-word-limit />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="transferDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" :loading="transferSaving" @click="submitTransfer">{{ $t('确认移交') }}</el-button>
       </template>
     </el-dialog>
 
@@ -683,7 +778,8 @@ onMounted(async () => {
               <el-tag size="small" :type="claimStageType(detail.lead)">{{ claimStageLabel(detail.lead) }}</el-tag>
             </el-descriptions-item>
             <el-descriptions-item :label="$t('来源')">{{ sourceLabel(detail.lead.source) }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('负责人')">{{ detail.lead.owner_user_name || $t('待认领') }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('线索提供人')">{{ detail.lead.provider_user_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('跟进负责人')">{{ detail.lead.owner_user_name || $t('待认领') }}</el-descriptions-item>
             <el-descriptions-item :label="$t('认领人')">{{ detail.lead.claimed_by_name || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('认领时间')">{{ detail.lead.claimed_at || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('门店')">{{ detail.lead.store_name || '-' }}</el-descriptions-item>
@@ -726,6 +822,22 @@ onMounted(async () => {
             <el-table-column prop="created_by_name" :label="$t('跟进人')" width="110" />
           </el-table>
           <div v-if="!detail.followups.length" class="muted" style="margin-top:10px">{{ $t('暂无跟进记录') }}</div>
+
+          <div class="detail-title">
+            {{ $t('移交记录') }}<span class="muted">（{{ detail.transfers?.length || 0 }}）</span>
+          </div>
+          <el-table :data="detail.transfers || []" size="small" border max-height="30vh">
+            <el-table-column :label="$t('线索提供人')" min-width="180">
+              <template #default="{ row }">{{ row.from_provider_name || '-' }} → {{ row.to_provider_name || '-' }}</template>
+            </el-table-column>
+            <el-table-column :label="$t('跟进负责人')" min-width="180">
+              <template #default="{ row }">{{ row.from_owner_name || '-' }} → {{ row.to_owner_name || '-' }}</template>
+            </el-table-column>
+            <el-table-column prop="reason" :label="$t('移交原因')" min-width="160" show-overflow-tooltip />
+            <el-table-column prop="created_by_name" :label="$t('操作人')" width="110" />
+            <el-table-column prop="created_at" :label="$t('时间')" width="160" />
+          </el-table>
+          <div v-if="!detail.transfers?.length" class="muted" style="margin-top:10px">{{ $t('暂无移交记录') }}</div>
 
           <div v-if="detail.lead.status === 'qualified' && !detail.lead.customer_id
             && !detail.prospect && canWriteRow(detail.lead)" class="drawer-footer">

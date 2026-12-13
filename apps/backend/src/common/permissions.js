@@ -22,7 +22,7 @@ function roleValues() {
 const PAGE_CATALOG = [
   { code: 'page:dashboard', module: 'dashboard', name: '概览', roles: null },
   { code: 'page:customers', module: 'customers', name: '客户档案', roles: ['store_manager', 'store_clerk'] },
-  { code: 'page:customer-levels', module: 'customers', name: '客户分级', roles: ['store_manager', 'store_clerk'] },
+  { code: 'page:customer-levels', module: 'customers', name: '商机等级', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:leads', module: 'project', name: '线索管理', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:prospects', module: 'project', name: '商机管理', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:sales', module: 'sales', name: '门店销售', roles: ['store_manager', 'store_clerk'] },

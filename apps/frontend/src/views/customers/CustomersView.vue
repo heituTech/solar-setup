@@ -1,10 +1,10 @@
 <script setup>
-import { computed, reactive, ref, watch, onMounted } from 'vue';
+import { reactive, ref, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
-import { state, t } from '@/i18n';
+import { t } from '@/i18n';
 import {
   money, ORDER_STATUS, LEAD_STATUS, CUSTOMER_STATUS, CUSTOMER_STATUS_TYPE,
 } from '@/utils/format';
@@ -14,7 +14,7 @@ import MarqueeButton from '@/components/MarqueeButton.vue';
 
 const auth = useAuthStore();
 const route = useRoute();
-const options = ref({ stores: [], levels: [] });
+const options = ref({ stores: [] });
 const owners = ref([]);
 const ownersLoading = ref(false);
 
@@ -34,9 +34,6 @@ const approvalFilters = reactive({
   keyword: '',
 });
 const reviewing = ref(false);
-const levelApprovalDialog = ref(false);
-const levelApprovalTableRef = ref(null);
-const levelApprovalFilters = reactive({ status: 'pending_manager', keyword: '' });
 const ownerApprovalDialog = ref(false);
 const ownerApprovalTableRef = ref(null);
 const ownerApprovalFilters = reactive({ status: 'pending_admin', keyword: '' });
@@ -70,30 +67,17 @@ const RISK_LEVEL_OPTIONS = [
   { value: 'medium', label: '中风险' },
   { value: 'high', label: '高风险' },
 ];
-const SCORE_ITEMS = [
-  { key: 'score_scale', label: '规模' },
-  { key: 'score_urgency', label: '紧迫度' },
-  { key: 'score_payment', label: '回款可靠性' },
-  { key: 'score_difficulty', label: '施工难度' },
-];
-const gradeHelp = ref(false);
 
-const scoringActive = computed(() => SCORE_ITEMS.some((item) => form.value[item.key] !== null
-  && form.value[item.key] !== undefined && form.value[item.key] !== ''));
-
-const scoreTotal = computed(() => {
-  if (!scoringActive.value) return null;
-  return SCORE_ITEMS.reduce((sum, item) => sum + (Number(form.value[item.key]) || 0), 0);
-});
-
-// 评分变化时动态升降级，按分级配置的分数区间自动匹配
-watch(scoreTotal, (total) => {
-  if (total === null) return;
-  const level = options.value.levels.find((item) => item.min_score !== null
-    && item.min_score !== undefined && item.max_score !== null && item.max_score !== undefined
-    && total >= Number(item.min_score) && total <= Number(item.max_score));
-  if (level) form.value.customer_level_id = level.id;
-});
+// 客户价值分层：按累计成交额自动计算，售前意向分级已移至商机
+const CUSTOMER_TIER = {
+  strategic: '战略客户',
+  key: '重点客户',
+  normal: '普通客户',
+  dormant: '沉睡客户',
+};
+const CUSTOMER_TIER_TYPE = {
+  strategic: 'success', key: 'warning', normal: 'primary', dormant: 'info',
+};
 
 function sourceLabel(value) {
   const item = SOURCE_OPTIONS.find((option) => option.value === value);
@@ -105,23 +89,8 @@ function optionLabel(list, value) {
   return item ? t(item.label) : (value || '-');
 }
 
-// 分级名称随界面语言切换
-function levelOptionLabel(level) {
-  if (String(state.locale).startsWith('km')) return level.name_km || level.name;
-  if (String(state.locale).startsWith('en')) return level.name_en || level.name;
-  return level.name;
-}
-
-function levelName(row) {
-  const level = options.value.levels.find((item) => Number(item.id) === Number(row.customer_level_id));
-  return level ? levelOptionLabel(level) : (row.customer_level_name || '-');
-}
-
-// 客户分级对应的勘测资源配置（响应时效、排期策略、推荐套餐）
-function levelPolicy(row) {
-  if (!row || !row.customer_level_id) return null;
-  return options.value.levels.find((item) => Number(item.id) === Number(row.customer_level_id)) || null;
-}
+const tierLabel = (value) => t(CUSTOMER_TIER[value] || value || '-');
+const tierType = (value) => CUSTOMER_TIER_TYPE[value] || 'info';
 
 async function loadOwners(storeId) {
   owners.value = [];
@@ -163,12 +132,6 @@ function resetForm(row) {
     wechat: row?.wechat || '',
     address: row?.address || '',
     source: row?.source || 'store',
-    customer_level_id: row?.customer_level_id || null,
-    score_scale: row?.score_scale ?? null,
-    score_urgency: row?.score_urgency ?? null,
-    score_payment: row?.score_payment ?? null,
-    score_difficulty: row?.score_difficulty ?? null,
-    total_score: row?.total_score ?? null,
     customer_type: row?.customer_type || '',
     grid_type: row?.grid_type || '',
     risk_level: row?.risk_level || '',
@@ -199,9 +162,7 @@ async function save() {
     let result;
     if (editingId.value) result = await patch(`/project/customers/${editingId.value}`, form.value);
     else result = await post('/project/customers', form.value);
-    if (result?.level_change_requested) {
-      ElMessage.warning(t('分级变更已提交店长审批'));
-    } else if (result?.owner_change_requested) {
+    if (result?.owner_change_requested) {
       ElMessage.warning(t('所属销售变更已提交管理员审批'));
     } else {
       ElMessage.success(t('已保存'));
@@ -309,17 +270,6 @@ async function rejectRequest(row) {
   }
 }
 
-// 客户分级变更审批
-function fetchLevelRequests({ page, page_size, sort_by, sort_order }) {
-  const params = new URLSearchParams({
-    page, page_size, status: levelApprovalFilters.status, keyword: levelApprovalFilters.keyword,
-  });
-  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
-  return get(`/project/customer-level-change-requests?${params.toString()}`);
-}
-function openLevelApprovals() { levelApprovalDialog.value = true; }
-function loadLevelApprovals() { levelApprovalTableRef.value?.reload(); }
-
 // 客户所属销售变更审批
 function fetchOwnerRequests({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({
@@ -331,15 +281,13 @@ function fetchOwnerRequests({ page, page_size, sort_by, sort_order }) {
 function openOwnerApprovals() { ownerApprovalDialog.value = true; }
 function loadOwnerApprovals() { ownerApprovalTableRef.value?.reload(); }
 
-async function reviewChangeRequest(type, row, approve) {
-  const isLevel = type === 'level';
-  const base = `/project/customer-${isLevel ? 'level' : 'owner'}-change-requests`;
-  const target = isLevel ? row.new_level_name : row.new_owner_name;
+async function reviewChangeRequest(row, approve) {
+  const target = row.new_owner_name;
   let remark;
   if (!approve) {
     try {
       ({ value: remark } = await ElMessageBox.prompt(
-        t(isLevel ? '驳回客户「{name}」的分级变更申请' : '驳回客户「{name}」的所属销售变更申请', { name: row.customer_name }),
+        t('驳回客户「{name}」的所属销售变更申请', { name: row.customer_name }),
         t('驳回申请'),
         {
           confirmButtonText: t('确认驳回'),
@@ -352,18 +300,18 @@ async function reviewChangeRequest(type, row, approve) {
   } else {
     try {
       await ElMessageBox.confirm(
-        t(isLevel ? '确认将客户「{name}」的分级调整为 {target}？' : '确认将客户「{name}」的所属销售调整为 {target}？',
+        t('确认将客户「{name}」的所属销售调整为 {target}？',
           { name: row.customer_name, target }),
-        t(isLevel ? '分级变更审批' : '所属销售变更审批'),
+        t('所属销售变更审批'),
         { confirmButtonText: t('通过'), cancelButtonText: t('取消'), type: 'warning' },
       );
     } catch { return; }
   }
   reviewing.value = true;
   try {
-    await post(`${base}/${row.id}/${approve ? 'approve' : 'reject'}`, approve ? {} : { remark });
+    await post(`/project/customer-owner-change-requests/${row.id}/${approve ? 'approve' : 'reject'}`, approve ? {} : { remark });
     ElMessage.success(t(approve ? '已通过' : '已驳回'));
-    if (isLevel) loadLevelApprovals(); else loadOwnerApprovals();
+    loadOwnerApprovals();
     await load();
   } catch (error) {
     ElMessage.error(error.message || t('操作失败'));
@@ -533,11 +481,7 @@ async function reviewRefund(row, action) {
 }
 
 onMounted(async () => {
-  const [master, levels] = await Promise.all([
-    get('/master/options'),
-    get('/project/customer-levels/options'),
-  ]);
-  options.value = { ...master, levels: levels.items || [] };
+  options.value = await get('/master/options');
   // 从审批管理等页面跳转时直接打开客户详情
   if (route.query.customer_id) openDetail({ id: Number(route.query.customer_id) });
 });
@@ -549,7 +493,6 @@ onMounted(async () => {
       <div class="page-title">{{ $t('客户档案') }}</div>
       <div class="header-actions">
         <MarqueeButton v-if="auth.isManager" @click="openApprovals">{{ $t('删除审批') }}</MarqueeButton>
-        <MarqueeButton v-if="auth.isManager" @click="openLevelApprovals">{{ $t('分级审批') }}</MarqueeButton>
         <MarqueeButton v-if="auth.isAdmin" @click="openOwnerApprovals">{{ $t('销售变更审批') }}</MarqueeButton>
         <MarqueeButton type="primary" @click="openCreate">+ {{ $t('新增客户') }}</MarqueeButton>
       </div>
@@ -576,12 +519,9 @@ onMounted(async () => {
           <el-tag size="small" :type="customerStatusType(row.status)">{{ customerStatusLabel(row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="customer_level_name" :label="$t('客户分级')" width="190" sortable="custom">
+      <el-table-column prop="tier" :label="$t('客户分层')" width="150" sortable="custom">
         <template #default="{ row }">
-          <span>{{ levelName(row) }}</span>
-          <el-tag v-if="row.level_request_status === 'pending_manager'" size="small" type="warning">
-            {{ $t('分级审批中') }}
-          </el-tag>
+          <el-tag size="small" :type="tierType(row.tier)">{{ tierLabel(row.tier) }}</el-tag>
           <el-tag v-if="row.owner_request_status === 'pending_admin'" size="small" type="warning">
             {{ $t('销售审批中') }}
           </el-tag>
@@ -590,8 +530,8 @@ onMounted(async () => {
       <el-table-column prop="owner_user_name" :label="$t('所属销售')" min-width="110" sortable="custom">
         <template #default="{ row }">{{ row.owner_user_name || '-' }}</template>
       </el-table-column>
-      <el-table-column prop="total_score" :label="$t('评分')" width="80" align="right" sortable="custom">
-        <template #default="{ row }">{{ row.total_score ?? '-' }}</template>
+      <el-table-column prop="total_won_amount" :label="$t('累计成交额')" width="130" align="right" sortable="custom">
+        <template #default="{ row }">${{ Number(row.total_won_amount || 0).toLocaleString() }}</template>
       </el-table-column>
       <el-table-column :label="$t('标签')" min-width="200">
         <template #default="{ row }">
@@ -666,36 +606,6 @@ onMounted(async () => {
         <el-form-item :label="$t('电话')">
           <PhoneInput v-model="form.phone" :placeholder="$t('请输入手机号')" />
         </el-form-item>
-        <el-form-item :label="$t('客户分级')">
-          <div class="level-row">
-            <el-select
-              v-model="form.customer_level_id"
-              clearable style="flex:1"
-              :disabled="scoringActive"
-              :placeholder="$t('请选择客户分级')"
-            >
-              <el-option v-for="level in options.levels" :key="level.id" :value="level.id" :label="levelOptionLabel(level)" />
-            </el-select>
-            <el-button circle plain :title="$t('分级说明（英文）')" @click="gradeHelp = true">?</el-button>
-          </div>
-          <div v-if="scoringActive" class="score-hint muted">{{ $t('分级根据评分自动计算') }}</div>
-          <div v-else class="score-hint muted">{{ $t('未录入评分时可手动选择分级') }}</div>
-          <div v-if="auth.role === 'store_clerk'" class="score-hint muted">
-            {{ $t('修改客户分级需店长审批') }}
-          </div>
-        </el-form-item>
-        <el-form-item :label="$t('客户评分')">
-          <div class="score-grid">
-            <div v-for="item in SCORE_ITEMS" :key="item.key" class="score-item">
-              <span>{{ $t(item.label) }}</span>
-              <el-input-number v-model="form[item.key]" :min="0" :max="25" :precision="0" size="small" />
-            </div>
-          </div>
-          <div class="score-total">
-            {{ $t('总分') }}：<strong>{{ scoreTotal === null ? '-' : scoreTotal }}</strong> / 100
-            <span class="muted">（{{ $t('每项 0-25 分，施工难度越易得分越高') }}）</span>
-          </div>
-        </el-form-item>
         <el-form-item :label="$t('客户标签')">
           <div class="tag-selects">
             <el-select v-model="form.customer_type" clearable :placeholder="$t('户用 / 工商业')">
@@ -752,34 +662,13 @@ onMounted(async () => {
             <el-descriptions-item :label="$t('WhatsApp')">{{ detail.customer.whatsapp || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('WeChat')">{{ detail.customer.wechat || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('地址')">{{ detail.customer.address || '-' }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('客户分级')">{{ levelName(detail.customer) }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('勘测服务策略')">
-              <template v-if="levelPolicy(detail.customer)">
-                <span v-if="levelPolicy(detail.customer).response_hours">
-                  {{ $t('响应') }} {{ levelPolicy(detail.customer).response_hours }}h
-                </span>
-                <span v-if="levelPolicy(detail.customer).schedule_policy">
-                  · {{ levelPolicy(detail.customer).schedule_policy }}
-                </span>
-                <span v-if="levelPolicy(detail.customer).recommended_package">
-                  · {{ $t('推荐套餐') }} {{ levelPolicy(detail.customer).recommended_package }}
-                </span>
-              </template>
-              <span v-else>-</span>
+            <el-descriptions-item :label="$t('客户分层')">
+              <el-tag size="small" :type="tierType(detail.customer.tier)">{{ tierLabel(detail.customer.tier) }}</el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item :label="$t('累计成交额')">
+              ${{ Number(detail.customer.total_won_amount || 0).toLocaleString() }}
             </el-descriptions-item>
             <el-descriptions-item :label="$t('所属销售')">{{ detail.customer.owner_user_name || '-' }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('评分')">
-              <template v-if="detail.customer.total_score !== null && detail.customer.total_score !== undefined">
-                {{ detail.customer.total_score }} / 100
-                <span class="muted">
-                  （{{ $t('规模') }} {{ detail.customer.score_scale || 0 }} ·
-                  {{ $t('紧迫度') }} {{ detail.customer.score_urgency || 0 }} ·
-                  {{ $t('回款可靠性') }} {{ detail.customer.score_payment || 0 }} ·
-                  {{ $t('施工难度') }} {{ detail.customer.score_difficulty || 0 }}）
-                </span>
-              </template>
-              <span v-else>-</span>
-            </el-descriptions-item>
             <el-descriptions-item :label="$t('标签')">
               <div class="tags-cell">
                 <el-tag v-if="detail.customer.customer_type" size="small" type="info">
@@ -877,47 +766,6 @@ onMounted(async () => {
       </ScrollTable>
     </el-dialog>
 
-    <!-- 客户分级变更审批 -->
-    <el-dialog v-model="levelApprovalDialog" :title="$t('客户分级变更审批')" width="920px">
-      <div class="filters">
-        <el-select v-model="levelApprovalFilters.status" style="width:160px" @change="loadLevelApprovals">
-          <el-option :label="$t('待店长审批')" value="pending_manager" />
-          <el-option :label="$t('已通过')" value="approved" />
-          <el-option :label="$t('已驳回')" value="rejected" />
-        </el-select>
-        <el-input
-          v-model="levelApprovalFilters.keyword" :placeholder="$t('客户编码 / 名称 / 申请人')"
-          clearable style="width:240px" @keyup.enter="loadLevelApprovals"
-        />
-        <el-button @click="loadLevelApprovals">{{ $t('查询') }}</el-button>
-      </div>
-      <ScrollTable ref="levelApprovalTableRef" :loader="fetchLevelRequests" height="52vh">
-        <el-table-column prop="customer_code" :label="$t('客户编码')" min-width="120" sortable="custom" />
-        <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" sortable="custom" />
-        <el-table-column prop="store_name" :label="$t('门店')" min-width="110" />
-        <el-table-column prop="old_level_name" :label="$t('原分级')" min-width="130" />
-        <el-table-column prop="new_level_name" :label="$t('目标分级')" min-width="130" />
-        <el-table-column prop="requested_by_name" :label="$t('申请人')" min-width="100" sortable="custom" />
-        <el-table-column prop="created_at" :label="$t('申请时间')" min-width="155" sortable="custom" />
-        <el-table-column prop="status" :label="$t('状态')" width="110">
-          <template #default="{ row }">
-            <el-tag size="small" :type="row.status === 'approved' ? 'success' : row.status === 'rejected' ? 'danger' : 'warning'">
-              {{ $t(REQUEST_STATUS[row.status] || row.status) }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
-          <template #default="{ row }">
-            <template v-if="row.status === 'pending_manager'">
-              <el-button size="small" text type="success" :loading="reviewing" @click="reviewChangeRequest('level', row, true)">{{ $t('通过') }}</el-button>
-              <el-button size="small" text type="danger" :loading="reviewing" @click="reviewChangeRequest('level', row, false)">{{ $t('驳回') }}</el-button>
-            </template>
-            <span v-else class="muted">{{ row.reviewed_by_name || '-' }}</span>
-          </template>
-        </el-table-column>
-      </ScrollTable>
-    </el-dialog>
-
     <!-- 客户所属销售变更审批 -->
     <el-dialog v-model="ownerApprovalDialog" :title="$t('客户所属销售变更审批')" width="920px">
       <div class="filters">
@@ -950,55 +798,13 @@ onMounted(async () => {
         <el-table-column :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
           <template #default="{ row }">
             <template v-if="row.status === 'pending_admin'">
-              <el-button size="small" text type="success" :loading="reviewing" @click="reviewChangeRequest('owner', row, true)">{{ $t('通过') }}</el-button>
-              <el-button size="small" text type="danger" :loading="reviewing" @click="reviewChangeRequest('owner', row, false)">{{ $t('驳回') }}</el-button>
+              <el-button size="small" text type="success" :loading="reviewing" @click="reviewChangeRequest(row, true)">{{ $t('通过') }}</el-button>
+              <el-button size="small" text type="danger" :loading="reviewing" @click="reviewChangeRequest(row, false)">{{ $t('驳回') }}</el-button>
             </template>
             <span v-else class="muted">{{ row.reviewed_by_name || '-' }}</span>
           </template>
         </el-table-column>
       </ScrollTable>
-    </el-dialog>
-
-    <!-- 分级说明（英文） -->
-    <el-dialog v-model="gradeHelp" title="Customer Grading Guide" width="900px">
-      <div class="grade-help">
-        <p>
-          <strong>Total score: 100 points</strong> —
-          Scale (25) + Urgency (25) + Payment Reliability (25) + Construction Feasibility (25).
-        </p>
-        <p class="muted">
-          Construction Feasibility: 25 = easiest to build, 0 = most difficult.
-          The grade is recalculated automatically whenever a score changes.
-        </p>
-        <el-table :data="options.levels" size="small" border>
-          <el-table-column label="Grade" min-width="190">
-            <template #default="{ row }">{{ row.name_en || row.name }}</template>
-          </el-table-column>
-          <el-table-column label="Score" width="90" align="center">
-            <template #default="{ row }">
-              {{ row.min_score !== null && row.min_score !== undefined ? `${row.min_score}–${row.max_score}` : '—' }}
-            </template>
-          </el-table-column>
-          <el-table-column label="Positioning & Service Policy" min-width="280">
-            <template #default="{ row }">{{ row.description || '—' }}</template>
-          </el-table-column>
-          <el-table-column label="Recommended Package" width="150">
-            <template #default="{ row }">{{ row.recommended_package || '—' }}</template>
-          </el-table-column>
-          <el-table-column label="Response" width="100" align="center">
-            <template #default="{ row }">{{ row.response_hours ? `${row.response_hours} h` : '—' }}</template>
-          </el-table-column>
-          <el-table-column label="Scheduling" min-width="170">
-            <template #default="{ row }">{{ row.schedule_policy || '—' }}</template>
-          </el-table-column>
-        </el-table>
-        <p class="muted grade-note">
-          Grade A (80-100): priority survey and installation, Pro package, 24-hour response, priority after-sales.
-          Grade B (60-79): regular scheduling, Smart package, 48-hour response.
-          Grade C (40-59): schedule in idle slots, Economic package, arranged within 3-7 days.
-          Grade D (0-39): no proactive on-site scheduling, online support only.
-        </p>
-      </div>
     </el-dialog>
 
     <!-- 客户状态变更 -->

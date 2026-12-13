@@ -18,19 +18,19 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
   if (filters.status) params.set('status', filters.status);
   if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
-  return get(`/project/customer-levels?${params.toString()}`);
+  return get(`/project/prospect-levels?${params.toString()}`);
 }
 
 function load() { tableRef.value?.reload(); }
 
-// 分级名称随界面语言切换：中 / 英 / 高棉
+// 等级名称随界面语言切换：中 / 英 / 高棉
 function levelName(row) {
   if (String(state.locale).startsWith('km')) return row.name_km || row.name;
   if (String(state.locale).startsWith('en')) return row.name_en || row.name;
   return row.name;
 }
 
-// 分级描述随界面语言切换：中 / 英 / 高棉
+// 等级描述随界面语言切换：中 / 英 / 高棉
 function levelDescription(row) {
   if (String(state.locale).startsWith('km')) return row.description_km || row.description;
   if (String(state.locale).startsWith('en')) return row.description || row.description_zh;
@@ -68,7 +68,7 @@ function openEdit(row) {
 }
 
 async function save() {
-  if (!String(form.value.name || '').trim()) return ElMessage.warning(t('请填写分级名称'));
+  if (!String(form.value.name || '').trim()) return ElMessage.warning(t('请填写等级名称'));
   if (form.value.min_score !== null && form.value.min_score !== undefined
     && form.value.max_score !== null && form.value.max_score !== undefined
     && Number(form.value.min_score) > Number(form.value.max_score)) {
@@ -76,13 +76,13 @@ async function save() {
   }
   saving.value = true;
   try {
-    if (editingId.value) await patch(`/project/customer-levels/${editingId.value}`, form.value);
-    else await post('/project/customer-levels', form.value);
+    if (editingId.value) await patch(`/project/prospect-levels/${editingId.value}`, form.value);
+    else await post('/project/prospect-levels', form.value);
     ElMessage.success(t('已保存'));
     dialog.value = false;
     await load();
   } catch (error) {
-    ElMessage.error(error.code === 'customer_level_exists' ? t('分级名称已存在') : (error.message || t('保存失败')));
+    ElMessage.error(error.code === 'prospect_level_exists' ? t('等级名称已存在') : (error.message || t('保存失败')));
   } finally {
     saving.value = false;
   }
@@ -91,19 +91,19 @@ async function save() {
 async function remove(row) {
   try {
     await ElMessageBox.confirm(
-      t('确认删除分级「{name}」？删除后不可恢复。', { name: row.name }),
-      t('删除分级'),
+      t('确认删除等级「{name}」？删除后不可恢复。', { name: row.name }),
+      t('删除等级'),
       { confirmButtonText: t('确认删除'), cancelButtonText: t('取消'), type: 'warning' },
     );
   } catch { return; }
   try {
-    await del(`/project/customer-levels/${row.id}`);
+    await del(`/project/prospect-levels/${row.id}`);
     ElMessage.success(t('已删除'));
     await load();
   } catch (error) {
     ElMessage.error(
-      error.code === 'customer_level_in_use'
-        ? t('该分级已被客户使用，无法删除')
+      error.code === 'prospect_level_in_use'
+        ? t('该等级已被商机使用，无法删除')
         : (error.message || t('删除失败')),
     );
   }
@@ -113,13 +113,13 @@ async function remove(row) {
 <template>
   <div class="page">
     <div class="page-header">
-      <div class="page-title">{{ $t('客户分级') }}</div>
-      <el-button v-if="auth.isAdmin" type="primary" @click="openCreate">+ {{ $t('新增分级') }}</el-button>
+      <div class="page-title">{{ $t('商机等级') }}</div>
+      <el-button v-if="auth.isAdmin" type="primary" @click="openCreate">+ {{ $t('新增等级') }}</el-button>
     </div>
     <div class="filters">
       <el-input
         v-model="filters.keyword"
-        :placeholder="$t('分级名称 / 描述 / 编码')"
+        :placeholder="$t('等级名称 / 描述 / 编码')"
         clearable style="width:240px" @keyup.enter="load"
       />
       <el-select v-model="filters.status" clearable style="width:140px" :placeholder="$t('状态')" @change="load">
@@ -131,7 +131,7 @@ async function remove(row) {
 
     <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)">
       <el-table-column prop="code" :label="$t('编码')" width="100" sortable="custom" />
-      <el-table-column prop="name" :label="$t('分级名称')" min-width="190" sortable="custom">
+      <el-table-column prop="name" :label="$t('等级名称')" min-width="190" sortable="custom">
         <template #default="{ row }">{{ levelName(row) }}</template>
       </el-table-column>
       <el-table-column :label="$t('分数区间')" width="110" align="center">
@@ -145,10 +145,10 @@ async function remove(row) {
       <el-table-column :label="$t('响应时长')" width="100" align="center">
         <template #default="{ row }">{{ row.response_hours ? `${row.response_hours}h` : '-' }}</template>
       </el-table-column>
-      <el-table-column :label="$t('分级描述')" min-width="320" class-name="col-desc">
+      <el-table-column :label="$t('等级描述')" min-width="320" class-name="col-desc">
         <template #default="{ row }">{{ levelDescription(row) }}</template>
       </el-table-column>
-      <el-table-column prop="customer_count" :label="$t('客户数量')" width="100" align="right" sortable="custom" />
+      <el-table-column prop="prospect_count" :label="$t('商机数量')" width="100" align="right" sortable="custom" />
       <el-table-column prop="sort" :label="$t('排序')" width="90" align="right" sortable="custom" />
       <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
         <template #default="{ row }">
@@ -166,13 +166,13 @@ async function remove(row) {
       </el-table-column>
     </ScrollTable>
 
-    <el-dialog v-model="dialog" :title="$t(editingId ? '编辑分级' : '新增分级')" width="640px">
+    <el-dialog v-model="dialog" :title="$t(editingId ? '编辑等级' : '新增等级')" width="640px">
       <el-form label-position="top">
-        <el-form-item :label="$t('分级名称')" required>
-          <el-input v-model="form.name" :placeholder="$t('例如：A级高价值重点客户')" maxlength="80" />
+        <el-form-item :label="$t('等级名称')" required>
+          <el-input v-model="form.name" :placeholder="$t('例如：A级高价值商机')" maxlength="80" />
         </el-form-item>
         <el-form-item :label="$t('英文名称')">
-          <el-input v-model="form.name_en" placeholder="Grade A - High-Value Key Customer" maxlength="120" />
+          <el-input v-model="form.name_en" placeholder="Grade A - High-Value Opportunity" maxlength="120" />
         </el-form-item>
         <el-form-item :label="$t('高棉语名称')">
           <el-input v-model="form.name_km" maxlength="120" />
@@ -231,7 +231,7 @@ async function remove(row) {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0 12px;
 }
-/* 分级描述完整展示，超长自动换行 */
+/* 等级描述完整展示，超长自动换行 */
 :deep(.el-table .col-desc .cell) {
   white-space: pre-wrap !important;
   word-break: break-word;

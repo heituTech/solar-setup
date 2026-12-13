@@ -38,7 +38,7 @@ const ROLE_LABEL = {
 const MENUS = [
   { path: '/dashboard', label: '概览', icon: Odometer, perm: 'page:dashboard' },
   { path: '/customers', label: '客户档案', icon: User, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customers' },
-  { path: '/customer-levels', label: '客户分级', icon: PriceTag, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customer-levels' },
+  { path: '/prospect-levels', label: '商机等级', icon: PriceTag, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customer-levels' },
   { path: '/leads', label: '线索管理', icon: Aim, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:leads' },
   { path: '/prospects', label: '商机管理', icon: Opportunity, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:prospects' },
   { path: '/sales', label: '门店销售', icon: Shop, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },

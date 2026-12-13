@@ -52,7 +52,7 @@ function openEdit(row) {
     email: row.email || '',
     expected_amount: Number(row.expected_amount) || 0,
     quoted_amount: Number(row.quoted_amount) || 0,
-    status: row.status === 'lost' ? 'negotiating' : row.status,
+    status: !auth.isAdmin && row.status === 'lost' ? 'negotiating' : row.status,
     owner_user_id: row.owner_user_id ?? null,
   };
   dialog.value = true;
@@ -168,8 +168,8 @@ onMounted(async () => {
       <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
       <el-table-column :label="$t('操作')" width="240" class-name="col-actions" fixed="right">
         <template #default="{ row }">
-          <el-button v-if="canWrite(row) && !['won', 'lost'].includes(row.status)" size="small" text type="primary"
-            @click="openEdit(row)">{{ $t('编辑') }}</el-button>
+          <el-button v-if="auth.isAdmin || (canWrite(row) && !['won', 'lost'].includes(row.status))"
+            size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
           <el-button v-if="canWrite(row) && !['won', 'lost', 'on_hold'].includes(row.status)"
             size="small" text type="success" @click="win(row)">{{ $t('成交') }}</el-button>
           <el-button v-if="canWrite(row) && !['won', 'lost'].includes(row.status)"
@@ -199,7 +199,7 @@ onMounted(async () => {
         </el-form-item>
         <el-form-item :label="$t('状态')">
           <el-select v-model="form.status" style="width:100%">
-            <el-option v-for="item in EDIT_STATUS_OPTIONS" :key="item.value"
+            <el-option v-for="item in (auth.isAdmin ? STATUS_OPTIONS : EDIT_STATUS_OPTIONS)" :key="item.value"
               :value="item.value" :label="$t(item.label)" />
           </el-select>
         </el-form-item>

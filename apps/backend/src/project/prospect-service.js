@@ -143,6 +143,10 @@ async function resolveProspectOwner(db, payload, user, prospect) {
 async function updateProspect(db, id, payload, user) {
   const prospect = await getProspectRaw(db, id);
   assertProspectWritable(user, prospect);
+  // 超级管理员可直接调整任意状态；从未成交改为已成交时仍走成交逻辑，确保生成/关联客户
+  const adminWin = isAdmin(user)
+    && prospectStatusOf(payload.status) === 'won'
+    && prospect.status !== 'won';
 
   const sets = [];
   const params = [];
@@ -166,10 +170,10 @@ async function updateProspect(db, id, payload, user) {
     sets.push('quoted_amount = ?');
     params.push(money(payload.quoted_amount, 0));
   }
-  if (payload.status !== undefined) {
+  if (payload.status !== undefined && !adminWin) {
     const status = prospectStatusOf(payload.status);
     if (!status) badRequest('invalid_prospect_status');
-    if (status === 'won') badRequest('prospect_win_required');
+    if (status === 'won' && !isAdmin(user)) badRequest('prospect_win_required');
     sets.push('status = ?');
     params.push(status);
     if (status === 'lost') {
@@ -185,18 +189,21 @@ async function updateProspect(db, id, payload, user) {
     sets.push('owner_user_id = ?', 'owner_user_name = ?');
     params.push(owner.id, owner.name);
   }
-  if (!sets.length) badRequest('nothing_to_update');
-  params.push(prospect.id);
-
-  return withTransaction(db, async (conn) => {
-    await conn.query(`UPDATE prospects SET ${sets.join(', ')} WHERE id = ?`, params);
-    const [rows] = await conn.query('SELECT * FROM prospects WHERE id = ?', [prospect.id]);
-    await record(conn, {
-      module: 'project', entity: 'prospect', entityId: prospect.id, action: 'update',
-      actor: { id: user.id, name: user.name }, before: prospect, after: rows[0],
+  if (!sets.length && !adminWin) badRequest('nothing_to_update');
+  if (sets.length) {
+    params.push(prospect.id);
+    await withTransaction(db, async (conn) => {
+      await conn.query(`UPDATE prospects SET ${sets.join(', ')} WHERE id = ?`, params);
+      const [rows] = await conn.query('SELECT * FROM prospects WHERE id = ?', [prospect.id]);
+      await record(conn, {
+        module: 'project', entity: 'prospect', entityId: prospect.id, action: 'update',
+        actor: { id: user.id, name: user.name }, before: prospect, after: rows[0],
+      });
     });
-    return rows[0];
-  });
+  }
+  if (adminWin) await winProspect(db, prospect.id, payload, user);
+  const [latest] = await db.query('SELECT * FROM prospects WHERE id = ?', [prospect.id]);
+  return latest[0];
 }
 
 /** 商机成交：创建或关联客户，继承归属；客户初始状态待安装。 */

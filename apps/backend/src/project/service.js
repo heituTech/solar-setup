@@ -1098,6 +1098,40 @@ async function resolveLeadOwner(db, payload, user) {
   return owner;
 }
 
+/** 线索提供人必须是同门店有效店员/店长。 */
+async function resolveLeadProvider(db, providerUserId, storeId) {
+  const providerId = parseId(providerUserId);
+  if (!providerId) badRequest('lead_provider_required');
+  const [rows] = await db.query(
+    "SELECT id, name, store_id, role FROM users WHERE id = ? AND status = 'active' LIMIT 1",
+    [providerId]
+  );
+  if (!rows.length) notFound('lead_provider_not_found');
+  const provider = rows[0];
+  if (!['store_manager', 'store_clerk'].includes(provider.role)) badRequest('invalid_lead_provider');
+  if (Number(provider.store_id) !== Number(storeId)) badRequest('lead_provider_store_mismatch');
+  return provider;
+}
+
+/** 提供人或跟进负责人发生变化时写系统移交日志；仅角色真实变化才记录。 */
+async function writeLeadTransfer(conn, before, after, reason, user) {
+  const providerChanged = Number(before.provider_user_id || 0) !== Number(after.provider_user_id || 0);
+  const ownerChanged = Number(before.owner_user_id || 0) !== Number(after.owner_user_id || 0);
+  if (!providerChanged && !ownerChanged) return;
+  await conn.query(
+    `INSERT INTO lead_transfers
+     (lead_id, store_id, from_provider_id, from_provider_name, to_provider_id, to_provider_name,
+      from_owner_id, from_owner_name, to_owner_id, to_owner_name, reason, created_by, created_by_name)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [before.id, after.store_id || before.store_id,
+      before.provider_user_id || null, before.provider_user_name || null,
+      after.provider_user_id || null, after.provider_user_name || null,
+      before.owner_user_id || null, before.owner_user_name || null,
+      after.owner_user_id || null, after.owner_user_name || null,
+      reason || null, user.id, user.name]
+  );
+}
+
 /** 管理员创建线索必须指定门店；店长/店员固定归属本人门店。 */
 async function resolveLeadStore(conn, storeId, user) {
   if (!isAdmin(user)) return Number(user.store_id);
@@ -1129,6 +1163,13 @@ async function createLead(db, payload, user) {
   return withTransaction(db, async (conn) => {
     const storeId = await resolveLeadStore(conn, payload.store_id, user);
     if (!storeId) badRequest('store_required');
+    // 默认线索提供人为创建人；店员不能代他人登记贡献，店长/管理员可指定本店提供人
+    let provider = { id: user.id, name: user.name };
+    if (payload.provider_user_id !== undefined
+      && Number(payload.provider_user_id) !== Number(user.id)) {
+      if (isClerk) fail('lead_provider_change_forbidden', 403);
+      provider = await resolveLeadProvider(conn, payload.provider_user_id, storeId);
+    }
     // 5 题全部作答后才根据总分自动输出线索质量分级
     const quizGrade = quiz && quiz.quiz_complete ? quizGradeOf(quiz.quiz_total) : null;
     const claimStage = isClerk ? 'claimed' : (isAdmin(user) ? 'manager' : 'clerk');
@@ -1179,13 +1220,13 @@ async function createLead(db, payload, user) {
     const [inserted] = await conn.query(
       `INSERT INTO leads
        (lead_no, store_id, contact_name, phone, telegram, whatsapp, wechat, intent, status, lead_mode, claim_stage, source,
-        owner_user_id, owner_user_name, claimed_by, claimed_by_name, claimed_at,
+        owner_user_id, owner_user_name, provider_user_id, provider_user_name, claimed_by, claimed_by_name, claimed_at,
         quiz_willingness, quiz_requirement, quiz_budget, quiz_timeline, quiz_authority, quiz_total, quiz_grade,
         customer_id, remark, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [leadNo, storeId, finalName, finalPhone, finalTelegram, finalWhatsapp, finalWechat,
         intent, status, mode, claimStage, source,
-        owner ? owner.id : null, owner ? owner.name : null,
+        owner ? owner.id : null, owner ? owner.name : null, provider.id, provider.name,
         isClerk ? user.id : null, isClerk ? user.name : null, isClerk ? new Date() : null,
         quiz ? quiz.quiz_willingness : null, quiz ? quiz.quiz_requirement : null,
         quiz ? quiz.quiz_budget : null, quiz ? quiz.quiz_timeline : null,
@@ -1193,6 +1234,17 @@ async function createLead(db, payload, user) {
         customer ? customer.id : null, remark, user.id, user.name]
     );
     const [rows] = await conn.query('SELECT * FROM leads WHERE id = ?', [inserted.insertId]);
+    if (Number(provider.id) !== Number(user.id)) {
+      await conn.query(
+        `INSERT INTO lead_transfers
+         (lead_id, store_id, to_provider_id, to_provider_name, to_owner_id, to_owner_name,
+          reason, created_by, created_by_name)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+        [inserted.insertId, storeId, provider.id, provider.name,
+          owner ? owner.id : null, owner ? owner.name : null,
+          '创建线索时指定线索提供人', user.id, user.name]
+      );
+    }
     await record(conn, {
       module: 'project', entity: 'lead', entityId: inserted.insertId,
       action: 'create', actor: { id: user.id, name: user.name }, after: rows[0],
@@ -1332,6 +1384,9 @@ async function reviewLeadClaimRequest(db, id, approve, payload, user) {
         [request.requested_by, request.requested_by_name,
           request.requested_by, request.requested_by_name, lead.id]
       );
+      await writeLeadTransfer(conn, lead, {
+        ...lead, owner_user_id: request.requested_by, owner_user_name: request.requested_by_name,
+      }, '线索认领审批通过', user);
       await conn.query(
         `UPDATE lead_claim_requests
          SET status = 'rejected', reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(),
@@ -1374,6 +1429,7 @@ async function listLeads(db, query, user) {
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
   if (query.status) { where.push('l.status = ?'); params.push(String(query.status)); }
   if (query.owner_user_id) { where.push('l.owner_user_id = ?'); params.push(Number(query.owner_user_id)); }
+  if (query.provider_user_id) { where.push('l.provider_user_id = ?'); params.push(Number(query.provider_user_id)); }
   if (query.lead_mode) { where.push('l.lead_mode = ?'); params.push(String(query.lead_mode)); }
   if (query.claim_stage) { where.push('l.claim_stage = ?'); params.push(String(query.claim_stage)); }
   if (query.source) { where.push('l.source = ?'); params.push(String(query.source)); }
@@ -1406,7 +1462,8 @@ async function listLeads(db, query, user) {
     whatsapp: 'l.whatsapp',
     wechat: 'l.wechat',
     quiz_total: 'l.quiz_total', quiz_grade: 'l.quiz_grade',
-    status: 'l.status', owner_user_name: 'l.owner_user_name', created_at: 'l.created_at',
+    status: 'l.status', owner_user_name: 'l.owner_user_name', provider_user_name: 'l.provider_user_name',
+    created_at: 'l.created_at',
   }, 'l.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM leads l ${clause}`, params);
   const [items] = await db.query(
@@ -1669,6 +1726,16 @@ async function transferUserOwnership(db, payload, user) {
   if (!isAdmin(user) && Number(to.store_id) !== Number(user.store_id)) fail('store_forbidden', 403);
 
   return withTransaction(db, async (conn) => {
+    await conn.query(
+      `INSERT INTO lead_transfers
+       (lead_id, store_id, from_provider_id, from_provider_name, to_provider_id, to_provider_name,
+        from_owner_id, from_owner_name, to_owner_id, to_owner_name, reason, created_by, created_by_name)
+       SELECT id, store_id, provider_user_id, provider_user_name, provider_user_id, provider_user_name,
+              owner_user_id, owner_user_name, ?, ?, ?, ?, ?
+       FROM leads
+       WHERE owner_user_id = ? AND status NOT IN (${HANDOVER_LEAD_EXCLUDE.map(() => '?').join(',')})`,
+      [to.id, to.name, '销售离职移交', user.id, user.name, from.id, ...HANDOVER_LEAD_EXCLUDE]
+    );
     const [leads] = await conn.query(
       `UPDATE leads SET owner_user_id = ?, owner_user_name = ?
        WHERE owner_user_id = ? AND status NOT IN (${HANDOVER_LEAD_EXCLUDE.map(() => '?').join(',')})`,
@@ -1711,6 +1778,9 @@ async function getLeadDetail(db, id, user) {
     `SELECT id, content, status, next_follow_at, created_by, created_by_name, created_at
      FROM lead_followups WHERE lead_id = ? ORDER BY id DESC`, [lead.id]
   );
+  const [transfers] = await db.query(
+    'SELECT * FROM lead_transfers WHERE lead_id = ? ORDER BY id DESC', [lead.id]
+  );
   const [stores] = lead.store_id
     ? await db.query('SELECT name FROM stores WHERE id = ? LIMIT 1', [lead.store_id])
     : [[]];
@@ -1727,6 +1797,7 @@ async function getLeadDetail(db, id, user) {
   return {
     lead: { ...lead, store_name: stores[0] ? stores[0].name : null, ...leadCompleteness(lead) },
     followups,
+    transfers,
     customer,
     prospect: prospects[0] || null,
   };
@@ -1736,6 +1807,7 @@ async function updateLead(db, id, payload, user) {
   const lead = await getLeadRaw(db, id);
   assertLeadWritable(user, lead);
 
+  if (payload.provider_user_id !== undefined) badRequest('lead_provider_transfer_required');
   const sets = [];
   const params = [];
   if (payload.contact_name !== undefined) {
@@ -1848,6 +1920,9 @@ async function updateLead(db, id, payload, user) {
       );
     }
     const [afterRows] = await conn.query('SELECT * FROM leads WHERE id = ?', [lead.id]);
+    await writeLeadTransfer(
+      conn, lead, afterRows[0], str(payload.transfer_reason, { max: 500 }) || '线索归属变更', user
+    );
     await record(conn, {
       module: 'project', entity: 'lead', entityId: lead.id,
       action: 'update', actor: { id: user.id, name: user.name }, before: lead, after: afterRows[0],
@@ -1856,6 +1931,70 @@ async function updateLead(db, id, payload, user) {
   });
   if (assignedClerkId) updated.owner_assigned_clerk_id = assignedClerkId;
   return updated;
+}
+
+/** 店长/管理员移交线索提供人或跟进负责人；两种角色变更均留系统日志。 */
+async function transferLead(db, id, payload, user) {
+  if (!isAdmin(user) && user.role !== 'store_manager') fail('lead_transfer_forbidden', 403);
+  const leadId = parseId(id);
+  if (!leadId) notFound('lead_not_found');
+  const hasProvider = payload.provider_user_id !== undefined;
+  const hasOwner = payload.owner_user_id !== undefined;
+  if (!hasProvider && !hasOwner) badRequest('lead_transfer_target_required');
+  const reason = str(payload.reason, { max: 500 });
+
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM leads WHERE id = ? FOR UPDATE', [leadId]);
+    if (!rows.length) notFound('lead_not_found');
+    const lead = rows[0];
+    if (!isAdmin(user) && Number(lead.store_id) !== Number(user.store_id)) fail('store_forbidden', 403);
+
+    let provider = null;
+    let owner = null;
+    if (hasProvider) provider = await resolveLeadProvider(conn, payload.provider_user_id, lead.store_id);
+    if (hasOwner) {
+      if (!parseId(payload.owner_user_id)) badRequest('lead_owner_required');
+      owner = await resolveLeadOwner(conn, { owner_user_id: payload.owner_user_id }, user);
+      if (Number(owner.store_id) !== Number(lead.store_id)) badRequest('lead_owner_store_mismatch');
+    }
+    const next = {
+      ...lead,
+      provider_user_id: provider ? provider.id : lead.provider_user_id,
+      provider_user_name: provider ? provider.name : lead.provider_user_name,
+      owner_user_id: owner ? owner.id : lead.owner_user_id,
+      owner_user_name: owner ? owner.name : lead.owner_user_name,
+    };
+    const providerChanged = Number(next.provider_user_id || 0) !== Number(lead.provider_user_id || 0);
+    const ownerChanged = Number(next.owner_user_id || 0) !== Number(lead.owner_user_id || 0);
+    if (!providerChanged && !ownerChanged) badRequest('nothing_to_transfer');
+
+    const sets = ['provider_user_id = ?', 'provider_user_name = ?', 'owner_user_id = ?', 'owner_user_name = ?'];
+    const params = [next.provider_user_id || null, next.provider_user_name || null,
+      next.owner_user_id || null, next.owner_user_name || null];
+    if (ownerChanged) {
+      sets.push("claim_stage = 'claimed'", "status = IF(status = 'unassigned', 'assigned', status)");
+    }
+    params.push(lead.id);
+    await conn.query(`UPDATE leads SET ${sets.join(', ')} WHERE id = ?`, params);
+    await writeLeadTransfer(conn, lead, next, reason || '线索角色移交', user);
+    const [afterRows] = await conn.query('SELECT * FROM leads WHERE id = ?', [lead.id]);
+    await record(conn, {
+      module: 'project', entity: 'lead', entityId: lead.id, action: 'transfer',
+      actor: { id: user.id, name: user.name },
+      before: {
+        provider_user_id: lead.provider_user_id, provider_user_name: lead.provider_user_name,
+        owner_user_id: lead.owner_user_id, owner_user_name: lead.owner_user_name,
+      },
+      after: {
+        provider_user_id: next.provider_user_id, provider_user_name: next.provider_user_name,
+        owner_user_id: next.owner_user_id, owner_user_name: next.owner_user_name, reason,
+      },
+    });
+    if (ownerChanged && owner && owner.role === 'store_clerk') {
+      afterRows[0].owner_assigned_clerk_id = Number(owner.id);
+    }
+    return afterRows[0];
+  });
 }
 
 /** 删除线索：管理员全部；店长本门店全部；店员本人负责的线索。 */
@@ -3106,7 +3245,7 @@ module.exports = {
   listCustomerOwnerChangeRequests, reviewCustomerOwnerChangeRequest,
   listProspectLevels, prospectLevelOptions, createProspectLevel, updateProspectLevel, deleteProspectLevel,
   recomputeCustomerTier, leadCompleteness,
-  listLeads, listLeadOwners, leadQuizStats, createLead, claimLead, getLeadDetail, updateLead, deleteLead, addLeadFollowup, convertLeadToCustomer,
+  listLeads, listLeadOwners, leadQuizStats, createLead, claimLead, getLeadDetail, updateLead, transferLead, deleteLead, addLeadFollowup, convertLeadToCustomer,
   reviewLeadClaimRequest,
   listDuplicateArbitrations, reviewDuplicateArbitration,
   getUserHandoverSummary, transferUserOwnership,

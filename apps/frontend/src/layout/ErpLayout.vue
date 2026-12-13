@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import {
   Aim, ArrowDown, Bell, Box, Checked, Expand, Fold, Goods, Grid, Key, Lock,
-  MagicStick, Odometer, Opportunity, PriceTag, Shop, SwitchButton, Tickets, Tools, TrendCharts, User, UserFilled, Wallet,
+  MagicStick, Money, Odometer, Opportunity, PriceTag, Shop, SwitchButton, Tickets, Tools, TrendCharts, User, UserFilled, Wallet,
 } from '@element-plus/icons-vue';
 import { useAuthStore } from '@/stores/auth';
 import { get, post } from '@/api/client';
@@ -42,6 +42,7 @@ const MENUS = [
   { path: '/leads', label: '线索管理', icon: Aim, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:leads' },
   { path: '/prospects', label: '商机管理', icon: Opportunity, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:prospects' },
   { path: '/sales', label: '门店销售', icon: Shop, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
+  { path: '/commissions', label: '提成与成交当量', icon: Money, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:commissions' },
   { path: '/projects', label: '项目工单', icon: Tickets, perm: 'page:projects' },
   { path: '/aftersales', label: '售后服务', icon: Tools, perm: 'page:aftersales' },
   { path: '/inventory', label: '库存领料', icon: Box, perm: 'page:inventory' },

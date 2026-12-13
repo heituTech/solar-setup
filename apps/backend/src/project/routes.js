@@ -5,6 +5,7 @@ const { withTransaction } = require('../common/db');
 const { actorOf } = require('../common/http');
 const projectService = require('./service');
 const prospectService = require('./prospect-service');
+const commissionService = require('./commission-service');
 const refundService = require('./refund-service');
 const financeService = require('../finance/service');
 const inventoryService = require('../inventory/service');
@@ -178,6 +179,45 @@ async function updateLead(ctx) {
       type: 'lead', bizType: 'lead', bizId: lead.id,
     });
   }
+}
+
+async function transferLead(ctx) {
+  const lead = await projectService.transferLead(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
+  );
+  ctx.body = lead;
+  if (lead.owner_assigned_clerk_id) {
+    await notificationService.dispatch(ctx.app, {
+      userIds: [lead.owner_assigned_clerk_id],
+      title: '线索已移交给你',
+      content: `线索「${lead.contact_name}」（${lead.lead_no}）已移交给你跟进，请及时处理。`,
+      type: 'lead', bizType: 'lead', bizId: lead.id,
+    });
+  }
+}
+
+async function getCommissionRule(ctx) {
+  ctx.body = await commissionService.getRule(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+async function putCommissionRule(ctx) {
+  ctx.body = await commissionService.putRule(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+}
+
+async function listCommissionRecords(ctx) {
+  ctx.body = await commissionService.listRecords(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+async function adjustCommission(ctx) {
+  ctx.body = await commissionService.adjust(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function listCommissionAdjustments(ctx) {
+  ctx.body = await commissionService.listAdjustments(
+    ctx.app.db, Number(ctx.params.id), ctx.state.user
+  );
 }
 
 async function deleteLead(ctx) {
@@ -647,10 +687,18 @@ function mount(router, app) {
   router.post('/pv/api/erp/project/leads/:id/claim', app.auth, roles('store_manager', 'store_clerk'), claimLead);
   router.get('/pv/api/erp/project/leads/:id', app.auth, storeTeam, getLeadDetail);
   router.patch('/pv/api/erp/project/leads/:id', app.auth, storeTeam, updateLead);
+  router.post('/pv/api/erp/project/leads/:id/transfer', app.auth, managers, transferLead);
   router.delete('/pv/api/erp/project/leads/:id', app.auth, storeTeam, deleteLead);
   router.post('/pv/api/erp/project/leads/:id/followups', app.auth, storeTeam, addLeadFollowup);
   router.post('/pv/api/erp/project/leads/:id/convert', app.auth, storeTeam, convertLead);
   router.post('/pv/api/erp/project/leads/:id/qualify', app.auth, storeTeam, qualifyLead);
+
+  // 提成规则按月配置；店长可仲裁贡献分配，所有调整保留前后快照
+  router.get('/pv/api/erp/project/commission-rules', app.auth, storeTeam, getCommissionRule);
+  router.put('/pv/api/erp/project/commission-rules', app.auth, roles('admin'), putCommissionRule);
+  router.get('/pv/api/erp/project/commissions', app.auth, storeTeam, listCommissionRecords);
+  router.post('/pv/api/erp/project/commissions/:id/adjust', app.auth, managers, adjustCommission);
+  router.get('/pv/api/erp/project/commissions/:id/adjustments', app.auth, storeTeam, listCommissionAdjustments);
 
   // 重复机会仲裁：同客户已有在途商机时由店长判定是否同一业务机会
   router.get('/pv/api/erp/project/lead-duplicate-arbitrations', app.auth, managers, listDuplicateArbitrations);

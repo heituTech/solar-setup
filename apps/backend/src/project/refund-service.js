@@ -12,6 +12,7 @@ const {
   badRequest, notFound, fail, conflict, str, money, pageParams, paged, sortClause,
 } = require('../common/http');
 const { isAdmin, storeFilter } = require('../common/scope');
+const commissionService = require('./commission-service');
 
 const REFUND_STATUS = ['pending_manager', 'pending_admin', 'completed', 'rejected'];
 const REFUND_TYPES = ['full', 'partial'];
@@ -208,6 +209,10 @@ async function reviewRefund(db, id, action, payload, user) {
     );
     const orderTotal = Number(orders[0]?.total_amount) || 0;
     const refundedTotal = Number(sumRows[0].total) || 0;
+    await commissionService.refundForOrder(conn, {
+      orderId: current.order_id, refundAmount: Number(current.amount),
+      refundedTotal, orderTotal,
+    });
     const customerStatus = refundedTotal >= orderTotal && orderTotal > 0 ? 'refunded' : 'partial_refund';
     await conn.query('UPDATE customers SET status = ? WHERE id = ?', [customerStatus, current.customer_id]);
     await record(conn, {

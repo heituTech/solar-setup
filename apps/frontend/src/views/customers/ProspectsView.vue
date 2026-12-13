@@ -1,11 +1,12 @@
 <script setup>
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, patch, post } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
 import { PROSPECT_STATUS, PROSPECT_STATUS_TYPE } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
+import { QUIZ_ITEMS } from '@/constants/quiz';
 
 const auth = useAuthStore();
 const tableRef = ref(null);
@@ -27,6 +28,51 @@ const dialog = ref(false);
 const editingId = ref(null);
 const saving = ref(false);
 const form = ref({});
+
+// 商机问卷：更新问卷即重算商机等级
+const quizDialog = ref(false);
+const quizSaving = ref(false);
+const quizTarget = ref(null);
+const quizForm = reactive({
+  quiz_willingness: null,
+  quiz_requirement: null,
+  quiz_budget: null,
+  quiz_timeline: null,
+  quiz_authority: null,
+});
+const quizAnswered = computed(() => QUIZ_ITEMS.every((item) => quizForm[item.key] !== null
+  && quizForm[item.key] !== undefined && quizForm[item.key] !== ''));
+const quizTotal = computed(() => QUIZ_ITEMS.reduce(
+  (sum, item) => sum + (Number(quizForm[item.key]) || 0), 0,
+));
+
+function openQuiz(row) {
+  quizTarget.value = row;
+  for (const item of QUIZ_ITEMS) {
+    quizForm[item.key] = row[item.key] ?? null;
+  }
+  quizDialog.value = true;
+}
+
+async function saveQuiz() {
+  if (!quizAnswered.value) return ElMessage.warning(t('请完成全部 5 个问卷问题'));
+  quizSaving.value = true;
+  try {
+    const payload = { ...quizForm };
+    const updated = await patch(`/project/prospects/${quizTarget.value.id}/quiz`, payload);
+    ElMessage.success(t('问卷已更新，商机等级：{level}', { level: updated.level_name || t('未评级') }));
+    quizDialog.value = false;
+    await load();
+  } catch (error) {
+    ElMessage.error(
+      error.code === 'prospect_quiz_required'
+        ? t('请完成全部 5 个问卷问题')
+        : (error.message || t('保存失败')),
+    );
+  } finally {
+    quizSaving.value = false;
+  }
+}
 
 const statusLabel = (value) => t(PROSPECT_STATUS[value] || value || '-');
 const statusType = (value) => PROSPECT_STATUS_TYPE[value] || 'info';
@@ -186,10 +232,11 @@ onMounted(async () => {
       <el-table-column prop="customer_code" :label="$t('关联客户')" width="120" />
       <el-table-column prop="store_name" :label="$t('门店')" min-width="120" />
       <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
-      <el-table-column :label="$t('操作')" width="240" class-name="col-actions" fixed="right">
+      <el-table-column :label="$t('操作')" width="300" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button v-if="auth.isAdmin || (canWrite(row) && !['won', 'lost'].includes(row.status))"
             size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
+          <el-button v-if="canWrite(row)" size="small" text @click="openQuiz(row)">{{ $t('问卷') }}</el-button>
           <el-button v-if="canWrite(row) && !['won', 'lost', 'on_hold'].includes(row.status)"
             size="small" text type="success" @click="win(row)">{{ $t('成交') }}</el-button>
           <el-button v-if="canWrite(row) && !['won', 'lost'].includes(row.status)"
@@ -238,6 +285,30 @@ onMounted(async () => {
         <el-button type="primary" :loading="saving" @click="save">{{ $t('保存') }}</el-button>
       </template>
     </el-dialog>
+
+    <!-- 商机问卷：更新后自动重算商机等级 -->
+    <el-dialog v-model="quizDialog" :title="$t('更新商机问卷')" width="720px">
+      <p class="muted" style="margin-top:0">
+        {{ $t('问卷总分决定商机等级，修改后保存即重算。') }}
+      </p>
+      <div class="quiz-list">
+        <div v-for="(item, index) in QUIZ_ITEMS" :key="item.key" class="quiz-item">
+          <div class="quiz-question">{{ index + 1 }}. {{ $t(item.label) }}</div>
+          <el-radio-group v-model="quizForm[item.key]" style="display:flex; flex-direction:column; align-items:flex-start; gap:2px">
+            <el-radio v-for="option in item.options" :key="option.value" :value="option.value">
+              {{ $t(option.label) }}
+            </el-radio>
+          </el-radio-group>
+        </div>
+        <div class="quiz-total">
+          {{ $t('问卷总分') }}：<strong>{{ quizAnswered ? quizTotal : '-' }}</strong> / 100
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="quizDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" :loading="quizSaving" @click="saveQuiz">{{ $t('保存问卷') }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -245,4 +316,8 @@ onMounted(async () => {
 .page-header { display: flex; align-items: center; justify-content: space-between; }
 .level-score { margin-left: 6px; color: var(--el-text-color-secondary); font-size: 12px; }
 .level-hint { margin-left: 8px; color: var(--el-text-color-secondary); font-size: 12px; }
+.quiz-list { display: flex; flex-direction: column; gap: 14px; }
+.quiz-item { padding-bottom: 10px; border-bottom: 1px dashed var(--el-border-color-lighter); }
+.quiz-question { font-weight: 600; margin-bottom: 6px; }
+.quiz-total { color: var(--el-text-color-regular); }
 </style>

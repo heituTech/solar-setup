@@ -140,6 +140,29 @@ async function submit() {
   const items = form.items.filter((item) => item.product_id && Number(item.qty) > 0)
     .map((item) => ({ product_id: item.product_id, qty: item.qty, unit_price: item.unit_price }));
   if (!items.length) return ElMessage.warning(t('请至少选择一项产品或服务'));
+  // 零售单必须关联客户档案：未选择时强制提醒，并询问是否新建客户
+  if (!form.customer_id) {
+    const customerName = String(form.customer_name || '').trim();
+    if (!customerName) {
+      ElMessage.warning(t('请先关联客户档案，或填写客户姓名以便新建客户'));
+      return;
+    }
+    try {
+      await ElMessageBox.confirm(
+        t('该零售订单尚未关联客户档案。是否用「{name}」新建客户并关联到订单？', { name: customerName }),
+        t('请关联客户'),
+        {
+          confirmButtonText: t('新建客户并关联'),
+          cancelButtonText: t('返回选择已有客户'),
+          distinguishCancelAndClose: true,
+          type: 'warning',
+        },
+      );
+    } catch (action) {
+      if (action === 'cancel') ElMessage.info(t('请从客户下拉中选择已有客户'));
+      return;
+    }
+  }
   saving.value = true;
   try {
     const data = await post('/sales/orders', { ...form, items });

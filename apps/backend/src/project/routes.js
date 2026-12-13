@@ -204,6 +204,12 @@ async function qualifyLead(ctx) {
   ctx.status = 201;
 }
 
+async function updateProspectQuiz(ctx) {
+  ctx.body = await prospectService.updateProspectQuiz(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
+  );
+}
+
 async function listDuplicateArbitrations(ctx) {
   ctx.body = await projectService.listDuplicateArbitrations(ctx.app.db, ctx.query, ctx.state.user);
 }
@@ -660,6 +666,7 @@ function mount(router, app) {
   router.post('/pv/api/erp/project/prospects', app.auth, storeTeam, createProspect);
   router.get('/pv/api/erp/project/prospects/:id', app.auth, storeTeam, getProspect);
   router.patch('/pv/api/erp/project/prospects/:id', app.auth, storeTeam, updateProspect);
+  router.patch('/pv/api/erp/project/prospects/:id/quiz', app.auth, storeTeam, updateProspectQuiz);
   router.post('/pv/api/erp/project/prospects/:id/win', app.auth, storeTeam, winProspect);
   router.post('/pv/api/erp/project/prospects/:id/lose', app.auth, storeTeam, setProspectStatus('lost'));
   router.post('/pv/api/erp/project/prospects/:id/hold', app.auth, storeTeam, setProspectStatus('on_hold'));

@@ -152,6 +152,9 @@ async function createOrder(db, payload, user) {
       }
     }
 
+    // 零售订单必须关联客户档案：前端会提示关联已有客户或新建客户
+    if (!customerId) badRequest('customer_required');
+
     const orderNo = await nextCode(conn, 'sales_order', 'SO', { period: dayPeriod(), separator: '-', width: 4 });
     const [inserted] = await conn.query(
       `INSERT INTO sales_orders
@@ -172,6 +175,9 @@ async function createOrder(db, payload, user) {
           line.unit, line.qty, line.unit_price, line.amount, line.package_components]
       );
     }
+
+    // 订单落库后刷新客户的订单量与重要性分层
+    await projectService.recomputeCustomerTier(conn, customerId);
 
     const project = await projectService.createFromOrder(conn, {
       sales_order_id: inserted.insertId,
@@ -387,6 +393,9 @@ async function cancelOrder(db, id, user) {
   if (!['draft', 'confirmed'].includes(rows[0].status)) fail('order_not_cancellable', 409);
   return withTransaction(db, async (conn) => {
     await conn.query("UPDATE sales_orders SET status = 'cancelled' WHERE id = ?", [id]);
+    if (rows[0].customer_id) {
+      await projectService.recomputeCustomerTier(conn, rows[0].customer_id);
+    }
     await record(conn, {
       module: 'sales', entity: 'sales_order', entityId: id, action: 'cancel',
       actor: { id: user.id, name: user.name }, before: { status: rows[0].status }, after: { status: 'cancelled' },
@@ -424,6 +433,9 @@ async function deleteOrder(db, id, user) {
     if (project) await conn.query('UPDATE projects SET sales_order_id = NULL WHERE id = ?', [project.id]);
     await conn.query('DELETE FROM sales_order_items WHERE order_id = ?', [id]);
     await conn.query('DELETE FROM sales_orders WHERE id = ?', [id]);
+    if (order.customer_id) {
+      await projectService.recomputeCustomerTier(conn, order.customer_id);
+    }
     await record(conn, {
       module: 'sales', entity: 'sales_order', entityId: order.id, action: 'delete',
       actor: { id: user.id, name: user.name },

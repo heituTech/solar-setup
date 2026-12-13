@@ -65,9 +65,9 @@ const QUIZ_ITEMS = [
     key: 'quiz_budget',
     label: '预算准备度',
     options: [
-      { value: 20, label: '预算已备好，可接受当前报价' },
-      { value: 10, label: '有预算，仍在比价' },
-      { value: 5, label: '预算不足，考虑分期' },
+      { value: 20, label: '预算明确，可随时启动' },
+      { value: 10, label: '已有预算，仍在比较方案' },
+      { value: 5, label: '预算偏紧，需分期或优惠' },
       { value: 0, label: '暂无预算' },
     ],
   },

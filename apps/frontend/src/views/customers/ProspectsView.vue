@@ -9,8 +9,9 @@ import ScrollTable from '@/components/ScrollTable.vue';
 
 const auth = useAuthStore();
 const tableRef = ref(null);
-const filters = reactive({ keyword: '', status: '', owner_user_id: '' });
+const filters = reactive({ keyword: '', status: '', owner_user_id: '', level_id: '' });
 const owners = ref([]);
+const levels = ref([]);
 
 const STATUS_OPTIONS = [
   { value: 'in_progress', label: '进行中' },
@@ -38,6 +39,7 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
   if (filters.status) params.set('status', filters.status);
   if (filters.owner_user_id) params.set('owner_user_id', filters.owner_user_id);
+  if (filters.level_id) params.set('level_id', filters.level_id);
   if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
   return get(`/project/prospects?${params.toString()}`);
 }
@@ -116,8 +118,12 @@ async function markStatus(row, status) {
 }
 
 onMounted(async () => {
-  const ownerData = await get('/project/leads/owners');
+  const [ownerData, levelData] = await Promise.all([
+    get('/project/leads/owners'),
+    get('/project/prospect-levels/options'),
+  ]);
   owners.value = ownerData.items || [];
+  levels.value = levelData.items || [];
 });
 </script>
 
@@ -140,6 +146,10 @@ onMounted(async () => {
         :placeholder="$t('负责人')" @change="load">
         <el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="owner.name" />
       </el-select>
+      <el-select v-model="filters.level_id" clearable style="width:150px"
+        :placeholder="$t('商机等级')" @change="load">
+        <el-option v-for="level in levels" :key="level.id" :value="level.id" :label="level.name" />
+      </el-select>
       <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>
 
@@ -150,6 +160,15 @@ onMounted(async () => {
       <el-table-column prop="status" :label="$t('状态')" width="110" sortable="custom">
         <template #default="{ row }">
           <el-tag size="small" :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="level_name" :label="$t('商机等级')" width="150" sortable="custom">
+        <template #default="{ row }">
+          <el-tag v-if="row.level_name" size="small" type="success">{{ row.level_name }}</el-tag>
+          <span v-else>-</span>
+          <span v-if="row.level_score !== null && row.level_score !== undefined" class="level-score">
+            {{ row.level_score }}
+          </span>
         </template>
       </el-table-column>
       <el-table-column prop="expected_amount" :label="$t('预计金额')" width="120" align="right" sortable="custom">
@@ -223,4 +242,5 @@ onMounted(async () => {
 
 <style scoped>
 .page-header { display: flex; align-items: center; justify-content: space-between; }
+.level-score { margin-left: 6px; color: var(--el-text-color-secondary); font-size: 12px; }
 </style>

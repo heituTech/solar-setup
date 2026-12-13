@@ -862,7 +862,7 @@ async function listConversionRules(db) {
     `SELECT cr.id, cr.level_id, cr.customer_type, cr.intent_weight, cr.deal_weight, cr.status,
             l.code AS level_code, l.name AS level_name
      FROM customer_conversion_rules cr
-     LEFT JOIN customer_levels l ON l.id = cr.level_id
+     LEFT JOIN prospect_levels l ON l.id = cr.level_id
      ORDER BY l.sort ASC, cr.level_id ASC, cr.customer_type ASC`
   );
   return { items };
@@ -973,7 +973,7 @@ async function settings(db) {
     `SELECT cr.id, cr.level_id, cr.customer_type, cr.intent_weight, cr.deal_weight, cr.status,
             l.code AS level_code, l.name AS level_name
      FROM customer_conversion_rules cr
-     LEFT JOIN customer_levels l ON l.id = cr.level_id
+     LEFT JOIN prospect_levels l ON l.id = cr.level_id
      ORDER BY l.sort ASC, cr.level_id ASC, cr.customer_type ASC`
   );
   const [statusRules] = await db.query('SELECT * FROM business_status_rules ORDER BY domain, id');

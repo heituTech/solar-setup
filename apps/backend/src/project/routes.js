@@ -65,14 +65,6 @@ async function updateCustomer(ctx) {
   const result = await projectService.updateCustomer(
     ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
   );
-  if (result.level_change_requested) {
-    await notificationService.dispatch(ctx.app, {
-      roles: ['store_manager'], storeId: result.store_id,
-      title: '客户分级变更申请（待店长审批）',
-      content: `${ctx.state.user.name} 申请将客户「${result.name}」的分级调整为 ${result.level_request_target_name || result.customer_level_name}`,
-      type: 'approval', bizType: 'customer_level_change_request', bizId: result.level_request_id || result.id,
-    });
-  }
   if (result.owner_change_requested) {
     await notificationService.dispatch(ctx.app, {
       roles: ['admin'],
@@ -96,27 +88,27 @@ async function listCustomers(ctx) {
   ctx.body = await projectService.listCustomers(ctx.app.db, ctx.query, ctx.state.user);
 }
 
-async function listCustomerLevels(ctx) {
-  ctx.body = await projectService.listCustomerLevels(ctx.app.db, ctx.query);
+async function listProspectLevels(ctx) {
+  ctx.body = await projectService.listProspectLevels(ctx.app.db, ctx.query);
 }
 
-async function customerLevelOptions(ctx) {
-  ctx.body = await projectService.customerLevelOptions(ctx.app.db);
+async function prospectLevelOptions(ctx) {
+  ctx.body = await projectService.prospectLevelOptions(ctx.app.db);
 }
 
-async function createCustomerLevel(ctx) {
-  ctx.body = await projectService.createCustomerLevel(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+async function createProspectLevel(ctx) {
+  ctx.body = await projectService.createProspectLevel(ctx.app.db, ctx.request.body || {}, ctx.state.user);
   ctx.status = 201;
 }
 
-async function updateCustomerLevel(ctx) {
-  ctx.body = await projectService.updateCustomerLevel(
+async function updateProspectLevel(ctx) {
+  ctx.body = await projectService.updateProspectLevel(
     ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
   );
 }
 
-async function deleteCustomerLevel(ctx) {
-  ctx.body = await projectService.deleteCustomerLevel(ctx.app.db, ctx.params.id, ctx.state.user);
+async function deleteProspectLevel(ctx) {
+  ctx.body = await projectService.deleteProspectLevel(ctx.app.db, ctx.params.id, ctx.state.user);
 }
 
 async function listLeads(ctx) {
@@ -634,12 +626,12 @@ function mount(router, app) {
   router.post('/pv/api/erp/project/customer-owner-change-requests/:id/approve', app.auth, roles('admin'), approveCustomerOwnerChangeRequest);
   router.post('/pv/api/erp/project/customer-owner-change-requests/:id/reject', app.auth, roles('admin'), rejectCustomerOwnerChangeRequest);
 
-  // 客户分级：店员/店长只读，仅管理员可新增、修改、删除
-  router.get('/pv/api/erp/project/customer-levels', app.auth, storeTeam, listCustomerLevels);
-  router.get('/pv/api/erp/project/customer-levels/options', app.auth, storeTeam, customerLevelOptions);
-  router.post('/pv/api/erp/project/customer-levels', app.auth, roles('admin'), createCustomerLevel);
-  router.patch('/pv/api/erp/project/customer-levels/:id', app.auth, roles('admin'), updateCustomerLevel);
-  router.delete('/pv/api/erp/project/customer-levels/:id', app.auth, roles('admin'), deleteCustomerLevel);
+  // 商机等级：店员/店长只读，仅管理员可新增、修改、删除
+  router.get('/pv/api/erp/project/prospect-levels', app.auth, storeTeam, listProspectLevels);
+  router.get('/pv/api/erp/project/prospect-levels/options', app.auth, storeTeam, prospectLevelOptions);
+  router.post('/pv/api/erp/project/prospect-levels', app.auth, roles('admin'), createProspectLevel);
+  router.patch('/pv/api/erp/project/prospect-levels/:id', app.auth, roles('admin'), updateProspectLevel);
+  router.delete('/pv/api/erp/project/prospect-levels/:id', app.auth, roles('admin'), deleteProspectLevel);
 
   // 线索：门店/负责人数据权限；跟进记录 + 转客户
   router.get('/pv/api/erp/project/leads', app.auth, storeTeam, listLeads);

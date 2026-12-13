@@ -50,7 +50,7 @@ async function listCustomers(db, query, user) {
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
   // 店员仅能查看所属销售为本人的客户档案；店长/管理员可查看本店/全部
   if (user.role === 'store_clerk') { where.push('c.owner_user_id = ?'); params.push(user.id); }
-  if (query.customer_level_id) { where.push('c.customer_level_id = ?'); params.push(Number(query.customer_level_id)); }
+  if (query.tier) { where.push('c.tier = ?'); params.push(String(query.tier)); }
   if (query.status) { where.push('c.status = ?'); params.push(String(query.status)); }
   if (query.customer_type) { where.push('c.customer_type = ?'); params.push(String(query.customer_type)); }
   if (query.grid_type) { where.push('c.grid_type = ?'); params.push(String(query.grid_type)); }
@@ -74,21 +74,21 @@ async function listCustomers(db, query, user) {
     wechat: 'c.wechat',
     source: 'c.source',
     status: 'c.status',
-    customer_level_name: 'c.customer_level_name',
-    total_score: 'c.total_score',
+    tier: 'c.tier',
+    total_won_amount: 'c.total_won_amount',
     owner_user_name: 'c.owner_user_name',
     created_by_name: 'c.created_by_name',
     created_at: 'c.created_at',
   }, 'c.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM customers c ${clause}`, params);
   const [items] = await db.query(
-    `SELECT c.*, s.name AS store_name,
+    `SELECT c.id, c.code, c.store_id, c.name, c.phone, c.email, c.telegram, c.whatsapp, c.wechat,
+            c.address, c.source, c.status, c.tier, c.tier_name, c.tier_updated_at, c.total_won_amount,
+            c.customer_type, c.grid_type, c.risk_level, c.owner_user_id, c.owner_user_name,
+            c.created_by, c.created_by_name, c.remark, c.created_at, c.updated_at, s.name AS store_name,
             (SELECT r.status FROM customer_delete_requests r
              WHERE r.customer_id = c.id AND r.status IN ('pending_manager','pending_admin')
              ORDER BY r.id DESC LIMIT 1) AS delete_request_status,
-            (SELECT r.status FROM customer_level_change_requests r
-             WHERE r.customer_id = c.id AND r.status = 'pending_manager'
-             ORDER BY r.id DESC LIMIT 1) AS level_request_status,
             (SELECT r.status FROM customer_owner_change_requests r
              WHERE r.customer_id = c.id AND r.status = 'pending_admin'
              ORDER BY r.id DESC LIMIT 1) AS owner_request_status
@@ -438,10 +438,6 @@ async function createCustomer(conn, payload, actor) {
   }
   if (!owner.id) badRequest('owner_required');
 
-  const score = hasScoreInput(payload) ? scorePayload(payload) : null;
-  const level = score
-    ? await resolveLevelByScore(conn, score.total_score)
-    : await resolveCustomerLevel(conn, payload.customer_level_id);
   const customerType = tagValue(payload, 'customer_type', CUSTOMER_TYPES, {}, 'invalid_customer_type');
   const gridType = tagValue(payload, 'grid_type', GRID_TYPES, {}, 'invalid_grid_type');
   const riskLevel = tagValue(payload, 'risk_level', RISK_LEVELS, {}, 'invalid_risk_level');
@@ -449,19 +445,14 @@ async function createCustomer(conn, payload, actor) {
   const [inserted] = await conn.query(
     `INSERT INTO customers
      (code, store_id, name, phone, email, telegram, whatsapp, wechat,
-      address, source, customer_level_id, customer_level_name,
-      score_scale, score_urgency, score_payment, score_difficulty, total_score,
+      address, source, status, tier, tier_name, tier_updated_at,
       customer_type, grid_type, risk_level, owner_user_id, owner_user_name, created_by, created_by_name, remark)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+     VALUES (?,?,?,?,?,?,?,?,?,?,'pending_installation','dormant','沉睡客户',NOW(),?,?,?,?,?,?,?,?)`,
     [code, storeId, name, str(payload.phone, { max: 40 }), str(payload.email, { max: 120 }),
       str(payload.telegram, { max: 120 }),
       str(payload.whatsapp, { max: 120 }),
       str(payload.wechat, { max: 120 }),
       str(payload.address, { max: 255 }), str(payload.source, { max: 40 }) || 'store',
-      level.id, level.name,
-      score ? score.score_scale : null, score ? score.score_urgency : null,
-      score ? score.score_payment : null, score ? score.score_difficulty : null,
-      score ? score.total_score : null,
       customerType, gridType, riskLevel,
       owner.id, owner.name || null, actor.id || null, actor.name || null,
       str(payload.remark, { max: 500 })]
@@ -472,33 +463,6 @@ async function createCustomer(conn, payload, actor) {
     action: 'create', actor, after: rows[0],
   });
   return rows[0];
-}
-
-async function upsertLevelChangeRequest(conn, customer, level, user) {
-  const [existing] = await conn.query(
-    "SELECT id FROM customer_level_change_requests WHERE customer_id = ? AND status = 'pending_manager' LIMIT 1",
-    [customer.id]
-  );
-  if (existing.length) {
-    await conn.query(
-      `UPDATE customer_level_change_requests
-       SET new_level_id = ?, new_level_name = ?, requested_by = ?, requested_by_name = ?,
-           created_at = NOW()
-       WHERE id = ?`,
-      [level.id, level.name, user.id, user.name, existing[0].id]
-    );
-    return existing[0].id;
-  }
-  const [inserted] = await conn.query(
-    `INSERT INTO customer_level_change_requests
-     (customer_id, customer_code, customer_name, store_id, old_level_id, old_level_name,
-      new_level_id, new_level_name, requested_by, requested_by_name)
-     VALUES (?,?,?,?,?,?,?,?,?,?)`,
-    [customer.id, customer.code, customer.name, customer.store_id,
-      customer.customer_level_id, customer.customer_level_name, level.id, level.name,
-      user.id, user.name]
-  );
-  return inserted.insertId;
 }
 
 async function upsertOwnerChangeRequest(conn, customer, owner, user) {
@@ -540,23 +504,8 @@ async function updateCustomer(db, id, payload, user) {
   if (user.role === 'store_clerk' && Number(before.owner_user_id) !== Number(user.id)) {
     fail('customer_forbidden', 403);
   }
-  const isClerk = user.role === 'store_clerk';
   const isManager = user.role === 'store_manager';
   const isAdminUser = user.role === 'admin';
-
-  // 目标分级：评分优先，其次手选
-  let desiredLevel = null;
-  let score = null;
-  if (hasScoreInput(payload)) {
-    score = scorePayload(payload, before);
-    desiredLevel = await resolveLevelByScore(db, score.total_score);
-  } else if (payload.customer_level_id !== undefined) {
-    desiredLevel = await resolveCustomerLevel(db, payload.customer_level_id);
-  }
-  const levelChanged = Boolean(desiredLevel)
-    && Number(desiredLevel.id) !== Number(before.customer_level_id);
-  // 店员改分级 → 店长审批；店长/管理员直接生效
-  const levelNeedsApproval = isClerk && levelChanged;
 
   // 目标所属销售：店长和系统管理员均可直接修改
   let desiredOwner = null;
@@ -576,20 +525,6 @@ async function updateCustomer(db, id, payload, user) {
       params.push(str(payload[field], { max: field === 'address' ? 255 : 120, field }));
     }
   }
-  if (desiredLevel && !levelNeedsApproval) {
-    if (score) {
-      for (const field of SCORE_FIELDS) {
-        sets.push(`${field} = ?`);
-        params.push(score[field]);
-      }
-      sets.push('total_score = ?');
-      params.push(score.total_score);
-    }
-    sets.push('customer_level_id = ?');
-    params.push(desiredLevel.id);
-    sets.push('customer_level_name = ?');
-    params.push(desiredLevel.name);
-  }
   if (ownerChanged) {
     sets.push('owner_user_id = ?', 'owner_user_name = ?');
     params.push(desiredOwner.id, desiredOwner.name || null);
@@ -606,27 +541,16 @@ async function updateCustomer(db, id, payload, user) {
     sets.push('risk_level = ?');
     params.push(tagValue(payload, 'risk_level', RISK_LEVELS, before, 'invalid_risk_level'));
   }
-  if (!sets.length && !levelNeedsApproval) badRequest('nothing_to_update');
+  if (!sets.length) badRequest('nothing_to_update');
 
   // 客户主信息变更后同步刷新所有关联线索
   const syncLeadInfo = ['name', 'phone', 'telegram', 'whatsapp', 'wechat']
     .some((field) => payload[field] !== undefined);
 
-  const afterRowExtras = {};
   const afterRow = await withTransaction(db, async (conn) => {
     if (sets.length) {
       params.push(id);
       await conn.query(`UPDATE customers SET ${sets.join(', ')} WHERE id = ?`, params);
-    }
-    if (levelNeedsApproval) {
-      const requestId = await upsertLevelChangeRequest(conn, before, desiredLevel, user);
-      afterRowExtras.level_request_id = requestId;
-      afterRowExtras.level_request_target_name = desiredLevel.name;
-      await record(conn, {
-        module: 'project', entity: 'customer', entityId: id, action: 'level_change_request',
-        actor: { id: user.id, name: user.name }, before,
-        after: { customer_level_id: desiredLevel.id, customer_level_name: desiredLevel.name },
-      });
     }
     const [afterRows] = await conn.query('SELECT * FROM customers WHERE id = ?', [id]);
     if (syncLeadInfo) {
@@ -643,8 +567,6 @@ async function updateCustomer(db, id, payload, user) {
     });
     return afterRows[0];
   });
-  Object.assign(afterRow, afterRowExtras);
-  if (levelNeedsApproval) afterRow.level_change_requested = true;
   return afterRow;
 }
 
@@ -691,7 +613,14 @@ async function updateCustomerStatus(db, id, payload, user) {
 
 /** 客户档案详情：店长/管理员可查看任意客户；店员仅可查看所属销售为本人的客户详情与订单。 */
 async function getCustomerOrders(db, id, user) {
-  const [rows] = await db.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [id]);
+  const [rows] = await db.query(
+    `SELECT id, code, store_id, name, phone, email, telegram, whatsapp, wechat, address, source,
+            status, tier, tier_name, tier_updated_at, total_won_amount,
+            customer_type, grid_type, risk_level, owner_user_id, owner_user_name,
+            created_by, created_by_name, remark, created_at, updated_at
+     FROM customers WHERE id = ? LIMIT 1`,
+    [id]
+  );
   if (!rows.length) notFound('customer_not_found');
   const customer = rows[0];
   const filter = storeFilter(user, 'store_id');
@@ -738,7 +667,7 @@ async function deleteCustomer(db, id, user) {
 }
 
 // ---------------------------------------------------------------------------
-// 客户分级
+// 商机等级（字典表 prospect_levels，原客户分级字典）
 // ---------------------------------------------------------------------------
 const LEVEL_STATUS = ['active', 'inactive'];
 
@@ -752,56 +681,51 @@ function levelStatus(value, fallback = 'active') {
   return LEVEL_STATUS.includes(status) ? status : fallback;
 }
 
-/** 校验并返回客户分级（仅启用状态可被客户引用）。 */
-async function resolveCustomerLevel(db, value) {
-  const levelId = parseId(value);
-  if (!levelId) return { id: null, name: null };
-  const [rows] = await db.query(
-    "SELECT id, name FROM customer_levels WHERE id = ? AND status = 'active' LIMIT 1", [levelId]
-  );
-  if (!rows.length) badRequest('customer_level_not_found');
-  return { id: rows[0].id, name: rows[0].name };
-}
-
-// 客户评分：四个维度各 25 分，总分 100；按总分自动匹配 A/B/C/D 分级
-const SCORE_FIELDS = ['score_scale', 'score_urgency', 'score_payment', 'score_difficulty'];
+// 客户价值分层：按累计成交额自动计算，销售不可手工指定
 const CUSTOMER_TYPES = ['residential', 'commercial'];
 const GRID_TYPES = ['on_grid', 'off_grid', 'hybrid'];
 const RISK_LEVELS = ['low', 'medium', 'high'];
 
-function clampScore(value) {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return 0;
-  return Math.min(25, Math.max(0, Math.round(num)));
+const CUSTOMER_TIERS = {
+  strategic: '战略客户',
+  key: '重点客户',
+  normal: '普通客户',
+  dormant: '沉睡客户',
+};
+
+/** 累计成交额 → 客户价值分层 */
+function tierOfAmount(amount) {
+  const total = Number(amount) || 0;
+  if (total >= 100000) return 'strategic';
+  if (total >= 30000) return 'key';
+  if (total > 0) return 'normal';
+  return 'dormant';
 }
 
-function hasScoreInput(payload) {
-  return SCORE_FIELDS.some((field) => payload[field] !== undefined
-    && payload[field] !== null && payload[field] !== '');
-}
-
-/** 汇总四项评分；未传的维度按 0 分处理。 */
-function scorePayload(payload, before = {}) {
-  const values = {};
-  let total = 0;
-  for (const field of SCORE_FIELDS) {
-    const raw = payload[field] !== undefined ? payload[field] : before[field];
-    values[field] = clampScore(raw);
-    total += values[field];
-  }
-  values.total_score = total;
-  return values;
-}
-
-async function resolveLevelByScore(db, total) {
-  const [rows] = await db.query(
-    `SELECT id, name FROM customer_levels
-     WHERE status = 'active' AND min_score IS NOT NULL AND max_score IS NOT NULL
-       AND ? BETWEEN min_score AND max_score
-     ORDER BY min_score DESC LIMIT 1`,
-    [total]
+/** 按商机成交记录重算客户累计成交额与分层，成交/退款后调用。 */
+async function recomputeCustomerTier(conn, customerId) {
+  const [[row]] = await conn.query(
+    `SELECT COALESCE(SUM(won_amount), 0) AS amount
+     FROM prospects WHERE customer_id = ? AND status = 'won'`,
+    [customerId]
   );
-  return rows[0] ? { id: rows[0].id, name: rows[0].name } : { id: null, name: null };
+  const amount = Number(row.amount) || 0;
+  const tier = tierOfAmount(amount);
+  await conn.query(
+    `UPDATE customers SET total_won_amount = ?, tier = ?, tier_name = ?, tier_updated_at = NOW()
+     WHERE id = ?`,
+    [amount, tier, CUSTOMER_TIERS[tier], customerId]
+  );
+  return { total_won_amount: amount, tier, tier_name: CUSTOMER_TIERS[tier] };
+}
+
+/** 线索问卷总分 → 线索质量分级（与商机等级口径一致：80/60/40） */
+function quizGradeOf(total) {
+  const score = Number(total) || 0;
+  if (score >= 80) return 'A';
+  if (score >= 60) return 'B';
+  if (score >= 40) return 'C';
+  return 'D';
 }
 
 function tagValue(payload, field, allowed, before, errorCode) {
@@ -820,7 +744,7 @@ function optionalInt(value, min, max, errorCode) {
   return int;
 }
 
-async function listCustomerLevels(db, query = {}) {
+async function listProspectLevels(db, query = {}) {
   const { page, pageSize, offset } = pageParams(query);
   const where = [];
   const params = [];
@@ -835,30 +759,30 @@ async function listCustomerLevels(db, query = {}) {
   const order = sortClause(query, {
     id: 'l.id', code: 'l.code', name: 'l.name', sort: 'l.sort',
     min_score: 'l.min_score', max_score: 'l.max_score',
-    customer_count: 'customer_count', status: 'l.status', created_at: 'l.created_at',
+    prospect_count: 'prospect_count', status: 'l.status', created_at: 'l.created_at',
   }, 'l.sort ASC, l.id ASC');
   const [[{ total }]] = await db.query(
-    `SELECT COUNT(*) AS total FROM customer_levels l ${clause}`, params
+    `SELECT COUNT(*) AS total FROM prospect_levels l ${clause}`, params
   );
   const [items] = await db.query(
-    `SELECT l.*, (SELECT COUNT(*) FROM customers c WHERE c.customer_level_id = l.id) AS customer_count
-     FROM customer_levels l ${clause} ${order} LIMIT ? OFFSET ?`,
+    `SELECT l.*, (SELECT COUNT(*) FROM prospects p WHERE p.level_id = l.id) AS prospect_count
+     FROM prospect_levels l ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   return paged(items, total, page, pageSize);
 }
 
-async function customerLevelOptions(db) {
+async function prospectLevelOptions(db) {
   const [items] = await db.query(
     `SELECT id, code, name, name_en, name_km, description, description_zh, description_en, description_km,
             min_score, max_score, recommended_package, response_hours, schedule_policy
-     FROM customer_levels
+     FROM prospect_levels
      WHERE status = 'active' ORDER BY sort ASC, id ASC`
   );
   return { items };
 }
 
-async function createCustomerLevel(db, payload, user) {
+async function createProspectLevel(db, payload, user) {
   const name = str(payload.name, { required: true, max: 80, field: 'name' });
   const nameEn = str(payload.name_en, { max: 120, field: 'name_en' });
   const nameKm = str(payload.name_km, { max: 120, field: 'name_km' });
@@ -876,11 +800,11 @@ async function createCustomerLevel(db, payload, user) {
   const schedulePolicy = str(payload.schedule_policy, { max: 255, field: 'schedule_policy' });
 
   return withTransaction(db, async (conn) => {
-    const [dup] = await conn.query('SELECT id FROM customer_levels WHERE name = ? LIMIT 1', [name]);
-    if (dup.length) conflict('customer_level_exists');
-    const code = await nextCode(conn, 'customer_level', 'LV', { width: 4 });
+    const [dup] = await conn.query('SELECT id FROM prospect_levels WHERE name = ? LIMIT 1', [name]);
+    if (dup.length) conflict('prospect_level_exists');
+    const code = await nextCode(conn, 'prospect_level', 'LV', { width: 4 });
     const [inserted] = await conn.query(
-      `INSERT INTO customer_levels
+      `INSERT INTO prospect_levels
        (code, name, name_en, name_km, description, description_zh, description_en, description_km,
         sort, min_score, max_score, recommended_package, response_hours, schedule_policy,
         status, created_by, created_by_name)
@@ -889,20 +813,20 @@ async function createCustomerLevel(db, payload, user) {
         sort, minScore, maxScore, recommendedPackage, responseHours, schedulePolicy,
         status, user.id || null, user.name || null]
     );
-    const [rows] = await conn.query('SELECT * FROM customer_levels WHERE id = ?', [inserted.insertId]);
+    const [rows] = await conn.query('SELECT * FROM prospect_levels WHERE id = ?', [inserted.insertId]);
     await record(conn, {
-      module: 'project', entity: 'customer_level', entityId: inserted.insertId,
+      module: 'project', entity: 'prospect_level', entityId: inserted.insertId,
       action: 'create', actor: { id: user.id, name: user.name }, after: rows[0],
     });
     return rows[0];
   });
 }
 
-async function updateCustomerLevel(db, id, payload, user) {
+async function updateProspectLevel(db, id, payload, user) {
   const levelId = parseId(id);
-  if (!levelId) notFound('customer_level_not_found');
-  const [rows] = await db.query('SELECT * FROM customer_levels WHERE id = ? LIMIT 1', [levelId]);
-  if (!rows.length) notFound('customer_level_not_found');
+  if (!levelId) notFound('prospect_level_not_found');
+  const [rows] = await db.query('SELECT * FROM prospect_levels WHERE id = ? LIMIT 1', [levelId]);
+  if (!rows.length) notFound('prospect_level_not_found');
   const before = rows[0];
 
   const sets = [];
@@ -974,39 +898,39 @@ async function updateCustomerLevel(db, id, payload, user) {
   return withTransaction(db, async (conn) => {
     if (nextName) {
       const [dup] = await conn.query(
-        'SELECT id FROM customer_levels WHERE name = ? AND id <> ? LIMIT 1', [nextName, levelId]
+        'SELECT id FROM prospect_levels WHERE name = ? AND id <> ? LIMIT 1', [nextName, levelId]
       );
-      if (dup.length) conflict('customer_level_exists');
+      if (dup.length) conflict('prospect_level_exists');
     }
-    await conn.query(`UPDATE customer_levels SET ${sets.join(', ')} WHERE id = ?`, params);
-    // 名称冗余在客户档案上，改名时同步，保证列表/详情展示一致
+    await conn.query(`UPDATE prospect_levels SET ${sets.join(', ')} WHERE id = ?`, params);
+    // 名称冗余在商机上，改名时同步，保证列表/详情展示一致
     if (nextName) {
       await conn.query(
-        'UPDATE customers SET customer_level_name = ? WHERE customer_level_id = ?', [nextName, levelId]
+        'UPDATE prospects SET level_name = ? WHERE level_id = ?', [nextName, levelId]
       );
     }
-    const [afterRows] = await conn.query('SELECT * FROM customer_levels WHERE id = ?', [levelId]);
+    const [afterRows] = await conn.query('SELECT * FROM prospect_levels WHERE id = ?', [levelId]);
     await record(conn, {
-      module: 'project', entity: 'customer_level', entityId: levelId,
+      module: 'project', entity: 'prospect_level', entityId: levelId,
       action: 'update', actor: { id: user.id, name: user.name }, before, after: afterRows[0],
     });
     return afterRows[0];
   });
 }
 
-async function deleteCustomerLevel(db, id, user) {
+async function deleteProspectLevel(db, id, user) {
   const levelId = parseId(id);
-  if (!levelId) notFound('customer_level_not_found');
-  const [rows] = await db.query('SELECT * FROM customer_levels WHERE id = ? LIMIT 1', [levelId]);
-  if (!rows.length) notFound('customer_level_not_found');
+  if (!levelId) notFound('prospect_level_not_found');
+  const [rows] = await db.query('SELECT * FROM prospect_levels WHERE id = ? LIMIT 1', [levelId]);
+  if (!rows.length) notFound('prospect_level_not_found');
   const [[{ total }]] = await db.query(
-    'SELECT COUNT(*) AS total FROM customers WHERE customer_level_id = ?', [levelId]
+    'SELECT COUNT(*) AS total FROM prospects WHERE level_id = ?', [levelId]
   );
-  if (Number(total) > 0) conflict('customer_level_in_use');
+  if (Number(total) > 0) conflict('prospect_level_in_use');
   await withTransaction(db, async (conn) => {
-    await conn.query('DELETE FROM customer_levels WHERE id = ?', [levelId]);
+    await conn.query('DELETE FROM prospect_levels WHERE id = ?', [levelId]);
     await record(conn, {
-      module: 'project', entity: 'customer_level', entityId: levelId,
+      module: 'project', entity: 'prospect_level', entityId: levelId,
       action: 'delete', actor: { id: user.id, name: user.name }, before: rows[0],
     });
   });
@@ -1071,9 +995,9 @@ function quizPayload(payload, before = {}) {
 function quizConditions(query, alias = 'l') {
   const conds = [];
   const params = [];
-  if (query.customer_level_id) {
-    conds.push(`${alias}.customer_level_id = ?`);
-    params.push(Number(query.customer_level_id));
+  if (query.quiz_grade) {
+    conds.push(`${alias}.quiz_grade = ?`);
+    params.push(String(query.quiz_grade));
   }
   if (query.quiz_min !== undefined && String(query.quiz_min) !== '') {
     conds.push(`${alias}.quiz_total >= ?`);
@@ -1151,10 +1075,8 @@ async function createLead(db, payload, user) {
   return withTransaction(db, async (conn) => {
     const storeId = await resolveLeadStore(conn, payload.store_id, user);
     if (!storeId) badRequest('store_required');
-    // 5 题全部作答后才根据总分自动输出等级
-    const quizLevel = quiz && quiz.quiz_complete
-      ? await resolveLevelByScore(conn, quiz.quiz_total)
-      : { id: null, name: null };
+    // 5 题全部作答后才根据总分自动输出线索质量分级
+    const quizGrade = quiz && quiz.quiz_complete ? quizGradeOf(quiz.quiz_total) : null;
     const claimStage = isClerk ? 'claimed' : (isAdmin(user) ? 'manager' : 'clerk');
     const mode = isClerk ? 'self' : 'public';
     const owner = isClerk ? { id: user.id, name: user.name } : null;
@@ -1204,18 +1126,16 @@ async function createLead(db, payload, user) {
       `INSERT INTO leads
        (lead_no, store_id, contact_name, phone, telegram, whatsapp, wechat, intent, status, lead_mode, claim_stage, source,
         owner_user_id, owner_user_name, claimed_by, claimed_by_name, claimed_at,
-        quiz_willingness, quiz_requirement, quiz_budget, quiz_timeline, quiz_authority, quiz_total,
-        customer_level_id, customer_level_name,
+        quiz_willingness, quiz_requirement, quiz_budget, quiz_timeline, quiz_authority, quiz_total, quiz_grade,
         customer_id, remark, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [leadNo, storeId, finalName, finalPhone, finalTelegram, finalWhatsapp, finalWechat,
         intent, status, mode, claimStage, source,
         owner ? owner.id : null, owner ? owner.name : null,
         isClerk ? user.id : null, isClerk ? user.name : null, isClerk ? new Date() : null,
         quiz ? quiz.quiz_willingness : null, quiz ? quiz.quiz_requirement : null,
         quiz ? quiz.quiz_budget : null, quiz ? quiz.quiz_timeline : null,
-        quiz ? quiz.quiz_authority : null, quiz ? quiz.quiz_total : null,
-        quizLevel.id, quizLevel.name,
+        quiz ? quiz.quiz_authority : null, quiz ? quiz.quiz_total : null, quizGrade,
         customer ? customer.id : null, remark, user.id, user.name]
     );
     const [rows] = await conn.query('SELECT * FROM leads WHERE id = ?', [inserted.insertId]);
@@ -1420,7 +1340,7 @@ async function listLeads(db, query, user) {
     telegram: 'l.telegram',
     whatsapp: 'l.whatsapp',
     wechat: 'l.wechat',
-    quiz_total: 'l.quiz_total', customer_level_name: 'l.customer_level_name',
+    quiz_total: 'l.quiz_total', quiz_grade: 'l.quiz_grade',
     status: 'l.status', owner_user_name: 'l.owner_user_name', created_at: 'l.created_at',
   }, 'l.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM leads l ${clause}`, params);
@@ -1456,11 +1376,11 @@ async function leadQuizStats(db, query, user) {
   const [[summary]] = await db.query(
     `SELECT COUNT(*) AS total, AVG(l.quiz_total) AS avg_total FROM leads l ${clause}`, params
   );
-  const [levelRows] = await db.query(
-    `SELECT l.customer_level_id AS level_id, l.customer_level_name AS level_name, COUNT(*) AS total
+  const [gradeRows] = await db.query(
+    `SELECT l.quiz_grade AS grade, COUNT(*) AS total
      FROM leads l ${clause}
-     GROUP BY l.customer_level_id, l.customer_level_name
-     ORDER BY l.customer_level_id IS NULL, l.customer_level_id`, params
+     GROUP BY l.quiz_grade
+     ORDER BY l.quiz_grade IS NULL, l.quiz_grade`, params
   );
   const [dimRow] = await db.query(
     `SELECT ${QUIZ_FIELDS.map((field) => `AVG(l.${field}) AS ${field}_avg,
@@ -1471,9 +1391,8 @@ async function leadQuizStats(db, query, user) {
   return {
     total: Number(summary.total || 0),
     avg_total: round(summary.avg_total),
-    levels: levelRows.map((row) => ({
-      level_id: row.level_id ? Number(row.level_id) : null,
-      level_name: row.level_name || null,
+    grades: gradeRows.map((row) => ({
+      grade: row.grade || null,
       total: Number(row.total),
     })),
     dimensions: QUIZ_FIELDS.map((field) => ({
@@ -1776,7 +1695,7 @@ async function updateLead(db, id, payload, user) {
     sets.push('intent = ?');
     params.push(str(payload.intent, { max: 1000, field: 'intent' }));
   }
-  // 问卷分项得分变化时重新汇总总分，并按分数区间自动更新客户等级
+  // 问卷分项得分变化时重新汇总总分，并刷新线索质量分级
   if (hasQuizInput(payload)) {
     const quiz = quizPayload(payload, lead);
     for (const field of QUIZ_FIELDS) {
@@ -1785,11 +1704,8 @@ async function updateLead(db, id, payload, user) {
     }
     sets.push('quiz_total = ?');
     params.push(quiz.quiz_total);
-    const level = quiz.quiz_complete
-      ? await resolveLevelByScore(db, quiz.quiz_total)
-      : { id: null, name: null };
-    sets.push('customer_level_id = ?', 'customer_level_name = ?');
-    params.push(level.id, level.name);
+    sets.push('quiz_grade = ?');
+    params.push(quiz.quiz_complete ? quizGradeOf(quiz.quiz_total) : null);
   }
   if (payload.status !== undefined) {
     const status = leadStatusOf(payload.status, lead.status);
@@ -1964,21 +1880,9 @@ async function convertLeadToCustomer(db, id, payload, user) {
       }
     }
 
-    // 未关联客户时按线索信息建档，客户初始为待安装
+    // 未关联客户时按线索信息建档，客户初始为待安装；价值分层随成交额自动计算
     if (!customerId) {
       const name = str(payload.name, { max: 120 }) || current.contact_name;
-      const score = hasScoreInput(payload) ? scorePayload(payload) : null;
-      let level;
-      if (score) {
-        level = await resolveLevelByScore(conn, score.total_score);
-      } else if (payload.customer_level_id !== undefined
-        && payload.customer_level_id !== null && payload.customer_level_id !== '') {
-        level = await resolveCustomerLevel(conn, payload.customer_level_id);
-      } else if (current.customer_level_id) {
-        level = { id: Number(current.customer_level_id), name: current.customer_level_name || null };
-      } else {
-        level = { id: null, name: null };
-      }
       const customerType = tagValue(payload, 'customer_type', CUSTOMER_TYPES, {}, 'invalid_customer_type');
       const gridType = tagValue(payload, 'grid_type', GRID_TYPES, {}, 'invalid_grid_type');
       const riskLevel = tagValue(payload, 'risk_level', RISK_LEVELS, {}, 'invalid_risk_level');
@@ -1986,10 +1890,9 @@ async function convertLeadToCustomer(db, id, payload, user) {
       const [inserted] = await conn.query(
         `INSERT INTO customers
          (code, store_id, name, phone, email, telegram, whatsapp, wechat,
-          address, source, status, customer_level_id, customer_level_name,
-          score_scale, score_urgency, score_payment, score_difficulty, total_score,
+          address, source, status, tier, tier_name, tier_updated_at,
           customer_type, grid_type, risk_level, owner_user_id, owner_user_name, created_by, created_by_name, remark)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,?,?,?,?,?,?,'lead','pending_installation','dormant','沉睡客户',NOW(),?,?,?,?,?,?,?,?)`,
         [code, storeId, name, current.phone || null, str(payload.email, { max: 120 }),
           payload.telegram !== undefined
             ? str(payload.telegram, { max: 120 })
@@ -2000,10 +1903,7 @@ async function convertLeadToCustomer(db, id, payload, user) {
           payload.wechat !== undefined
             ? str(payload.wechat, { max: 120 })
             : (current.wechat || null),
-          str(payload.address, { max: 255 }), 'lead', 'pending_installation', level.id, level.name,
-          score ? score.score_scale : null, score ? score.score_urgency : null,
-          score ? score.score_payment : null, score ? score.score_difficulty : null,
-          score ? score.total_score : null,
+          str(payload.address, { max: 255 }),
           customerType, gridType, riskLevel, ownerId, ownerName, ownerId, ownerName,
           str(payload.remark, { max: 500 })]
       );
@@ -3149,7 +3049,8 @@ module.exports = {
   listCustomerOwners,
   listCustomerLevelChangeRequests, reviewCustomerLevelChangeRequest,
   listCustomerOwnerChangeRequests, reviewCustomerOwnerChangeRequest,
-  listCustomerLevels, customerLevelOptions, createCustomerLevel, updateCustomerLevel, deleteCustomerLevel,
+  listProspectLevels, prospectLevelOptions, createProspectLevel, updateProspectLevel, deleteProspectLevel,
+  recomputeCustomerTier,
   listLeads, listLeadOwners, leadQuizStats, createLead, claimLead, getLeadDetail, updateLead, deleteLead, addLeadFollowup, convertLeadToCustomer,
   reviewLeadClaimRequest,
   listDuplicateArbitrations, reviewDuplicateArbitration,

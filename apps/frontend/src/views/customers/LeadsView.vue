@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
-import { state, t } from '@/i18n';
+import { t } from '@/i18n';
 import { LEAD_STATUS, LEAD_STATUS_TYPE } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
@@ -12,11 +12,19 @@ const auth = useAuthStore();
 const tableRef = ref(null);
 const filters = reactive({
   keyword: '', status: '', owner_user_id: '', claim_stage: '', source: '', unassigned: false,
-  customer_level_id: '', quiz_min: null, quiz_max: null,
+  quiz_grade: '', quiz_min: null, quiz_max: null,
 });
 const owners = ref([]);
-const levels = ref([]);
 const stores = ref([]);
+
+// 线索质量分级：由问卷总分自动计算（80/60/40），与商机等级分开
+const GRADE_OPTIONS = [
+  { value: 'A', label: 'A 级 · 高质量' },
+  { value: 'B', label: 'B 级 · 较高' },
+  { value: 'C', label: 'C 级 · 一般' },
+  { value: 'D', label: 'D 级 · 较低' },
+];
+const gradeLabel = (grade) => (grade ? t((GRADE_OPTIONS.find((item) => item.value === grade) || {}).label || grade) : '-');
 
 const CLAIM_STAGE_OPTIONS = [
   { value: 'manager', label: '待店长认领' },
@@ -92,21 +100,8 @@ const claimStageLabel = (row) => {
 };
 const claimStageType = (row) => ({ manager: 'warning', clerk: 'info', claimed: 'success' }[claimStageOf(row)] || 'info');
 
-function levelOptionLabel(level) {
-  if (String(state.locale).startsWith('km')) return level.name_km || level.name;
-  if (String(state.locale).startsWith('en')) return level.name_en || level.name;
-  return level.name;
-}
-
-function leadLevelName(row) {
-  const level = levels.value.find((item) => Number(item.id) === Number(row.customer_level_id));
-  return level ? levelOptionLabel(level) : (row.customer_level_name || '-');
-}
-
-function statsLevelName(row) {
-  if (!row.level_id) return t('未评级');
-  const level = levels.value.find((item) => Number(item.id) === Number(row.level_id));
-  return level ? levelOptionLabel(level) : (row.level_name || '-');
+function leadGradeName(row) {
+  return row.quiz_grade ? gradeLabel(row.quiz_grade) : '-';
 }
 
 const dialog = ref(false);
@@ -117,17 +112,18 @@ const matchedCustomer = ref(null);
 const customerNoMatch = ref(false);
 let customerSearchSeq = 0;
 
-// 问卷总分与自动等级：5 题全部作答后才输出等级
+// 问卷总分与自动分级：5 题全部作答后才输出 A/B/C/D
 const quizAnsweredCount = computed(() => QUIZ_ITEMS.filter((item) => form.value[item.key] !== null
   && form.value[item.key] !== undefined && form.value[item.key] !== '').length);
 const quizTotal = computed(() => QUIZ_ITEMS.reduce(
   (sum, item) => sum + (Number(form.value[item.key]) || 0), 0,
 ));
-const quizLevel = computed(() => {
+const quizGrade = computed(() => {
   if (quizAnsweredCount.value !== QUIZ_ITEMS.length) return null;
-  return levels.value.find((level) => level.min_score !== null && level.min_score !== undefined
-    && level.max_score !== null && level.max_score !== undefined
-    && quizTotal.value >= Number(level.min_score) && quizTotal.value <= Number(level.max_score)) || null;
+  if (quizTotal.value >= 80) return 'A';
+  if (quizTotal.value >= 60) return 'B';
+  if (quizTotal.value >= 40) return 'C';
+  return 'D';
 });
 
 const drawer = ref(false);
@@ -144,7 +140,7 @@ const convertForm = ref({});
 const quizStatsDialog = ref(false);
 const quizStatsLoading = ref(false);
 const quizStats = ref(null);
-const quizStatsFilters = reactive({ customer_level_id: '', quiz_dimension: '', quiz_dim_min: null });
+const quizStatsFilters = reactive({ quiz_grade: '', quiz_dimension: '', quiz_dim_min: null });
 
 function quizDimensionLabel(key) {
   const item = QUIZ_ITEMS.find((entry) => entry.key === key);
@@ -155,8 +151,8 @@ async function loadQuizStats() {
   quizStatsLoading.value = true;
   try {
     const params = new URLSearchParams();
-    if (quizStatsFilters.customer_level_id) {
-      params.set('customer_level_id', quizStatsFilters.customer_level_id);
+    if (quizStatsFilters.quiz_grade) {
+      params.set('quiz_grade', quizStatsFilters.quiz_grade);
     }
     if (quizStatsFilters.quiz_dimension) params.set('quiz_dimension', quizStatsFilters.quiz_dimension);
     if (quizStatsFilters.quiz_dim_min !== null && quizStatsFilters.quiz_dim_min !== undefined
@@ -172,7 +168,7 @@ async function loadQuizStats() {
 }
 
 function openQuizStats() {
-  Object.assign(quizStatsFilters, { customer_level_id: '', quiz_dimension: '', quiz_dim_min: null });
+  Object.assign(quizStatsFilters, { quiz_grade: '', quiz_dimension: '', quiz_dim_min: null });
   quizStats.value = null;
   quizStatsDialog.value = true;
   loadQuizStats();
@@ -203,7 +199,7 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
   if (filters.owner_user_id) params.set('owner_user_id', filters.owner_user_id);
   if (filters.claim_stage) params.set('claim_stage', filters.claim_stage);
   if (filters.source) params.set('source', filters.source);
-  if (filters.customer_level_id) params.set('customer_level_id', filters.customer_level_id);
+  if (filters.quiz_grade) params.set('quiz_grade', filters.quiz_grade);
   if (filters.quiz_min !== null && filters.quiz_min !== undefined && filters.quiz_min !== '') {
     params.set('quiz_min', filters.quiz_min);
   }
@@ -451,8 +447,6 @@ function openConvert(lead) {
     wechat: lead.wechat || '',
     email: '',
     address: '',
-    // 默认沿用线索问卷自动输出的等级
-    customer_level_id: lead.customer_level_id || null,
   };
   convertDialog.value = true;
 }
@@ -522,11 +516,10 @@ async function reviewArbitration(row, decision) {
 }
 
 onMounted(async () => {
-  const requests = [get('/project/leads/owners'), get('/project/customer-levels/options')];
+  const requests = [get('/project/leads/owners')];
   if (auth.isAdmin) requests.push(get('/master/options'));
-  const [ownerData, levelData, master] = await Promise.all(requests);
+  const [ownerData, master] = await Promise.all(requests);
   owners.value = ownerData.items || [];
-  levels.value = levelData.items || [];
   stores.value = (master && master.stores) || [];
 });
 </script>
@@ -561,9 +554,9 @@ onMounted(async () => {
       <el-select v-model="filters.source" clearable style="width:130px" :placeholder="$t('来源')" @change="load">
         <el-option v-for="item in SOURCE_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" />
       </el-select>
-      <el-select v-model="filters.customer_level_id" clearable style="width:150px"
-        :placeholder="$t('客户等级')" @change="load">
-        <el-option v-for="level in levels" :key="level.id" :value="level.id" :label="levelOptionLabel(level)" />
+      <el-select v-model="filters.quiz_grade" clearable style="width:150px"
+        :placeholder="$t('线索质量分级')" @change="load">
+        <el-option v-for="grade in GRADE_OPTIONS" :key="grade.value" :value="grade.value" :label="$t(grade.label)" />
       </el-select>
       <el-input-number
         v-model="filters.quiz_min" :min="0" :max="100" :controls="false"
@@ -596,9 +589,9 @@ onMounted(async () => {
       <el-table-column prop="quiz_total" :label="$t('问卷总分')" width="100" align="right" sortable="custom">
         <template #default="{ row }">{{ row.quiz_total ?? '-' }}</template>
       </el-table-column>
-      <el-table-column prop="customer_level_name" :label="$t('客户等级')" width="130" sortable="custom">
+      <el-table-column prop="quiz_grade" :label="$t('线索质量分级')" width="140" sortable="custom">
         <template #default="{ row }">
-          <el-tag v-if="row.customer_level_id" size="small" type="success">{{ leadLevelName(row) }}</el-tag>
+          <el-tag v-if="row.quiz_grade" size="small" type="success">{{ leadGradeName(row) }}</el-tag>
           <span v-else>-</span>
         </template>
       </el-table-column>
@@ -728,11 +721,11 @@ onMounted(async () => {
             </div>
             <div class="quiz-total">
               {{ $t('问卷总分') }}：<strong>{{ quizAnsweredCount ? quizTotal : '-' }}</strong> / 100
-              <template v-if="quizLevel">
-                · {{ $t('自动等级') }}：
-                <el-tag size="small" type="success">{{ levelOptionLabel(quizLevel) }}</el-tag>
+              <template v-if="quizGrade">
+                · {{ $t('自动分级') }}：
+                <el-tag size="small" type="success">{{ gradeLabel(quizGrade) }}</el-tag>
               </template>
-              <span v-else class="muted">（{{ $t('完成 5 题后自动输出 A/B/C/D 等级') }}）</span>
+              <span v-else class="muted">（{{ $t('完成 5 题后自动输出 A/B/C/D 分级') }}）</span>
             </div>
           </div>
         </el-form-item>
@@ -792,9 +785,9 @@ onMounted(async () => {
             <el-descriptions-item :label="$t('问卷总分')">
               {{ detail.lead.quiz_total ?? '-' }}
             </el-descriptions-item>
-            <el-descriptions-item :label="$t('客户等级')">
-              <el-tag v-if="detail.lead.customer_level_id" size="small" type="success">
-                {{ leadLevelName(detail.lead) }}
+            <el-descriptions-item :label="$t('线索质量分级')">
+              <el-tag v-if="detail.lead.quiz_grade" size="small" type="success">
+                {{ gradeLabel(detail.lead.quiz_grade) }}
               </el-tag>
               <span v-else>-</span>
             </el-descriptions-item>
@@ -889,12 +882,6 @@ onMounted(async () => {
         <el-form-item :label="$t('地址')">
           <el-input v-model="convertForm.address" />
         </el-form-item>
-        <el-form-item :label="$t('客户分级')">
-          <el-select v-model="convertForm.customer_level_id" clearable style="width:100%"
-            :placeholder="$t('请选择客户分级')">
-            <el-option v-for="level in levels" :key="level.id" :value="level.id" :label="levelOptionLabel(level)" />
-          </el-select>
-        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="convertDialog = false">{{ $t('取消') }}</el-button>
@@ -940,9 +927,9 @@ onMounted(async () => {
     <!-- 线索问卷统计 -->
     <el-dialog v-model="quizStatsDialog" :title="$t('线索问卷统计')" width="820px">
       <div class="filters" style="margin-bottom:12px">
-        <el-select v-model="quizStatsFilters.customer_level_id" clearable style="width:160px"
-          :placeholder="$t('客户等级')" @change="loadQuizStats">
-          <el-option v-for="level in levels" :key="level.id" :value="level.id" :label="levelOptionLabel(level)" />
+        <el-select v-model="quizStatsFilters.quiz_grade" clearable style="width:160px"
+          :placeholder="$t('线索质量分级')" @change="loadQuizStats">
+          <el-option v-for="grade in GRADE_OPTIONS" :key="grade.value" :value="grade.value" :label="$t(grade.label)" />
         </el-select>
         <el-select v-model="quizStatsFilters.quiz_dimension" clearable style="width:170px"
           :placeholder="$t('统计维度')" @change="loadQuizStats">
@@ -959,10 +946,10 @@ onMounted(async () => {
             {{ $t('已评估线索') }}：{{ quizStats.total }}
             · {{ $t('平均总分') }}：{{ quizStats.avg_total ?? '-' }}
           </p>
-          <div class="detail-title">{{ $t('等级分布') }}</div>
-          <el-table :data="quizStats.levels" size="small" border>
-            <el-table-column :label="$t('客户等级')" min-width="180">
-              <template #default="{ row }">{{ statsLevelName(row) }}</template>
+          <div class="detail-title">{{ $t('分级分布') }}</div>
+          <el-table :data="quizStats.grades" size="small" border>
+            <el-table-column :label="$t('线索质量分级')" min-width="180">
+              <template #default="{ row }">{{ row.grade ? gradeLabel(row.grade) : $t('未分级') }}</template>
             </el-table-column>
             <el-table-column prop="total" :label="$t('线索数量')" width="120" align="right" />
             <el-table-column :label="$t('占比')" width="120" align="right">

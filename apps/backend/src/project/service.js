@@ -11,6 +11,7 @@ const {
   leadFilter, assertLead, assertLeadWritable,
 } = require('../common/scope');
 const pdmService = require('../pdm/service');
+const { resolveProspectLevelByScore } = require('./level');
 
 /** 项目工单状态机（顺序即主链路） */
 const STATUS = {
@@ -909,6 +910,18 @@ async function updateProspectLevel(db, id, payload, user) {
         'UPDATE prospects SET level_name = ? WHERE level_id = ?', [nextName, levelId]
       );
     }
+    // 分数区间调整后，按问卷总分重新映射所有商机等级，保持等级可维护
+    if (payload.min_score !== undefined || payload.max_score !== undefined) {
+      await conn.query('UPDATE prospects SET level_id = NULL, level_name = NULL WHERE level_score IS NOT NULL');
+      await conn.query(
+        `UPDATE prospects p
+         JOIN prospect_levels pl
+           ON pl.status = 'active' AND pl.min_score IS NOT NULL AND pl.max_score IS NOT NULL
+          AND p.level_score BETWEEN pl.min_score AND pl.max_score
+         SET p.level_id = pl.id, p.level_name = pl.name
+         WHERE p.level_score IS NOT NULL`
+      );
+    }
     const [afterRows] = await conn.query('SELECT * FROM prospect_levels WHERE id = ?', [levelId]);
     await record(conn, {
       module: 'project', entity: 'prospect_level', entityId: levelId,
@@ -1696,6 +1709,7 @@ async function updateLead(db, id, payload, user) {
     params.push(str(payload.intent, { max: 1000, field: 'intent' }));
   }
   // 问卷分项得分变化时重新汇总总分，并刷新线索质量分级
+  let quizScoreForProspect;
   if (hasQuizInput(payload)) {
     const quiz = quizPayload(payload, lead);
     for (const field of QUIZ_FIELDS) {
@@ -1706,6 +1720,7 @@ async function updateLead(db, id, payload, user) {
     params.push(quiz.quiz_total);
     sets.push('quiz_grade = ?');
     params.push(quiz.quiz_complete ? quizGradeOf(quiz.quiz_total) : null);
+    quizScoreForProspect = quiz.quiz_complete ? quiz.quiz_total : null;
   }
   if (payload.status !== undefined) {
     const status = leadStatusOf(payload.status, lead.status);
@@ -1782,6 +1797,15 @@ async function updateLead(db, id, payload, user) {
 
   const updated = await withTransaction(db, async (conn) => {
     await conn.query(`UPDATE leads SET ${sets.join(', ')} WHERE id = ?`, params);
+    // 问卷更新后，已生成的商机等级同步按新的问卷总分重算
+    if (quizScoreForProspect !== undefined) {
+      const level = await resolveProspectLevelByScore(conn, quizScoreForProspect);
+      await conn.query(
+        `UPDATE prospects SET level_id = ?, level_name = ?, level_score = ?, updated_at = NOW()
+         WHERE lead_id = ?`,
+        [level.id, level.name, level.score, lead.id]
+      );
+    }
     // 店长直接分配或线索变更门店后，关闭该线索待审批的认领申请
     if (ownerAssigned || storeChanged) {
       await conn.query(

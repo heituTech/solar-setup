@@ -7,24 +7,16 @@ import { t } from '@/i18n';
 import { LEAD_STATUS, LEAD_STATUS_TYPE } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
+import { QUIZ_ITEMS } from '@/constants/quiz';
 
 const auth = useAuthStore();
 const tableRef = ref(null);
 const filters = reactive({
   keyword: '', status: '', owner_user_id: '', claim_stage: '', source: '', unassigned: false,
-  quiz_grade: '', quiz_min: null, quiz_max: null,
+  convertible: false,
 });
 const owners = ref([]);
 const stores = ref([]);
-
-// 线索质量分级：由问卷总分自动计算（80/60/40），与商机等级分开
-const GRADE_OPTIONS = [
-  { value: 'A', label: 'A 级 · 高质量' },
-  { value: 'B', label: 'B 级 · 较高' },
-  { value: 'C', label: 'C 级 · 一般' },
-  { value: 'D', label: 'D 级 · 较低' },
-];
-const gradeLabel = (grade) => (grade ? t((GRADE_OPTIONS.find((item) => item.value === grade) || {}).label || grade) : '-');
 
 const CLAIM_STAGE_OPTIONS = [
   { value: 'manager', label: '待店长认领' },
@@ -40,58 +32,6 @@ const SOURCE_OPTIONS = [
   { value: 'public_pool', label: '公共线索池' },
 ];
 // 客户意愿问卷：5 个维度单选计分，每项 0-20 分，总分 100，自动输出 A/B/C/D 等级
-const QUIZ_ITEMS = [
-  {
-    key: 'quiz_willingness',
-    label: '安装意愿',
-    options: [
-      { value: 20, label: '明确要装，已主动催促方案或报价' },
-      { value: 10, label: '有安装打算，正在了解比较' },
-      { value: 5, label: '仅感兴趣，暂未决定' },
-      { value: 0, label: '随便问问，暂无意向' },
-    ],
-  },
-  {
-    key: 'quiz_requirement',
-    label: '需求明确度',
-    options: [
-      { value: 20, label: '已明确设备清单或装机容量' },
-      { value: 10, label: '大致清楚用电需求' },
-      { value: 5, label: '只有模糊想法' },
-      { value: 0, label: '完全不清楚需求' },
-    ],
-  },
-  {
-    key: 'quiz_budget',
-    label: '预算准备度',
-    options: [
-      { value: 20, label: '预算明确，可随时启动' },
-      { value: 10, label: '已有预算，仍在比较方案' },
-      { value: 5, label: '预算偏紧，需分期或优惠' },
-      { value: 0, label: '暂无预算' },
-    ],
-  },
-  {
-    key: 'quiz_timeline',
-    label: '安装时间',
-    options: [
-      { value: 20, label: '2 周内安装' },
-      { value: 10, label: '1-3 个月内安装' },
-      { value: 5, label: '半年内安装' },
-      { value: 0, label: '无明确时间' },
-    ],
-  },
-  {
-    key: 'quiz_authority',
-    label: '决策权',
-    options: [
-      { value: 20, label: '本人可直接拍板' },
-      { value: 10, label: '本人参与，需家人或合伙人同意' },
-      { value: 5, label: '仅转述信息，决策人在他处' },
-      { value: 0, label: '无决策影响力' },
-    ],
-  },
-];
 const sourceLabel = (value) => t((SOURCE_OPTIONS.find((item) => item.value === value) || {}).label || value || '-');
 const claimStageOf = (row) => row?.claim_stage || (row?.owner_user_id ? 'claimed' : 'clerk');
 const claimStageLabel = (row) => {
@@ -100,10 +40,6 @@ const claimStageLabel = (row) => {
 };
 const claimStageType = (row) => ({ manager: 'warning', clerk: 'info', claimed: 'success' }[claimStageOf(row)] || 'info');
 
-function leadGradeName(row) {
-  return row.quiz_grade ? gradeLabel(row.quiz_grade) : '-';
-}
-
 const dialog = ref(false);
 const editingId = ref(null);
 const saving = ref(false);
@@ -111,20 +47,6 @@ const form = ref({});
 const matchedCustomer = ref(null);
 const customerNoMatch = ref(false);
 let customerSearchSeq = 0;
-
-// 问卷总分与自动分级：5 题全部作答后才输出 A/B/C/D
-const quizAnsweredCount = computed(() => QUIZ_ITEMS.filter((item) => form.value[item.key] !== null
-  && form.value[item.key] !== undefined && form.value[item.key] !== '').length);
-const quizTotal = computed(() => QUIZ_ITEMS.reduce(
-  (sum, item) => sum + (Number(form.value[item.key]) || 0), 0,
-));
-const quizGrade = computed(() => {
-  if (quizAnsweredCount.value !== QUIZ_ITEMS.length) return null;
-  if (quizTotal.value >= 80) return 'A';
-  if (quizTotal.value >= 60) return 'B';
-  if (quizTotal.value >= 40) return 'C';
-  return 'D';
-});
 
 const drawer = ref(false);
 const detailLoading = ref(false);
@@ -137,42 +59,23 @@ const convertTarget = ref(null);
 const converting = ref(false);
 const convertForm = ref({});
 
-const quizStatsDialog = ref(false);
-const quizStatsLoading = ref(false);
-const quizStats = ref(null);
-const quizStatsFilters = reactive({ quiz_grade: '', quiz_dimension: '', quiz_dim_min: null });
-
-function quizDimensionLabel(key) {
-  const item = QUIZ_ITEMS.find((entry) => entry.key === key);
-  return item ? t(item.label) : (key || '-');
-}
-
-async function loadQuizStats() {
-  quizStatsLoading.value = true;
-  try {
-    const params = new URLSearchParams();
-    if (quizStatsFilters.quiz_grade) {
-      params.set('quiz_grade', quizStatsFilters.quiz_grade);
-    }
-    if (quizStatsFilters.quiz_dimension) params.set('quiz_dimension', quizStatsFilters.quiz_dimension);
-    if (quizStatsFilters.quiz_dim_min !== null && quizStatsFilters.quiz_dim_min !== undefined
-      && quizStatsFilters.quiz_dim_min !== '') {
-      params.set('quiz_dim_min', quizStatsFilters.quiz_dim_min);
-    }
-    quizStats.value = await get(`/project/leads/quiz-stats?${params.toString()}`);
-  } catch (error) {
-    ElMessage.error(error.message || t('加载失败'));
-  } finally {
-    quizStatsLoading.value = false;
-  }
-}
-
-function openQuizStats() {
-  Object.assign(quizStatsFilters, { quiz_grade: '', quiz_dimension: '', quiz_dim_min: null });
-  quizStats.value = null;
-  quizStatsDialog.value = true;
-  loadQuizStats();
-}
+// 转商机问卷：商机等级的分数来源
+const prospectDialog = ref(false);
+const prospectSaving = ref(false);
+const prospectTarget = ref(null);
+const prospectForm = reactive({
+  expected_amount: 0,
+  quiz_willingness: null,
+  quiz_requirement: null,
+  quiz_budget: null,
+  quiz_timeline: null,
+  quiz_authority: null,
+});
+const prospectQuizAnswered = computed(() => QUIZ_ITEMS.every((item) => prospectForm[item.key] !== null
+  && prospectForm[item.key] !== undefined && prospectForm[item.key] !== ''));
+const prospectQuizTotal = computed(() => QUIZ_ITEMS.reduce(
+  (sum, item) => sum + (Number(prospectForm[item.key]) || 0), 0,
+));
 
 const STATUS_OPTIONS = [
   { value: 'new', label: '新建' },
@@ -199,14 +102,8 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
   if (filters.owner_user_id) params.set('owner_user_id', filters.owner_user_id);
   if (filters.claim_stage) params.set('claim_stage', filters.claim_stage);
   if (filters.source) params.set('source', filters.source);
-  if (filters.quiz_grade) params.set('quiz_grade', filters.quiz_grade);
-  if (filters.quiz_min !== null && filters.quiz_min !== undefined && filters.quiz_min !== '') {
-    params.set('quiz_min', filters.quiz_min);
-  }
-  if (filters.quiz_max !== null && filters.quiz_max !== undefined && filters.quiz_max !== '') {
-    params.set('quiz_max', filters.quiz_max);
-  }
   if (filters.unassigned) params.set('unassigned', '1');
+  if (filters.convertible) params.set('convertible', '1');
   if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
   return get(`/project/leads?${params.toString()}`);
 }
@@ -228,11 +125,6 @@ function resetForm(row) {
     source: row?.source || 'store_visit',
     owner_user_id: row?.owner_user_id ?? null,
     remark: row?.remark || '',
-    quiz_willingness: row?.quiz_willingness ?? null,
-    quiz_requirement: row?.quiz_requirement ?? null,
-    quiz_budget: row?.quiz_budget ?? null,
-    quiz_timeline: row?.quiz_timeline ?? null,
-    quiz_authority: row?.quiz_authority ?? null,
   };
   matchedCustomer.value = row?.customer_id
     ? { id: row.customer_id, code: row.customer_code, value: row.contact_name, phone: row.phone }
@@ -360,24 +252,48 @@ async function claim(row) {
   }
 }
 
-async function qualifyLead(row) {
+function qualifyLead(row) {
+  if (!row.convertible) {
+    const missing = (row.missing_fields || []).map((item) => t(item)).join('、');
+    ElMessage.warning(t('线索信息未达到转商机要求：{missing}', { missing: missing || t('请先完善线索信息') }));
+    return;
+  }
+  prospectTarget.value = row;
+  prospectForm.expected_amount = 0;
+  for (const item of QUIZ_ITEMS) prospectForm[item.key] = null;
+  prospectDialog.value = true;
+}
+
+async function submitQualify() {
+  if (!prospectQuizAnswered.value) {
+    return ElMessage.warning(t('请完成全部 5 个问卷问题'));
+  }
+  prospectSaving.value = true;
   try {
-    await ElMessageBox.confirm(
-      t('确认将线索「{name}」转为商机？', { name: row.contact_name }),
-      t('转为商机'),
-      { confirmButtonText: t('确认转换'), cancelButtonText: t('取消'), type: 'warning' },
-    );
-  } catch { return; }
-  try {
-    const prospect = await post(`/project/leads/${row.id}/qualify`);
-    ElMessage.success(t('已转为商机 {no}', { no: prospect.prospect_no }));
+    const payload = {
+      expected_amount: prospectForm.expected_amount,
+      quiz_willingness: prospectForm.quiz_willingness,
+      quiz_requirement: prospectForm.quiz_requirement,
+      quiz_budget: prospectForm.quiz_budget,
+      quiz_timeline: prospectForm.quiz_timeline,
+      quiz_authority: prospectForm.quiz_authority,
+    };
+    const prospect = await post(`/project/leads/${prospectTarget.value.id}/qualify`, payload);
+    ElMessage.success(t('已转为商机 {no}，商机等级：{level}', {
+      no: prospect.prospect_no, level: prospect.level_name || t('未评级'),
+    }));
+    prospectDialog.value = false;
     await load();
   } catch (error) {
     ElMessage.error(
       error.code === 'prospect_exists' ? t('该线索已转为商机')
-        : error.code === 'lead_not_qualified' ? t('仅已合格线索可转为商机')
-          : (error.message || t('操作失败')),
+        : error.code === 'lead_not_qualified' ? t('请先将线索状态设为已合格')
+          : error.code === 'lead_info_incomplete' ? t('线索信息不完整，请先完善联系人、联系方式、意向描述和负责人')
+            : error.code === 'prospect_quiz_required' ? t('请完成全部 5 个问卷问题')
+              : (error.message || t('操作失败')),
     );
+  } finally {
+    prospectSaving.value = false;
   }
 }
 
@@ -532,9 +448,6 @@ onMounted(async () => {
         <el-button v-if="auth.isAdmin || auth.role === 'store_manager'" @click="openArbitrations">
           {{ $t('重复机会仲裁') }}
         </el-button>
-        <el-button v-if="auth.isAdmin || auth.role === 'store_manager'" @click="openQuizStats">
-          {{ $t('问卷统计') }}
-        </el-button>
         <el-button type="primary" @click="openCreate">+ {{ $t('新增线索') }}</el-button>
       </div>
     </div>
@@ -554,23 +467,12 @@ onMounted(async () => {
       <el-select v-model="filters.source" clearable style="width:130px" :placeholder="$t('来源')" @change="load">
         <el-option v-for="item in SOURCE_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" />
       </el-select>
-      <el-select v-model="filters.quiz_grade" clearable style="width:150px"
-        :placeholder="$t('线索质量分级')" @change="load">
-        <el-option v-for="grade in GRADE_OPTIONS" :key="grade.value" :value="grade.value" :label="$t(grade.label)" />
-      </el-select>
-      <el-input-number
-        v-model="filters.quiz_min" :min="0" :max="100" :controls="false"
-        :placeholder="$t('问卷总分下限')" style="width:130px" @change="load"
-      />
-      <el-input-number
-        v-model="filters.quiz_max" :min="0" :max="100" :controls="false"
-        :placeholder="$t('问卷总分上限')" style="width:130px" @change="load"
-      />
       <el-select v-model="filters.owner_user_id" clearable filterable style="width:170px"
         :placeholder="$t('负责人')" @change="load">
         <el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="owner.name" />
       </el-select>
       <el-checkbox v-model="filters.unassigned" @change="load">{{ $t('仅看待认领') }}</el-checkbox>
+      <el-checkbox v-model="filters.convertible" @change="load">{{ $t('仅看可转商机') }}</el-checkbox>
       <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>
 
@@ -586,13 +488,22 @@ onMounted(async () => {
       <el-table-column prop="whatsapp" :label="$t('WhatsApp')" width="140" sortable="custom" />
       <el-table-column prop="wechat" :label="$t('WeChat')" width="140" sortable="custom" />
       <el-table-column prop="intent" :label="$t('意向描述')" min-width="220" show-overflow-tooltip />
-      <el-table-column prop="quiz_total" :label="$t('问卷总分')" width="100" align="right" sortable="custom">
-        <template #default="{ row }">{{ row.quiz_total ?? '-' }}</template>
-      </el-table-column>
-      <el-table-column prop="quiz_grade" :label="$t('线索质量分级')" width="140" sortable="custom">
+      <el-table-column :label="$t('资料完整度')" width="150">
         <template #default="{ row }">
-          <el-tag v-if="row.quiz_grade" size="small" type="success">{{ leadGradeName(row) }}</el-tag>
-          <span v-else>-</span>
+          <el-tooltip
+            v-if="row.missing_fields && row.missing_fields.length"
+            :content="`${$t('待完善')}：${row.missing_fields.map((item) => $t(item)).join('、')}`"
+          >
+            <el-progress :percentage="row.completeness || 0" :stroke-width="12" :show-text="false" style="width:80px" />
+          </el-tooltip>
+          <el-progress v-else :percentage="100" :stroke-width="12" :show-text="false" style="width:80px" />
+          <span class="muted" style="margin-left:6px">{{ row.completeness || 0 }}%</span>
+        </template>
+      </el-table-column>
+      <el-table-column :label="$t('可转商机')" width="100" align="center">
+        <template #default="{ row }">
+          <el-tag v-if="row.convertible" size="small" type="success">{{ $t('可转') }}</el-tag>
+          <el-tag v-else size="small" type="info">{{ $t('待完善') }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column prop="status" :label="$t('状态')" width="110" sortable="custom">
@@ -706,29 +617,6 @@ onMounted(async () => {
         <el-form-item :label="$t('意向描述')">
           <el-input v-model="form.intent" type="textarea" :rows="3" maxlength="1000" show-word-limit />
         </el-form-item>
-        <el-form-item :label="$t('客户意愿问卷')">
-          <div class="quiz-list">
-            <div v-for="(item, index) in QUIZ_ITEMS" :key="item.key" class="quiz-item">
-              <div class="quiz-question">{{ index + 1 }}. {{ $t(item.label) }}</div>
-              <el-radio-group
-                v-model="form[item.key]"
-                style="display:flex; flex-direction:column; align-items:flex-start; gap:2px"
-              >
-                <el-radio v-for="option in item.options" :key="option.value" :value="option.value">
-                  {{ $t(option.label) }}
-                </el-radio>
-              </el-radio-group>
-            </div>
-            <div class="quiz-total">
-              {{ $t('问卷总分') }}：<strong>{{ quizAnsweredCount ? quizTotal : '-' }}</strong> / 100
-              <template v-if="quizGrade">
-                · {{ $t('自动分级') }}：
-                <el-tag size="small" type="success">{{ gradeLabel(quizGrade) }}</el-tag>
-              </template>
-              <span v-else class="muted">（{{ $t('完成 5 题后自动输出 A/B/C/D 分级') }}）</span>
-            </div>
-          </div>
-        </el-form-item>
         <el-form-item :label="$t('来源')">
           <el-select v-model="form.source" style="width:100%">
             <el-option v-for="item in SOURCE_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" />
@@ -782,22 +670,11 @@ onMounted(async () => {
             <el-descriptions-item :label="$t('WhatsApp')">{{ detail.lead.whatsapp || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('WeChat')">{{ detail.lead.wechat || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('意向描述')">{{ detail.lead.intent || '-' }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('问卷总分')">
-              {{ detail.lead.quiz_total ?? '-' }}
-            </el-descriptions-item>
-            <el-descriptions-item :label="$t('线索质量分级')">
-              <el-tag v-if="detail.lead.quiz_grade" size="small" type="success">
-                {{ gradeLabel(detail.lead.quiz_grade) }}
-              </el-tag>
-              <span v-else>-</span>
-            </el-descriptions-item>
-            <el-descriptions-item :label="$t('问卷分项得分')">
-              <template v-if="detail.lead.quiz_total !== null && detail.lead.quiz_total !== undefined">
-                <span v-for="(item, index) in QUIZ_ITEMS" :key="item.key">
-                  {{ index > 0 ? ' · ' : '' }}{{ $t(item.label) }} {{ detail.lead[item.key] ?? 0 }}
-                </span>
-              </template>
-              <span v-else>-</span>
+            <el-descriptions-item :label="$t('资料完整度')">
+              {{ detail.lead.completeness ?? '-' }}%
+              <span v-if="detail.lead.missing_fields?.length" class="muted">
+                （{{ $t('待完善') }}：{{ detail.lead.missing_fields.map((item) => $t(item)).join('、') }}）
+              </span>
             </el-descriptions-item>
             <el-descriptions-item :label="$t('状态')">
               <el-tag size="small" :type="statusType(detail.lead.status)">{{ statusLabel(detail.lead.status) }}</el-tag>
@@ -924,53 +801,36 @@ onMounted(async () => {
       </el-table>
     </el-dialog>
 
-    <!-- 线索问卷统计 -->
-    <el-dialog v-model="quizStatsDialog" :title="$t('线索问卷统计')" width="820px">
-      <div class="filters" style="margin-bottom:12px">
-        <el-select v-model="quizStatsFilters.quiz_grade" clearable style="width:160px"
-          :placeholder="$t('线索质量分级')" @change="loadQuizStats">
-          <el-option v-for="grade in GRADE_OPTIONS" :key="grade.value" :value="grade.value" :label="$t(grade.label)" />
-        </el-select>
-        <el-select v-model="quizStatsFilters.quiz_dimension" clearable style="width:170px"
-          :placeholder="$t('统计维度')" @change="loadQuizStats">
-          <el-option v-for="item in QUIZ_ITEMS" :key="item.key" :value="item.key" :label="$t(item.label)" />
-        </el-select>
-        <el-input-number
-          v-model="quizStatsFilters.quiz_dim_min" :min="0" :max="20" :controls="false"
-          :placeholder="$t('维度最低分')" style="width:140px" @change="loadQuizStats"
-        />
-      </div>
-      <div v-loading="quizStatsLoading">
-        <template v-if="quizStats">
-          <p class="muted">
-            {{ $t('已评估线索') }}：{{ quizStats.total }}
-            · {{ $t('平均总分') }}：{{ quizStats.avg_total ?? '-' }}
-          </p>
-          <div class="detail-title">{{ $t('分级分布') }}</div>
-          <el-table :data="quizStats.grades" size="small" border>
-            <el-table-column :label="$t('线索质量分级')" min-width="180">
-              <template #default="{ row }">{{ row.grade ? gradeLabel(row.grade) : $t('未分级') }}</template>
-            </el-table-column>
-            <el-table-column prop="total" :label="$t('线索数量')" width="120" align="right" />
-            <el-table-column :label="$t('占比')" width="120" align="right">
-              <template #default="{ row }">
-                {{ quizStats.total ? `${Math.round((row.total / quizStats.total) * 100)}%` : '-' }}
-              </template>
-            </el-table-column>
-          </el-table>
-          <div class="detail-title">{{ $t('维度得分') }}</div>
-          <el-table :data="quizStats.dimensions" size="small" border>
-            <el-table-column :label="$t('维度')" min-width="180">
-              <template #default="{ row }">{{ quizDimensionLabel(row.key) }}</template>
-            </el-table-column>
-            <el-table-column prop="avg" :label="$t('平均得分')" width="120" align="right" />
-            <el-table-column prop="min" :label="$t('最低分')" width="110" align="right" />
-            <el-table-column prop="max" :label="$t('最高分')" width="110" align="right" />
-          </el-table>
-        </template>
-      </div>
+    <!-- 转为商机：填写问卷确定商机等级 -->
+    <el-dialog v-model="prospectDialog" :title="$t('转为商机（填写问卷）')" width="720px">
+      <p class="muted" style="margin-top:0">
+        {{ $t('转商机时必须完成问卷，问卷总分决定商机等级；后续可在商机页更新问卷。') }}
+      </p>
+      <el-form label-position="top">
+        <el-form-item :label="$t('预计金额')">
+          <el-input-number v-model="prospectForm.expected_amount" :min="0" :precision="2" style="width:100%" />
+        </el-form-item>
+        <div class="quiz-list">
+          <div v-for="(item, index) in QUIZ_ITEMS" :key="item.key" class="quiz-item">
+            <div class="quiz-question">{{ index + 1 }}. {{ $t(item.label) }}</div>
+            <el-radio-group
+              v-model="prospectForm[item.key]"
+              style="display:flex; flex-direction:column; align-items:flex-start; gap:2px"
+            >
+              <el-radio v-for="option in item.options" :key="option.value" :value="option.value">
+                {{ $t(option.label) }}
+              </el-radio>
+            </el-radio-group>
+          </div>
+          <div class="quiz-total">
+            {{ $t('问卷总分') }}：<strong>{{ prospectQuizAnswered ? prospectQuizTotal : '-' }}</strong> / 100
+            <span class="muted">（{{ $t('完成 5 题后由服务端匹配商机等级') }}）</span>
+          </div>
+        </div>
+      </el-form>
       <template #footer>
-        <el-button @click="quizStatsDialog = false">{{ $t('关闭') }}</el-button>
+        <el-button @click="prospectDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="success" :loading="prospectSaving" @click="submitQualify">{{ $t('确认转商机') }}</el-button>
       </template>
     </el-dialog>
   </div>

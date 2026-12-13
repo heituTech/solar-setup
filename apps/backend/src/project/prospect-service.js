@@ -14,10 +14,29 @@ const {
 const {
   isAdmin, prospectFilter, canAccessProspect, assertProspectWritable, assertLeadWritable,
 } = require('../common/scope');
-const { recomputeCustomerTier } = require('./service');
+const { recomputeCustomerTier, leadCompleteness } = require('./service');
 const { resolveProspectLevelByScore } = require('./level');
 
 const PROSPECT_STATUS = ['in_progress', 'quoted', 'negotiating', 'won', 'lost', 'on_hold'];
+const QUIZ_FIELDS = [
+  'quiz_willingness', 'quiz_requirement', 'quiz_budget', 'quiz_timeline', 'quiz_authority',
+];
+
+/** 转商机问卷：5 题必须全部作答，每题 0-20 分。 */
+function parseProspectQuiz(payload) {
+  const values = {};
+  let total = 0;
+  for (const field of QUIZ_FIELDS) {
+    const raw = payload[field];
+    if (raw === undefined || raw === null || raw === '') return null;
+    const score = Number(raw);
+    if (!Number.isFinite(score) || score < 0 || score > 20) return null;
+    values[field] = Math.round(score);
+    total += values[field];
+  }
+  values.quiz_total = total;
+  return values;
+}
 
 function prospectStatusOf(value, fallback = null) {
   const status = str(value, { max: 30 });
@@ -46,7 +65,12 @@ async function qualifyLead(db, leadId, payload, user) {
     const lead = leadRows[0];
     assertLeadWritable(user, lead);
     if (lead.status !== 'qualified') fail('lead_not_qualified', 409);
-    if (!lead.owner_user_id) fail('lead_owner_required', 409);
+    // 转商机前置校验：联系人、联系方式、意向描述、负责人、已合格
+    const info = leadCompleteness(lead);
+    if (!info.convertible) fail('lead_info_incomplete', 409, { missing: info.missing_fields });
+    // 转商机必须完成问卷，问卷总分决定商机等级
+    const quiz = parseProspectQuiz(payload);
+    if (!quiz) badRequest('prospect_quiz_required');
     const [existing] = await conn.query('SELECT id FROM prospects WHERE lead_id = ? LIMIT 1', [lead.id]);
     if (existing.length) conflict('prospect_exists');
     // 存在重复机会仲裁未决时，禁止推进为商机，避免同一业务机会重复计业绩
@@ -56,17 +80,20 @@ async function qualifyLead(db, leadId, payload, user) {
     if (arbitration.length) fail('duplicate_arbitration_pending', 409, { arbitration_id: Number(arbitration[0].id) });
 
     const amount = money(payload.expected_amount, 0);
-    const levelInfo = await resolveProspectLevelByScore(conn, lead.quiz_total);
+    const levelInfo = await resolveProspectLevelByScore(conn, quiz.quiz_total);
     const prospectNo = await nextCode(conn, 'prospect', 'PS', { width: 4 });
     const [inserted] = await conn.query(
       `INSERT INTO prospects
        (prospect_no, lead_id, customer_id, store_id, name, phone, email, source, status,
         level_id, level_name, level_score,
+        quiz_willingness, quiz_requirement, quiz_budget, quiz_timeline, quiz_authority, quiz_total,
         owner_user_id, owner_user_name, expected_amount, qualified_at, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,'in_progress',?,?,?,?,?,?,NOW(),?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,'in_progress',?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?)`,
       [prospectNo, lead.id, lead.customer_id || null, lead.store_id, lead.contact_name,
         lead.phone || null, str(payload.email, { max: 120 }), lead.source,
         levelInfo.id, levelInfo.name, levelInfo.score,
+        quiz.quiz_willingness, quiz.quiz_requirement, quiz.quiz_budget,
+        quiz.quiz_timeline, quiz.quiz_authority, quiz.quiz_total,
         lead.owner_user_id, lead.owner_user_name, amount,
         user.id, user.name]
     );
@@ -79,6 +106,35 @@ async function qualifyLead(db, leadId, payload, user) {
       },
     });
     const [rows] = await conn.query('SELECT * FROM prospects WHERE id = ?', [inserted.insertId]);
+    return rows[0];
+  });
+}
+
+/**
+ * 更新商机问卷：问卷总分变化时同步重算商机等级（商机等级的唯一维护入口）。
+ */
+async function updateProspectQuiz(db, id, payload, user) {
+  const prospect = await getProspectRaw(db, id);
+  assertProspectWritable(user, prospect);
+  const quiz = parseProspectQuiz(payload);
+  if (!quiz) badRequest('prospect_quiz_required');
+  const level = await resolveProspectLevelByScore(db, quiz.quiz_total);
+  return withTransaction(db, async (conn) => {
+    await conn.query(
+      `UPDATE prospects SET quiz_willingness = ?, quiz_requirement = ?, quiz_budget = ?,
+         quiz_timeline = ?, quiz_authority = ?, quiz_total = ?,
+         level_id = ?, level_name = ?, level_score = ?, updated_at = NOW()
+       WHERE id = ?`,
+      [quiz.quiz_willingness, quiz.quiz_requirement, quiz.quiz_budget,
+        quiz.quiz_timeline, quiz.quiz_authority, quiz.quiz_total,
+        level.id, level.name, level.score, prospect.id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'prospect', entityId: prospect.id, action: 'update_quiz',
+      actor: { id: user.id, name: user.name },
+      after: { quiz_total: quiz.quiz_total, level_id: level.id, level_name: level.name },
+    });
+    const [rows] = await conn.query('SELECT * FROM prospects WHERE id = ?', [prospect.id]);
     return rows[0];
   });
 }
@@ -323,5 +379,6 @@ module.exports = {
   listProspects,
   getProspect,
   updateProspect,
+  updateProspectQuiz,
   winProspect,
 };

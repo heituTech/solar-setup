@@ -11,7 +11,6 @@ const {
   leadFilter, assertLead, assertLeadWritable,
 } = require('../common/scope');
 const pdmService = require('../pdm/service');
-const { resolveProspectLevelByScore } = require('./level');
 
 /** 项目工单状态机（顺序即主链路） */
 const STATUS = {
@@ -77,6 +76,8 @@ async function listCustomers(db, query, user) {
     status: 'c.status',
     tier: 'c.tier',
     total_won_amount: 'c.total_won_amount',
+    order_count: 'c.order_count',
+    order_amount: 'c.order_amount',
     owner_user_name: 'c.owner_user_name',
     created_by_name: 'c.created_by_name',
     created_at: 'c.created_at',
@@ -84,8 +85,9 @@ async function listCustomers(db, query, user) {
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM customers c ${clause}`, params);
   const [items] = await db.query(
     `SELECT c.id, c.code, c.store_id, c.name, c.phone, c.email, c.telegram, c.whatsapp, c.wechat,
-            c.address, c.source, c.status, c.tier, c.tier_name, c.tier_updated_at, c.total_won_amount,
-            c.customer_type, c.grid_type, c.risk_level, c.owner_user_id, c.owner_user_name,
+            c.address, c.source, c.status, c.tier, c.tier_name, c.tier_updated_at,
+            c.total_won_amount, c.order_count, c.order_amount,
+            c.customer_type, c.partner_type, c.grid_type, c.risk_level, c.owner_user_id, c.owner_user_name,
             c.created_by, c.created_by_name, c.remark, c.created_at, c.updated_at, s.name AS store_name,
             (SELECT r.status FROM customer_delete_requests r
              WHERE r.customer_id = c.id AND r.status IN ('pending_manager','pending_admin')
@@ -442,19 +444,21 @@ async function createCustomer(conn, payload, actor) {
   const customerType = tagValue(payload, 'customer_type', CUSTOMER_TYPES, {}, 'invalid_customer_type');
   const gridType = tagValue(payload, 'grid_type', GRID_TYPES, {}, 'invalid_grid_type');
   const riskLevel = tagValue(payload, 'risk_level', RISK_LEVELS, {}, 'invalid_risk_level');
+  const partnerType = tagValue(payload, 'partner_type', PARTNER_TYPES, { partner_type: 'none' }, 'invalid_partner_type');
   const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
   const [inserted] = await conn.query(
     `INSERT INTO customers
      (code, store_id, name, phone, email, telegram, whatsapp, wechat,
       address, source, status, tier, tier_name, tier_updated_at,
-      customer_type, grid_type, risk_level, owner_user_id, owner_user_name, created_by, created_by_name, remark)
-     VALUES (?,?,?,?,?,?,?,?,?,?,'pending_installation','dormant','沉睡客户',NOW(),?,?,?,?,?,?,?,?)`,
+      customer_type, partner_type, grid_type, risk_level,
+      owner_user_id, owner_user_name, created_by, created_by_name, remark)
+     VALUES (?,?,?,?,?,?,?,?,?,?,'pending_installation','dormant','沉睡客户',NOW(),?,?,?,?,?,?,?,?,?)`,
     [code, storeId, name, str(payload.phone, { max: 40 }), str(payload.email, { max: 120 }),
       str(payload.telegram, { max: 120 }),
       str(payload.whatsapp, { max: 120 }),
       str(payload.wechat, { max: 120 }),
       str(payload.address, { max: 255 }), str(payload.source, { max: 40 }) || 'store',
-      customerType, gridType, riskLevel,
+      customerType, partnerType, gridType, riskLevel,
       owner.id, owner.name || null, actor.id || null, actor.name || null,
       str(payload.remark, { max: 500 })]
   );
@@ -533,6 +537,10 @@ async function updateCustomer(db, id, payload, user) {
   if (payload.customer_type !== undefined) {
     sets.push('customer_type = ?');
     params.push(tagValue(payload, 'customer_type', CUSTOMER_TYPES, before, 'invalid_customer_type'));
+  }
+  if (payload.partner_type !== undefined) {
+    sets.push('partner_type = ?');
+    params.push(tagValue(payload, 'partner_type', PARTNER_TYPES, before, 'invalid_partner_type'));
   }
   if (payload.grid_type !== undefined) {
     sets.push('grid_type = ?');
@@ -616,8 +624,8 @@ async function updateCustomerStatus(db, id, payload, user) {
 async function getCustomerOrders(db, id, user) {
   const [rows] = await db.query(
     `SELECT id, code, store_id, name, phone, email, telegram, whatsapp, wechat, address, source,
-            status, tier, tier_name, tier_updated_at, total_won_amount,
-            customer_type, grid_type, risk_level, owner_user_id, owner_user_name,
+            status, tier, tier_name, tier_updated_at, total_won_amount, order_count, order_amount,
+            customer_type, partner_type, grid_type, risk_level, owner_user_id, owner_user_name,
             created_by, created_by_name, remark, created_at, updated_at
      FROM customers WHERE id = ? LIMIT 1`,
     [id]
@@ -684,6 +692,8 @@ function levelStatus(value, fallback = 'active') {
 
 // 客户价值分层：按累计成交额自动计算，销售不可手工指定
 const CUSTOMER_TYPES = ['residential', 'commercial'];
+// 客户合作类型：无 / 其他光伏安装商 / 经销商
+const PARTNER_TYPES = ['none', 'installer', 'dealer'];
 const GRID_TYPES = ['on_grid', 'off_grid', 'hybrid'];
 const RISK_LEVELS = ['low', 'medium', 'high'];
 
@@ -694,30 +704,33 @@ const CUSTOMER_TIERS = {
   dormant: '沉睡客户',
 };
 
-/** 累计成交额 → 客户价值分层 */
-function tierOfAmount(amount) {
+/** 订单量与订单总额 → 客户重要性分层（同时满足任一条件即升级） */
+function tierOfAmount(amount, orderCount = 0) {
   const total = Number(amount) || 0;
-  if (total >= 100000) return 'strategic';
-  if (total >= 30000) return 'key';
-  if (total > 0) return 'normal';
+  const count = Number(orderCount) || 0;
+  if (total >= 100000 || count >= 10) return 'strategic';
+  if (total >= 30000 || count >= 5) return 'key';
+  if (count >= 1 || total > 0) return 'normal';
   return 'dormant';
 }
 
-/** 按商机成交记录重算客户累计成交额与分层，成交/退款后调用。 */
+/** 按订单记录重算客户订单量、订单总额与重要性分层，订单新增/作废后调用。 */
 async function recomputeCustomerTier(conn, customerId) {
   const [[row]] = await conn.query(
-    `SELECT COALESCE(SUM(won_amount), 0) AS amount
-     FROM prospects WHERE customer_id = ? AND status = 'won'`,
+    `SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS amount
+     FROM sales_orders WHERE customer_id = ? AND status <> 'cancelled'`,
     [customerId]
   );
+  const count = Number(row.cnt) || 0;
   const amount = Number(row.amount) || 0;
-  const tier = tierOfAmount(amount);
+  const tier = tierOfAmount(amount, count);
   await conn.query(
-    `UPDATE customers SET total_won_amount = ?, tier = ?, tier_name = ?, tier_updated_at = NOW()
+    `UPDATE customers SET order_count = ?, order_amount = ?, total_won_amount = ?,
+       tier = ?, tier_name = ?, tier_updated_at = NOW()
      WHERE id = ?`,
-    [amount, tier, CUSTOMER_TIERS[tier], customerId]
+    [count, amount, amount, tier, CUSTOMER_TIERS[tier], customerId]
   );
-  return { total_won_amount: amount, tier, tier_name: CUSTOMER_TIERS[tier] };
+  return { order_count: count, order_amount: amount, tier, tier_name: CUSTOMER_TIERS[tier] };
 }
 
 /** 线索问卷总分 → 线索质量分级（与商机等级口径一致：80/60/40） */
@@ -727,6 +740,33 @@ function quizGradeOf(total) {
   if (score >= 60) return 'B';
   if (score >= 40) return 'C';
   return 'D';
+}
+
+// 线索资料完善度：用于判断是否达到转商机要求
+const LEAD_INFO_RULES = [
+  { label: '联系人', weight: 25, ok: (lead) => Boolean(String(lead.contact_name || '').trim()) },
+  {
+    label: '联系方式',
+    weight: 20,
+    ok: (lead) => [lead.phone, lead.telegram, lead.whatsapp, lead.wechat]
+      .some((value) => Boolean(String(value || '').trim())),
+  },
+  { label: '意向描述（至少 5 个字）', weight: 25, ok: (lead) => String(lead.intent || '').trim().length >= 5 },
+  { label: '来源', weight: 10, ok: (lead) => Boolean(lead.source) },
+  { label: '负责人', weight: 10, ok: (lead) => Boolean(lead.owner_user_id) },
+  { label: '备注', weight: 10, ok: (lead) => Boolean(String(lead.remark || '').trim()) },
+  { label: '状态需设为已合格', weight: 0, ok: (lead) => lead.status === 'qualified' },
+];
+
+/** 计算线索完整度、缺失项与是否可转商机。 */
+function leadCompleteness(lead) {
+  let score = 0;
+  const missing = [];
+  for (const rule of LEAD_INFO_RULES) {
+    if (rule.ok(lead)) score += rule.weight;
+    else missing.push(rule.label);
+  }
+  return { completeness: score, missing_fields: missing, convertible: missing.length === 0 };
 }
 
 function tagValue(payload, field, allowed, before, errorCode) {
@@ -1083,7 +1123,8 @@ async function createLead(db, payload, user) {
   const remark = str(payload.remark, { max: 500 });
   const source = leadSourceOf(payload);
   const isClerk = user.role === 'store_clerk';
-  const quiz = hasQuizInput(payload) ? quizPayload(payload) : null;
+  // 线索阶段不做问卷：问卷在转商机时填写，用于确定商机等级
+  const quiz = null;
 
   return withTransaction(db, async (conn) => {
     const storeId = await resolveLeadStore(conn, payload.store_id, user);
@@ -1337,6 +1378,17 @@ async function listLeads(db, query, user) {
   if (query.claim_stage) { where.push('l.claim_stage = ?'); params.push(String(query.claim_stage)); }
   if (query.source) { where.push('l.source = ?'); params.push(String(query.source)); }
   if (String(query.unassigned || '') === '1') where.push('l.owner_user_id IS NULL');
+  // 仅看可转商机：资料完整 + 已设为合格 + 已有负责人
+  if (String(query.convertible || '') === '1') {
+    where.push("l.status = 'qualified'");
+    where.push("CHAR_LENGTH(TRIM(COALESCE(l.contact_name, ''))) > 0");
+    where.push(`(CHAR_LENGTH(TRIM(COALESCE(l.phone, ''))) > 0
+      OR CHAR_LENGTH(TRIM(COALESCE(l.telegram, ''))) > 0
+      OR CHAR_LENGTH(TRIM(COALESCE(l.whatsapp, ''))) > 0
+      OR CHAR_LENGTH(TRIM(COALESCE(l.wechat, ''))) > 0)`);
+    where.push("CHAR_LENGTH(TRIM(COALESCE(l.intent, ''))) >= 5");
+    where.push('l.owner_user_id IS NOT NULL');
+  }
   if (query.store_id && isAdmin(user)) { where.push('l.store_id = ?'); params.push(Number(query.store_id)); }
   // 问卷等级 / 总分 / 维度得分筛选
   const quizCond = quizConditions(query, 'l');
@@ -1372,7 +1424,9 @@ async function listLeads(db, query, user) {
      ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
-  return paged(items, total, page, pageSize);
+  // 附带资料完整度与可转商机判断，供列表/详情提示销售完善
+  const decorated = items.map((item) => ({ ...item, ...leadCompleteness(item) }));
+  return paged(decorated, total, page, pageSize);
 }
 
 /** 线索问卷统计：按等级分布 + 各维度平均/最高/最低分，支持等级与维度筛选。 */
@@ -1671,7 +1725,7 @@ async function getLeadDetail(db, id, user) {
     customer = rows[0] || null;
   }
   return {
-    lead: { ...lead, store_name: stores[0] ? stores[0].name : null },
+    lead: { ...lead, store_name: stores[0] ? stores[0].name : null, ...leadCompleteness(lead) },
     followups,
     customer,
     prospect: prospects[0] || null,
@@ -1707,20 +1761,6 @@ async function updateLead(db, id, payload, user) {
   if (payload.intent !== undefined) {
     sets.push('intent = ?');
     params.push(str(payload.intent, { max: 1000, field: 'intent' }));
-  }
-  // 问卷分项得分变化时重新汇总总分，并刷新线索质量分级
-  let quizScoreForProspect;
-  if (hasQuizInput(payload)) {
-    const quiz = quizPayload(payload, lead);
-    for (const field of QUIZ_FIELDS) {
-      sets.push(`${field} = ?`);
-      params.push(quiz[field]);
-    }
-    sets.push('quiz_total = ?');
-    params.push(quiz.quiz_total);
-    sets.push('quiz_grade = ?');
-    params.push(quiz.quiz_complete ? quizGradeOf(quiz.quiz_total) : null);
-    quizScoreForProspect = quiz.quiz_complete ? quiz.quiz_total : null;
   }
   if (payload.status !== undefined) {
     const status = leadStatusOf(payload.status, lead.status);
@@ -1797,15 +1837,6 @@ async function updateLead(db, id, payload, user) {
 
   const updated = await withTransaction(db, async (conn) => {
     await conn.query(`UPDATE leads SET ${sets.join(', ')} WHERE id = ?`, params);
-    // 问卷更新后，已生成的商机等级同步按新的问卷总分重算
-    if (quizScoreForProspect !== undefined) {
-      const level = await resolveProspectLevelByScore(conn, quizScoreForProspect);
-      await conn.query(
-        `UPDATE prospects SET level_id = ?, level_name = ?, level_score = ?, updated_at = NOW()
-         WHERE lead_id = ?`,
-        [level.id, level.name, level.score, lead.id]
-      );
-    }
     // 店长直接分配或线索变更门店后，关闭该线索待审批的认领申请
     if (ownerAssigned || storeChanged) {
       await conn.query(
@@ -3074,7 +3105,7 @@ module.exports = {
   listCustomerLevelChangeRequests, reviewCustomerLevelChangeRequest,
   listCustomerOwnerChangeRequests, reviewCustomerOwnerChangeRequest,
   listProspectLevels, prospectLevelOptions, createProspectLevel, updateProspectLevel, deleteProspectLevel,
-  recomputeCustomerTier,
+  recomputeCustomerTier, leadCompleteness,
   listLeads, listLeadOwners, leadQuizStats, createLead, claimLead, getLeadDetail, updateLead, deleteLead, addLeadFollowup, convertLeadToCustomer,
   reviewLeadClaimRequest,
   listDuplicateArbitrations, reviewDuplicateArbitration,

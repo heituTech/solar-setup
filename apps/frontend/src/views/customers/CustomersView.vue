@@ -67,6 +67,11 @@ const RISK_LEVEL_OPTIONS = [
   { value: 'medium', label: '中风险' },
   { value: 'high', label: '高风险' },
 ];
+const PARTNER_TYPE_OPTIONS = [
+  { value: 'none', label: '普通客户' },
+  { value: 'installer', label: '其他光伏安装商' },
+  { value: 'dealer', label: '经销商' },
+];
 
 // 客户价值分层：按累计成交额自动计算，售前意向分级已移至商机
 const CUSTOMER_TIER = {
@@ -133,6 +138,7 @@ function resetForm(row) {
     address: row?.address || '',
     source: row?.source || 'store',
     customer_type: row?.customer_type || '',
+    partner_type: row?.partner_type || 'none',
     grid_type: row?.grid_type || '',
     risk_level: row?.risk_level || '',
     remark: row?.remark || '',
@@ -530,8 +536,11 @@ onMounted(async () => {
       <el-table-column prop="owner_user_name" :label="$t('所属销售')" min-width="110" sortable="custom">
         <template #default="{ row }">{{ row.owner_user_name || '-' }}</template>
       </el-table-column>
-      <el-table-column prop="total_won_amount" :label="$t('累计成交额')" width="130" align="right" sortable="custom">
-        <template #default="{ row }">${{ Number(row.total_won_amount || 0).toLocaleString() }}</template>
+      <el-table-column prop="order_amount" :label="$t('订单总额')" width="130" align="right" sortable="custom">
+        <template #default="{ row }">${{ Number(row.order_amount || 0).toLocaleString() }}</template>
+      </el-table-column>
+      <el-table-column prop="order_count" :label="$t('订单数')" width="90" align="right" sortable="custom">
+        <template #default="{ row }">{{ row.order_count || 0 }}</template>
       </el-table-column>
       <el-table-column :label="$t('标签')" min-width="200">
         <template #default="{ row }">
@@ -606,6 +615,14 @@ onMounted(async () => {
         <el-form-item :label="$t('电话')">
           <PhoneInput v-model="form.phone" :placeholder="$t('请输入手机号')" />
         </el-form-item>
+        <el-form-item :label="$t('合作类型')">
+          <el-select v-model="form.partner_type" style="width:100%">
+            <el-option
+              v-for="item in PARTNER_TYPE_OPTIONS" :key="item.value"
+              :value="item.value" :label="$t(item.label)"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item :label="$t('客户标签')">
           <div class="tag-selects">
             <el-select v-model="form.customer_type" clearable :placeholder="$t('户用 / 工商业')">
@@ -667,6 +684,13 @@ onMounted(async () => {
             </el-descriptions-item>
             <el-descriptions-item :label="$t('累计成交额')">
               ${{ Number(detail.customer.total_won_amount || 0).toLocaleString() }}
+            </el-descriptions-item>
+            <el-descriptions-item :label="$t('订单数 / 订单总额')">
+              {{ detail.customer.order_count || 0 }}
+              / ${{ Number(detail.customer.order_amount || 0).toLocaleString() }}
+            </el-descriptions-item>
+            <el-descriptions-item :label="$t('合作类型')">
+              {{ $t((PARTNER_TYPE_OPTIONS.find((item) => item.value === detail.customer.partner_type) || {}).label || '普通客户') }}
             </el-descriptions-item>
             <el-descriptions-item :label="$t('所属销售')">{{ detail.customer.owner_user_name || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('标签')">

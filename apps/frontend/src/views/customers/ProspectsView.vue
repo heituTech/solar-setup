@@ -151,6 +151,7 @@ onMounted(async () => {
         <el-option v-for="level in levels" :key="level.id" :value="level.id" :label="level.name" />
       </el-select>
       <el-button @click="load">{{ $t('查询') }}</el-button>
+      <span class="level-hint">{{ $t('商机等级由线索问卷总分自动计算') }}</span>
     </div>
 
     <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)">
@@ -167,7 +168,7 @@ onMounted(async () => {
           <el-tag v-if="row.level_name" size="small" type="success">{{ row.level_name }}</el-tag>
           <span v-else>-</span>
           <span v-if="row.level_score !== null && row.level_score !== undefined" class="level-score">
-            {{ row.level_score }}
+            {{ row.level_score }}{{ $t('分') }}
           </span>
         </template>
       </el-table-column>
@@ -243,4 +244,5 @@ onMounted(async () => {
 <style scoped>
 .page-header { display: flex; align-items: center; justify-content: space-between; }
 .level-score { margin-left: 6px; color: var(--el-text-color-secondary); font-size: 12px; }
+.level-hint { margin-left: 8px; color: var(--el-text-color-secondary); font-size: 12px; }
 </style>

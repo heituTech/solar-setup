@@ -134,7 +134,7 @@ async function remove(row) {
       <el-table-column prop="name" :label="$t('等级名称')" min-width="190" sortable="custom">
         <template #default="{ row }">{{ levelName(row) }}</template>
       </el-table-column>
-      <el-table-column :label="$t('分数区间')" width="110" align="center">
+      <el-table-column :label="$t('问卷分数区间')" width="130" align="center">
         <template #default="{ row }">
           {{ row.min_score !== null && row.min_score !== undefined ? `${row.min_score} - ${row.max_score}` : '-' }}
         </template>
@@ -178,16 +178,17 @@ async function remove(row) {
           <el-input v-model="form.name_km" maxlength="120" />
         </el-form-item>
         <div class="range-row">
-          <el-form-item :label="$t('最低分')">
+          <el-form-item :label="$t('问卷最低分')">
             <el-input-number v-model="form.min_score" :min="0" :max="100" :precision="0" style="width:100%" />
           </el-form-item>
-          <el-form-item :label="$t('最高分')">
+          <el-form-item :label="$t('问卷最高分')">
             <el-input-number v-model="form.max_score" :min="0" :max="100" :precision="0" style="width:100%" />
           </el-form-item>
           <el-form-item :label="$t('响应时长（小时）')">
             <el-input-number v-model="form.response_hours" :min="0" :max="720" :precision="0" style="width:100%" />
           </el-form-item>
         </div>
+        <div class="score-hint">{{ $t('分数区间对应线索问卷总分（0-100），保存后自动重算所有商机等级') }}</div>
         <el-form-item :label="$t('推荐套餐')">
           <el-input v-model="form.recommended_package" placeholder="Pro / Smart / Economic" maxlength="80" />
         </el-form-item>
@@ -230,6 +231,12 @@ async function remove(row) {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0 12px;
+}
+.score-hint {
+  margin: -8px 0 14px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
 }
 /* 等级描述完整展示，超长自动换行 */
 :deep(.el-table .col-desc .cell) {

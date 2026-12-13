@@ -15,41 +15,9 @@ const {
   isAdmin, prospectFilter, canAccessProspect, assertProspectWritable, assertLeadWritable,
 } = require('../common/scope');
 const { recomputeCustomerTier } = require('./service');
+const { resolveProspectLevelByScore } = require('./level');
 
 const PROSPECT_STATUS = ['in_progress', 'quoted', 'negotiating', 'won', 'lost', 'on_hold'];
-
-// 商机价值分：金额 0-50 + 阶段 0-50，总分 100，对应商机等级字典的分数区间
-function prospectValueScore({ expected_amount, won_amount, status }) {
-  const amount = Math.max(Number(expected_amount) || 0, Number(won_amount) || 0);
-  let amountScore = 0;
-  if (amount >= 100000) amountScore = 50;
-  else if (amount >= 50000) amountScore = 40;
-  else if (amount >= 20000) amountScore = 30;
-  else if (amount >= 5000) amountScore = 20;
-  else if (amount > 0) amountScore = 10;
-  const stageScore = {
-    won: 50, negotiating: 35, quoted: 25, in_progress: 15, on_hold: 5, lost: 0,
-  }[status] || 0;
-  return amountScore + stageScore;
-}
-
-async function resolveProspectLevelByScore(db, score) {
-  const [rows] = await db.query(
-    `SELECT id, name FROM prospect_levels
-     WHERE status = 'active' AND min_score IS NOT NULL AND max_score IS NOT NULL
-       AND ? BETWEEN min_score AND max_score
-     ORDER BY min_score DESC LIMIT 1`,
-    [score]
-  );
-  return rows[0] ? { id: rows[0].id, name: rows[0].name } : { id: null, name: null };
-}
-
-/** 按商机金额与阶段计算等级，返回价值分与等级。 */
-async function prospectLevelFor(db, prospect) {
-  const score = prospectValueScore(prospect);
-  const level = await resolveProspectLevelByScore(db, score);
-  return { score, level };
-}
 
 function prospectStatusOf(value, fallback = null) {
   const status = str(value, { max: 30 });
@@ -88,7 +56,7 @@ async function qualifyLead(db, leadId, payload, user) {
     if (arbitration.length) fail('duplicate_arbitration_pending', 409, { arbitration_id: Number(arbitration[0].id) });
 
     const amount = money(payload.expected_amount, 0);
-    const levelInfo = await prospectLevelFor(conn, { expected_amount: amount, status: 'in_progress' });
+    const levelInfo = await resolveProspectLevelByScore(conn, lead.quiz_total);
     const prospectNo = await nextCode(conn, 'prospect', 'PS', { width: 4 });
     const [inserted] = await conn.query(
       `INSERT INTO prospects
@@ -98,7 +66,7 @@ async function qualifyLead(db, leadId, payload, user) {
        VALUES (?,?,?,?,?,?,?,?,'in_progress',?,?,?,?,?,?,NOW(),?,?)`,
       [prospectNo, lead.id, lead.customer_id || null, lead.store_id, lead.contact_name,
         lead.phone || null, str(payload.email, { max: 120 }), lead.source,
-        levelInfo.level.id, levelInfo.level.name, levelInfo.score,
+        levelInfo.id, levelInfo.name, levelInfo.score,
         lead.owner_user_id, lead.owner_user_name, amount,
         user.id, user.name]
     );
@@ -228,18 +196,6 @@ async function updateProspect(db, id, payload, user) {
     sets.push('owner_user_id = ?', 'owner_user_name = ?');
     params.push(owner.id, owner.name);
   }
-  // 金额或阶段变化时重算商机等级
-  if (sets.length) {
-    const nextExpected = payload.expected_amount !== undefined
-      ? money(payload.expected_amount, 0) : prospect.expected_amount;
-    const nextStatus = payload.status !== undefined
-      ? prospectStatusOf(payload.status, prospect.status) : prospect.status;
-    const levelInfo = await prospectLevelFor(db, {
-      expected_amount: nextExpected, won_amount: prospect.won_amount, status: nextStatus,
-    });
-    sets.push('level_id = ?', 'level_name = ?', 'level_score = ?');
-    params.push(levelInfo.level.id, levelInfo.level.name, levelInfo.score);
-  }
   if (!sets.length && !adminWin) badRequest('nothing_to_update');
   if (sets.length) {
     params.push(prospect.id);
@@ -331,15 +287,11 @@ async function winProspect(db, id, payload, user) {
     const wonAmount = payload.won_amount !== undefined
       ? money(payload.won_amount, 0)
       : money(current.quoted_amount || current.expected_amount, 0);
-    // 成交后商机等级按成交金额与已成交阶段重算，客户价值分层按累计成交额刷新
-    const levelInfo = await prospectLevelFor(conn, {
-      expected_amount: current.expected_amount, won_amount: wonAmount, status: 'won',
-    });
+    // 商机等级由线索问卷总分维护，成交不改变等级；此处只刷新客户价值分层
     await conn.query(
       `UPDATE prospects SET status = 'won', customer_id = ?, won_amount = ?,
-         level_id = ?, level_name = ?, level_score = ?,
          won_at = NOW(), updated_at = NOW() WHERE id = ?`,
-      [customerId, wonAmount, levelInfo.level.id, levelInfo.level.name, levelInfo.score, current.id]
+      [customerId, wonAmount, current.id]
     );
     await recomputeCustomerTier(conn, customerId);
     if (current.lead_id) {

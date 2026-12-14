@@ -498,6 +498,7 @@ export default {
   谈判中: 'Negotiating',
   已成交: 'Won',
   已流失: 'Lost',
+  流失: 'Mark Lost',
   暂缓: 'On Hold',
   待安装: 'Pending Installation',
   已安装: 'Installed',
@@ -538,6 +539,14 @@ export default {
   暂缓原因: 'On-hold reason',
   标记流失: 'Mark Lost',
   流失原因: 'Lost reason',
+  商机等级: 'Prospect Level',
+  请填写等级名称: 'Please enter a level name',
+  等级名称已存在: 'Level name already exists',
+  '确认删除等级「{name}」？删除后不可恢复。': 'Delete level "{name}"? This cannot be undone.',
+  删除等级: 'Delete Level',
+  '该等级已被商机使用，无法删除': 'This level is used by prospects and cannot be deleted',
+  '等级名称 / 描述 / 编码': 'Level Name / Description / Code',
+  '例如：A级高价值商机': 'e.g. Grade A High-Value Opportunity',
   确认: 'Confirm',
 
   // 客户退款

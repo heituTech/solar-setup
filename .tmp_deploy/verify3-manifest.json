@@ -1,0 +1,53 @@
+{
+  "orderId": 15,
+  "out": [
+    {
+      "name": "系统管理员入库 200",
+      "ok": true
+    },
+    {
+      "name": "仓库管理员入库 200",
+      "ok": true
+    },
+    {
+      "name": "店员入库应 403",
+      "ok": true
+    },
+    {
+      "name": "套餐不能直接入库（product_not_stockable）",
+      "ok": true
+    },
+    {
+      "name": "组合不能直接入库（product_not_stockable）",
+      "ok": true
+    },
+    {
+      "name": "入库后最小单元产品库存可见",
+      "ok": true
+    },
+    {
+      "name": "套餐组件库存不足时开单被拦截",
+      "ok": true
+    },
+    {
+      "name": "补齐组件库存（24/32/34/35）",
+      "ok": true
+    },
+    {
+      "name": "套餐开单成功并按最小单元扣减",
+      "ok": true
+    },
+    {
+      "name": "出库流水记录为 sales_order 引用",
+      "ok": true
+    },
+    {
+      "name": "超大数量开单被拦截",
+      "ok": true
+    },
+    {
+      "name": "作废订单回补组件库存",
+      "ok": false
+    }
+  ]
+}

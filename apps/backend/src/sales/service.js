@@ -17,6 +17,16 @@ const inventoryService = require('../inventory/service');
 const includesCancelled = (query = {}) =>
   ['1', 'true', 'yes'].includes(String(query.include_cancelled || '').toLowerCase());
 
+/** package_components 写入前是 JSON 字符串，从库里读出时已是对象，两种形态都要兼容 */
+function expandComponents(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    try { return JSON.parse(raw); } catch { return []; }
+  }
+  return [];
+}
+
 async function listOrders(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
   const filter = storeFilter(user, 'o.store_id');
@@ -127,7 +137,7 @@ async function createOrder(db, payload, user) {
   const stockItems = [];
   for (const line of lines) {
     if (line.item_type === 'service') continue;
-    const components = line.package_components ? JSON.parse(line.package_components) : [];
+    const components = line.package_components ? expandComponents(line.package_components) : [];
     if (components.length) {
       for (const component of components) {
         if (component.product_type === 'service') continue;
@@ -423,7 +433,7 @@ async function cancelOrder(db, id, user) {
       const [items] = await conn.query('SELECT * FROM sales_order_items WHERE order_id = ?', [id]);
       const restoreItems = [];
       for (const item of items) {
-        const components = item.package_components ? JSON.parse(item.package_components) : [];
+        const components = expandComponents(item.package_components);
         if (components.length) {
           for (const component of components) {
             if (component.product_type === 'service') continue;

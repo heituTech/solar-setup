@@ -5,7 +5,12 @@ import { get, post, patch, put } from '@/api/client';
 import { money } from '@/utils/format';
 import { askSyncSalePrice } from '@/utils/pricing';
 import { t } from '@/i18n';
+import { useAuthStore } from '@/stores/auth';
 import ScrollTable from '@/components/ScrollTable.vue';
+
+const auth = useAuthStore();
+// 产品主数据维护仅系统管理员；店长/店员只读查看，且接口层已对非管理员隐藏成本
+const canMaintain = computed(() => auth.role === 'admin');
 
 const active = ref('products');
 const options = ref({ suppliers: [], product_categories: [], products: [] });
@@ -542,10 +547,12 @@ onMounted(loadOptions);
   <div class="page">
     <div class="page-header">
       <div class="page-title">{{ $t('产品主数据（PDM）') }}</div>
-      <el-button v-if="active === 'products'" type="primary" @click="openProductCreate('material')">+ {{ $t('新增产品') }}</el-button>
-      <el-button v-else-if="active === 'services'" type="primary" @click="openProductCreate('service')">+ {{ $t('新增服务') }}</el-button>
-      <el-button v-else-if="active === 'packages'" type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>
-      <el-button v-else type="primary" @click="openComboCreate">+ {{ $t('新增产品组合') }}</el-button>
+      <template v-if="canMaintain">
+        <el-button v-if="active === 'products'" type="primary" @click="openProductCreate('material')">+ {{ $t('新增产品') }}</el-button>
+        <el-button v-else-if="active === 'services'" type="primary" @click="openProductCreate('service')">+ {{ $t('新增服务') }}</el-button>
+        <el-button v-else-if="active === 'packages'" type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>
+        <el-button v-else type="primary" @click="openComboCreate">+ {{ $t('新增产品组合') }}</el-button>
+      </template>
     </div>
 
     <el-tabs v-model="active" type="border-card">
@@ -582,7 +589,7 @@ onMounted(loadOptions);
         <el-table-column prop="sale_price" :label="$t('售价')" min-width="110" align="right" sortable="custom">
           <template #default="{ row }">{{ money(row.sale_price) }}</template>
         </el-table-column>
-        <el-table-column prop="cost_price" :label="$t('成本')" min-width="110" align="right" sortable="custom">
+        <el-table-column v-if="canMaintain" prop="cost_price" :label="$t('成本')" min-width="110" align="right" sortable="custom">
           <template #default="{ row }">{{ money(row.cost_price) }}</template>
         </el-table-column>
         <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
@@ -592,7 +599,7 @@ onMounted(loadOptions);
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
+        <el-table-column v-if="canMaintain" :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="openProductEdit(row)">{{ $t('编辑') }}</el-button>
             <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="toggleProduct(row)">
@@ -619,13 +626,13 @@ onMounted(loadOptions);
         <el-table-column prop="name" :label="$t('套餐名称')" min-width="200" sortable="custom" />
         <el-table-column prop="spec" :label="$t('包含组件')" min-width="260" show-overflow-tooltip />
         <el-table-column prop="component_count" :label="$t('组件数')" width="90" align="center" />
-        <el-table-column :label="$t('套餐成本')" min-width="120" align="right">
+        <el-table-column v-if="canMaintain" :label="$t('套餐成本')" min-width="120" align="right">
           <template #default="{ row }">{{ money(row.bom_cost) }}</template>
         </el-table-column>
         <el-table-column prop="sale_price" :label="$t('套餐售价')" min-width="120" align="right" sortable="custom">
           <template #default="{ row }">{{ money(row.sale_price) }}</template>
         </el-table-column>
-        <el-table-column :label="$t('毛利率')" min-width="100" align="right">
+        <el-table-column v-if="canMaintain" :label="$t('毛利率')" min-width="100" align="right">
           <template #default="{ row }">{{ row.margin }}%</template>
         </el-table-column>
         <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
@@ -635,7 +642,7 @@ onMounted(loadOptions);
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
+        <el-table-column v-if="canMaintain" :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="openPackageEdit(row)">{{ $t('编辑') }}</el-button>
             <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="togglePackage(row)">
@@ -662,7 +669,7 @@ onMounted(loadOptions);
         <el-table-column prop="name" :label="$t('组合名称')" min-width="200" sortable="custom" />
         <el-table-column prop="spec" :label="$t('包含组件')" min-width="260" show-overflow-tooltip />
         <el-table-column prop="component_count" :label="$t('成员数')" width="90" align="center" />
-        <el-table-column :label="$t('组合成本')" min-width="120" align="right">
+        <el-table-column v-if="canMaintain" :label="$t('组合成本')" min-width="120" align="right">
           <template #default="{ row }">{{ money(row.bom_cost) }}</template>
         </el-table-column>
         <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
@@ -672,7 +679,7 @@ onMounted(loadOptions);
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
+        <el-table-column v-if="canMaintain" :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="openComboEdit(row)">{{ $t('编辑') }}</el-button>
             <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="toggleCombo(row)">

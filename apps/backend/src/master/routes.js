@@ -1,11 +1,25 @@
 'use strict';
 
 const { roles } = require('../common/auth');
+const { isAdmin } = require('../common/scope');
 const { actorOf } = require('../common/http');
 const service = require('./service');
 
 async function listOptions(ctx) {
-  ctx.body = await service.options(ctx.app.db);
+  const body = await service.options(ctx.app.db);
+  // 产品成本仅系统管理员可见：下拉选项对其他角色剥离进价
+  if (!isAdmin(ctx.state.user)) {
+    for (const key of ['products', 'packages']) {
+      if (Array.isArray(body[key])) {
+        body[key] = body[key].map((item) => {
+          const clone = { ...item };
+          delete clone.cost_price;
+          return clone;
+        });
+      }
+    }
+  }
+  ctx.body = body;
 }
 
 async function list(ctx) {

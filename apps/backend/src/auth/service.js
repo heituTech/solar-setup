@@ -162,6 +162,18 @@ async function update(db, id, payload, actor) {
 
   const sets = [];
   const params = [];
+  if (payload.username !== undefined) {
+    const username = str(payload.username, { required: true, max: 60, field: 'username' });
+    if (!/^[a-zA-Z0-9_.-]{3,60}$/.test(username)) badRequest('invalid_username');
+    if (String(before.username).toLowerCase() === 'admin' && username !== before.username) {
+      badRequest('cannot_modify_protected_account');
+    }
+    const [exists] = await db.query(
+      'SELECT id FROM users WHERE username = ? AND id <> ? LIMIT 1', [username, id]
+    );
+    if (exists.length) conflict('username_exists');
+    sets.push('username = ?'); params.push(username);
+  }
   if (payload.name !== undefined) {
     const name = str(payload.name, { required: true, max: 80, field: 'name' });
     sets.push('name = ?'); params.push(name);

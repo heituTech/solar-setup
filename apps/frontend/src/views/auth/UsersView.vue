@@ -79,7 +79,6 @@ async function save() {
     }
     if (editingId.value) {
       if (!payload.password) delete payload.password;
-      delete payload.username;
       await patch(`/auth/users/${editingId.value}`, payload);
     } else {
       delete payload.status;
@@ -92,6 +91,9 @@ async function save() {
     const map = {
       role_required: t('请选择角色'), store_required: t('请选择门店'), store_not_found: t('请选择门店'),
       engineer_stores_required: t('请选择服务门店'),
+      username_required: t('请输入登录账号'), username_exists: t('登录账号已存在'),
+      invalid_username: t('登录账号需为 3-60 位字母、数字或 _ . -'),
+      cannot_modify_protected_account: t('admin 账号不可修改登录账号'),
     };
     ElMessage.error(map[error.code] || error.message || t('保存失败'));
   }
@@ -245,7 +247,7 @@ onMounted(async () => { options.value = await get('/master/options'); });
 
     <el-dialog v-model="dialog" :title="editingId ? $t('编辑账号') : $t('新增账号')" width="520px">
       <el-form label-width="90px">
-        <el-form-item :label="$t('账号')" required><el-input v-model="form.username" :disabled="Boolean(editingId)" /></el-form-item>
+        <el-form-item :label="$t('账号')" required><el-input v-model="form.username" /></el-form-item>
         <el-form-item :label="$t('密码')" :required="!editingId">
           <el-input v-model="form.password" type="password" show-password :placeholder="editingId ? $t('留空表示不修改') : $t('至少 6 位')" />
         </el-form-item>

@@ -476,6 +476,72 @@ async function lowStock(db, user) {
 }
 
 /**
+ * 公司仓库概览：库存规模、预警、待发料领料单与今日出入库。
+ * 仓库角色关注实物库存与发料，不返回销售、收款、项目营销类数据。
+ */
+async function warehouseOverview(db, user) {
+  const filter = storeFilter(user, 'st.store_id');
+  const stockWhere = filter.sql ? `WHERE ${filter.sql}` : '';
+  const [[stockRow]] = await db.query(
+    `SELECT COUNT(*) AS sku_count, COALESCE(SUM(st.qty), 0) AS total_qty,
+            COALESCE(SUM(st.qty * st.cost_price), 0) AS value
+     FROM stocks st ${stockWhere}`, filter.params
+  );
+  const lowItems = await lowStock(db, user);
+
+  // 待发料：已提交待审批 + 已审批未出库
+  const issueWhere = ["i.status IN ('pending', 'approved')"];
+  const issueParams = [];
+  const issueFilter = storeFilter(user, 'i.store_id');
+  if (issueFilter.sql) { issueWhere.push(issueFilter.sql); issueParams.push(...issueFilter.params); }
+  const [[issueCount]] = await db.query(
+    `SELECT COUNT(*) AS total FROM material_issues i WHERE ${issueWhere.join(' AND ')}`, issueParams
+  );
+  const [issueItems] = await db.query(
+    `SELECT i.id, i.issue_no, i.status, i.created_at,
+            p.project_no, p.customer_name, s.name AS store_name
+     FROM material_issues i
+     LEFT JOIN projects p ON p.id = i.project_id
+     LEFT JOIN stores s ON s.id = i.store_id
+     WHERE ${issueWhere.join(' AND ')} ORDER BY i.id DESC LIMIT 5`, issueParams
+  );
+
+  // 今日出入库笔数
+  const moveFilter = storeFilter(user, 'm.store_id');
+  const todayWhere = ['DATE(m.created_at) = CURDATE()'];
+  const todayParams = [];
+  if (moveFilter.sql) { todayWhere.push(moveFilter.sql); todayParams.push(...moveFilter.params); }
+  const [todayRows] = await db.query(
+    `SELECT m.type, COUNT(*) AS total FROM stock_movements m
+     WHERE ${todayWhere.join(' AND ')} GROUP BY m.type`, todayParams
+  );
+  const movementsToday = { in_count: 0, out_count: 0, return_count: 0, adjust_count: 0 };
+  for (const row of todayRows) movementsToday[`${row.type}_count`] = Number(row.total);
+
+  const recentWhere = moveFilter.sql ? `WHERE ${moveFilter.sql}` : '';
+  const [recent] = await db.query(
+    `SELECT m.id, m.type, m.qty, m.after_qty, m.created_at, m.operator_name, m.remark,
+            p.code AS product_code, p.name AS product_name, p.unit, s.name AS store_name
+     FROM stock_movements m
+     JOIN products p ON p.id = m.product_id
+     LEFT JOIN stores s ON s.id = m.store_id
+     ${recentWhere} ORDER BY m.id DESC LIMIT 5`, moveFilter.params
+  );
+
+  return {
+    stocks: {
+      sku_count: Number(stockRow.sku_count),
+      total_qty: Number(stockRow.total_qty),
+      value: Math.round(Number(stockRow.value) * 100) / 100,
+    },
+    low_stock: { total: lowItems.length, items: lowItems.slice(0, 5) },
+    pending_issues: { total: Number(issueCount.total), items: issueItems },
+    movements_today: movementsToday,
+    recent_movements: recent,
+  };
+}
+
+/**
  * 销售出库：按最小单元产品扣减门店库存并记录流水。
  * 调用方需先把套餐/组合展开为组件（服务类不占库存），库存不足则整体拦截。
  */
@@ -550,5 +616,5 @@ async function restoreForSale(conn, { storeId, items, refType, refId, remark, us
 
 module.exports = {
   listStocks, adjustStock, checkAvailability, listIssues, createIssue, approveIssue, rejectIssue, issueOut,
-  returnMaterials, listMovements, lowStock, deductForSale, restoreForSale,
+  returnMaterials, listMovements, lowStock, warehouseOverview, deductForSale, restoreForSale,
 };

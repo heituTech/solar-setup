@@ -975,6 +975,11 @@ async function dashboard(ctx) {
     ctx.body = { engineer: { ...overview, service_orders: serviceOrders } };
     return;
   }
+  // 公司仓库概览：只返回库存、待发料与出入库，不返回销售、收款与项目营销数据
+  if (user.role === 'warehouse') {
+    ctx.body = { warehouse: await inventoryService.warehouseOverview(ctx.app.db, user) };
+    return;
+  }
   const [statuses, sales, receipts, lowStock, outstanding] = await Promise.all([
     projectService.statusSummary(ctx.app.db, user),
     require('../sales/service').todaySummary(ctx.app.db, user),

@@ -15,6 +15,8 @@ const notificationService = require('../notification/service');
 
 const storeTeam = roles('store_manager', 'store_clerk');
 const managers = roles('store_manager');
+// 离职移交：店长处理本店，系统管理员可跨店处理
+const handoverManagers = roles('store_manager', 'admin');
 const surveyTeam = roles('store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer');
 const captains = roles('construction_captain');
 
@@ -1034,7 +1036,7 @@ function mount(router, app) {
 
   // 线索：门店/负责人数据权限；跟进记录 + 转客户
   router.get('/pv/api/erp/project/leads', app.auth, storeTeam, listLeads);
-  router.get('/pv/api/erp/project/leads/owners', app.auth, storeTeam, listLeadOwners);
+  router.get('/pv/api/erp/project/leads/owners', app.auth, roles('store_manager', 'store_clerk', 'admin'), listLeadOwners);
   router.get('/pv/api/erp/project/leads/quiz-stats', app.auth, storeTeam, leadQuizStats);
   router.post('/pv/api/erp/project/leads', app.auth, storeTeam, createLead);
   router.post('/pv/api/erp/project/leads/:id/claim', app.auth, roles('store_manager', 'store_clerk'), claimLead);
@@ -1059,8 +1061,8 @@ function mount(router, app) {
   router.post('/pv/api/erp/project/lead-duplicate-arbitrations/:id/allow', app.auth, managers, reviewDuplicateArbitration('independent'));
 
   // 销售离职移交：未完成线索/商机与在服务客户批量转给同店接任销售
-  router.get('/pv/api/erp/project/user-handover/:userId', app.auth, managers, getUserHandoverSummary);
-  router.post('/pv/api/erp/project/user-handover', app.auth, managers, transferUserOwnership);
+  router.get('/pv/api/erp/project/user-handover/:userId', app.auth, handoverManagers, getUserHandoverSummary);
+  router.post('/pv/api/erp/project/user-handover', app.auth, handoverManagers, transferUserOwnership);
 
   // 商机：同门店可读，店员仅本人可写，成交自动转客户
   router.get('/pv/api/erp/project/prospects', app.auth, storeTeam, listProspects);

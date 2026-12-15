@@ -1,5 +1,5 @@
 {
-  "orderId": 15,
+  "orderId": null,
   "out": [
     {
       "name": "系统管理员入库 200",
@@ -23,11 +23,11 @@
     },
     {
       "name": "入库后最小单元产品库存可见",
-      "ok": true
+      "ok": false
     },
     {
       "name": "套餐组件库存不足时开单被拦截",
-      "ok": true
+      "ok": false
     },
     {
       "name": "补齐组件库存（24/32/34/35）",
@@ -35,7 +35,7 @@
     },
     {
       "name": "套餐开单成功并按最小单元扣减",
-      "ok": true
+      "ok": false
     },
     {
       "name": "出库流水记录为 sales_order 引用",

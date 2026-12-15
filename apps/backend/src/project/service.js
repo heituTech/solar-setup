@@ -12,6 +12,7 @@ const {
 } = require('../common/scope');
 const pdmService = require('../pdm/service');
 const stages = require('./stages');
+const commissionService = require('./commission-service');
 
 /** 项目工单状态机（顺序即主链路） */
 const STATUS = {
@@ -29,9 +30,6 @@ const STATUS = {
   CLOSED: 'closed',                   // 已闭环
   CANCELLED: 'cancelled',             // 已作废（软删除）
 };
-
-// 仅签约前的工单允许作废，已签约/已收款需走退款或由管理员处理
-const CANCELLABLE_STATUS = [STATUS.CREATED, STATUS.SURVEYING, STATUS.SURVEYED, STATUS.QUOTED];
 
 /** 列表查询是否显式要求包含已作废数据 */
 const includesCancelled = (query = {}) =>
@@ -4963,30 +4961,6 @@ async function engineerOverview(db, user) {
   };
 }
 
-/**
- * 作废项目工单（软删除）：店长可作废任意在售工单，店员仅能作废自己创建的工单；
- * 仅签约前、且未发生收款时可作废，避免财务凭证与作废工单脱节。
- */
-async function cancelProject(db, id, payload = {}, user) {
-  const project = await getProject(db, id, user);
-  if (!CANCELLABLE_STATUS.includes(project.status)) {
-    fail('project_cannot_cancel', 409, { current: project.status });
-  }
-  if (user.role === 'store_clerk' && Number(project.created_by) !== Number(user.id)) {
-    fail('project_cancel_forbidden', 403);
-  }
-  const [[receiptRow]] = await db.query('SELECT COUNT(*) AS total FROM receipts WHERE project_id = ?', [id]);
-  if (Number(receiptRow.total)) fail('project_cancel_has_payment', 409);
-  const reason = str(payload.reason, { max: 200 });
-  await db.query('UPDATE projects SET status = ? WHERE id = ?', [STATUS.CANCELLED, id]);
-  await record(db, {
-    module: 'project', entity: 'project', entityId: id, action: 'cancel',
-    actor: { id: user.id, name: user.name },
-    before: { status: project.status }, after: { status: STATUS.CANCELLED, reason },
-  });
-  return { id: Number(id), status: STATUS.CANCELLED };
-}
-
 /** 硬删除时随工单一起清理的关联表（均含 project_id，无外键约束，需显式级联） */
 const PROJECT_CHILD_TABLES = [
   'acceptances', 'construction_logs', 'constructions', 'contracts', 'electrical_quotes',
@@ -5000,16 +4974,358 @@ const PROJECT_CHILD_TABLES = [
   'warranties', 'warranty_claims',
 ];
 
-/**
- * 硬删除项目工单：仅系统管理员，无状态与关联数据限制。
- * 删除时级联清理该工单的全部业务数据（报价、合同、收款、领料、施工、验收、售后等），不可恢复。
- */
-async function deleteProject(db, id, user) {
-  if (!isAdmin(user)) fail('project_delete_forbidden', 403);
-  const [rows] = await db.query('SELECT * FROM projects WHERE id = ? LIMIT 1', [id]);
-  if (!rows.length) notFound('project_not_found');
-  const project = rows[0];
+const OPERATION_EARLY_STATUS = [STATUS.CREATED, STATUS.SURVEYING, STATUS.SURVEYED, STATUS.QUOTED];
+const operationItem = (code, message, params) => ({ code, message, ...(params ? { params } : {}) });
+
+function assertProjectOperationRole(action, project, user) {
+  if (action === 'delete') {
+    if (!isAdmin(user)) fail('project_delete_forbidden', 403);
+    return;
+  }
+  if (!['store_manager', 'store_clerk'].includes(user.role)) fail('project_cancel_forbidden', 403);
+  if (user.role === 'store_clerk') {
+    const salesUserId = project.sales_user_id || project.created_by;
+    if (Number(salesUserId) !== Number(user.id)) fail('project_cancel_forbidden', 403);
+  }
+}
+
+function operationRemark(payload) {
+  const remark = str(payload.remark, { required: true, max: 500, field: 'remark' });
+  if (remark.length < 5) badRequest('remark_too_short');
+  return remark;
+}
+
+function assertOperationConfirmation(action, payload, project) {
+  if (payload.risk_confirmed !== true) badRequest('risk_confirmation_required');
+  if (action === 'delete' && String(payload.confirm_project_no || '').trim() !== project.project_no) {
+    badRequest('project_no_confirmation_mismatch');
+  }
+}
+
+async function projectChildCounts(db, projectId) {
+  const [rows] = await db.query(
+    `SELECT ${PROJECT_CHILD_TABLES.map((table) =>
+      `(SELECT COUNT(*) FROM ${table} WHERE project_id = ?) AS \`${table}\``
+    ).join(',\n')}`,
+    PROJECT_CHILD_TABLES.map(() => projectId)
+  );
+  return Object.fromEntries(Object.entries(rows[0]).map(([key, value]) => [key, Number(value) || 0]));
+}
+
+/** 汇总资金、库存、交付与售后依赖，形成删除/作废共用的决策树。 */
+async function evaluateProjectOperation(db, project, action, user) {
+  if (!['cancel', 'delete'].includes(action)) badRequest('invalid_project_operation');
+  assertProject(user, project);
+  assertProjectOperationRole(action, project, user);
+  const projectId = Number(project.id);
+  const counts = await projectChildCounts(db, projectId);
+  const [orders] = project.sales_order_id
+    ? await db.query('SELECT * FROM sales_orders WHERE id = ? LIMIT 1', [project.sales_order_id])
+    : [[]];
+  const order = orders[0] || null;
+
+  const receiptWhere = ['project_id = ?'];
+  const receiptParams = [projectId];
+  if (order) { receiptWhere.push('sales_order_id = ?'); receiptParams.push(order.id); }
+  const [[receipts]] = await db.query(
+    `SELECT COUNT(*) AS total, COALESCE(SUM(amount), 0) AS amount
+     FROM receipts WHERE ${receiptWhere.join(' OR ')}`,
+    receiptParams
+  );
+  const [[refunds]] = order ? await db.query(
+    `SELECT COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN status = 'completed' THEN amount ELSE 0 END), 0) AS completed_amount,
+            COALESCE(SUM(CASE WHEN status IN ('pending_manager','pending_admin') THEN 1 ELSE 0 END), 0) AS pending
+     FROM customer_refunds WHERE order_id = ?`,
+    [order.id]
+  ) : [[{ total: 0, completed_amount: 0, pending: 0 }]];
+  const [[salesStock]] = order ? await db.query(
+    "SELECT COUNT(*) AS total FROM stock_movements WHERE ref_type = 'sales_order' AND ref_id = ? AND type = 'out'",
+    [order.id]
+  ) : [[{ total: 0 }]];
+  const [[commissions]] = order ? await db.query(
+    `SELECT COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) AS active
+     FROM commission_records WHERE order_id = ?`,
+    [order.id]
+  ) : [[{ total: 0, active: 0 }]];
+  const [[materialOutstanding]] = await db.query(
+    `SELECT COALESCE(SUM(GREATEST(mii.qty - COALESCE(r.returned_qty, 0), 0)), 0) AS qty
+     FROM material_issues mi
+     JOIN material_issue_items mii ON mii.issue_id = mi.id
+     LEFT JOIN (
+       SELECT ref_id, product_id, SUM(qty) AS returned_qty FROM stock_movements
+       WHERE type = 'return' AND ref_type = 'material_return' GROUP BY ref_id, product_id
+     ) r ON r.ref_id = mi.id AND r.product_id = mii.product_id
+     WHERE mi.project_id = ? AND mi.status = 'issued'`,
+    [projectId]
+  );
+  const [[activeRows]] = await db.query(
+    `SELECT
+       (SELECT COUNT(*) FROM material_issues WHERE project_id = ? AND status IN ('draft','pending','approved')) AS open_issues,
+       (SELECT COUNT(*) FROM constructions WHERE project_id = ? AND status = 'in_progress') AS active_constructions,
+       (SELECT COUNT(*) FROM service_requests WHERE project_id = ? AND status NOT IN ('resolved','closed','cancelled')) AS active_requests,
+       (SELECT COUNT(*) FROM service_orders WHERE project_id = ? AND status NOT IN ('completed','closed','cancelled')) AS active_service_orders,
+       (SELECT COUNT(*) FROM warranty_claims WHERE project_id = ? AND status NOT IN ('rejected','settled')) AS active_claims`,
+    [projectId, projectId, projectId, projectId, projectId]
+  );
+  const [[relations]] = project.customer_id ? await db.query(
+    `SELECT (SELECT COUNT(*) FROM leads WHERE customer_id = ?) AS leads,
+            (SELECT COUNT(*) FROM prospects WHERE customer_id = ?) AS prospects`,
+    [project.customer_id, project.customer_id]
+  ) : [[{ leads: 0, prospects: 0 }]];
+
+  const receivedAmount = Math.max(Number(receipts.amount) || 0, Number(order?.paid_amount) || 0);
+  const refundedAmount = Number(refunds.completed_amount) || 0;
+  const outstandingQty = Number(materialOutstanding.qty) || 0;
+  const activeAfterSales = Number(activeRows.active_requests) + Number(activeRows.active_service_orders)
+    + Number(activeRows.active_claims);
+  const businessRecords = Object.values(counts).reduce((total, value) => total + value, 0);
+  const earlyBusinessRecords = [
+    'surveys', 'quotes', 'structural_quotes', 'electrical_quotes', 'project_requirement_sheets',
+    'project_solution_confirmations', 'project_survey_appointments', 'project_compliance_checks',
+    'project_stage_controls', 'project_engineers',
+  ].reduce((total, table) => total + counts[table], 0);
+  const financeTrace = Number(receipts.total) + Number(refunds.total) + counts.receivables
+    + counts.payment_plans + counts.project_costs;
+  const constructionTrace = counts.constructions + counts.construction_logs
+    + counts.project_construction_preparations + counts.project_safety_briefings
+    + counts.project_assembly_tasks + counts.project_commissioning_checks
+    + counts.project_change_orders + counts.tool_loans;
+  const deliveryTrace = counts.acceptances + counts.warranties + counts.project_customer_trainings
+    + counts.project_followups;
+  const afterSalesTrace = counts.service_requests + counts.service_orders + counts.warranty_claims
+    + counts.service_feedback;
+  const materialTrace = counts.material_issues + counts.material_returns;
+  const summary = {
+    order_id: order ? Number(order.id) : null,
+    order_no: order?.order_no || null,
+    order_status: order?.status || null,
+    order_total: Number(order?.total_amount) || 0,
+    receipt_count: Number(receipts.total) || 0,
+    received_amount: receivedAmount,
+    refund_count: Number(refunds.total) || 0,
+    pending_refund_count: Number(refunds.pending) || 0,
+    refunded_amount: refundedAmount,
+    contract_count: counts.contracts,
+    payment_plan_count: counts.payment_plans,
+    receivable_count: counts.receivables,
+    material_issue_count: counts.material_issues,
+    open_issue_count: Number(activeRows.open_issues) || 0,
+    material_return_count: counts.material_returns,
+    outstanding_material_qty: outstandingQty,
+    sales_stock_out_count: Number(salesStock.total) || 0,
+    construction_count: counts.constructions,
+    construction_active_count: Number(activeRows.active_constructions) || 0,
+    acceptance_count: counts.acceptances,
+    warranty_count: counts.warranties,
+    service_request_count: counts.service_requests,
+    service_order_count: counts.service_orders,
+    warranty_claim_count: counts.warranty_claims,
+    service_active_count: activeAfterSales,
+    lead_count: Number(relations.leads) || 0,
+    prospect_count: Number(relations.prospects) || 0,
+    commission_count: Number(commissions.total) || 0,
+    commission_active_count: Number(commissions.active) || 0,
+    business_records: businessRecords,
+  };
+  const blockers = [];
+  const warnings = [];
+  const compensationSteps = [];
+  const effects = [];
+
+  if (action === 'cancel') {
+    if (project.status === STATUS.CANCELLED) {
+      blockers.push(operationItem('project_already_cancelled', '项目工单已作废，请勿重复操作。'));
+    }
+    if (Number(refunds.pending)) {
+      blockers.push(operationItem('refund_pending', '存在审批中的退款，须等待退款完成或驳回。'));
+      compensationSteps.push(operationItem('finish_refund_review', '先完成退款审批，或驳回退款后重新校验。'));
+    }
+    if (receivedAmount > 0 && !order) {
+      blockers.push(operationItem('receipt_order_required', '工单存在实收但未关联销售订单，需先由财务核对关联关系。'));
+      compensationSteps.push(operationItem('reconcile_receipt_order', '先补齐收款与订单关联并完成财务核对。'));
+    } else if (receivedAmount > refundedAmount + 0.009) {
+      blockers.push(operationItem('full_refund_required', '实收必须已由完成的退款全额冲正，当前尚未退清。', {
+        received: receivedAmount.toFixed(2), refunded: refundedAmount.toFixed(2),
+      }));
+      compensationSteps.push(operationItem('complete_full_refund', '先发起客户退款并完成店长、管理员审批，再重新校验。'));
+    }
+    if (order && order.status !== 'cancelled' && Number(salesStock.total)) {
+      blockers.push(operationItem('sales_order_cancel_required', '关联订单已有销售出库，须先在门店销售中作废订单以回补库存。'));
+      compensationSteps.push(operationItem('cancel_sales_order_first', '先前往门店销售作废关联订单，完成销售库存回补，避免重复回补。'));
+    }
+    if (Number(activeRows.open_issues)) {
+      blockers.push(operationItem('open_material_issues', '存在未出库的领料单，须先取消或驳回。'));
+      compensationSteps.push(operationItem('close_open_material_issues', '先取消或驳回草稿、待审批、已审批未出库的领料单。'));
+    }
+    if (outstandingQty > 0) {
+      blockers.push(operationItem('material_return_required', '已出库物料尚未全部退回。', { qty: outstandingQty }));
+      compensationSteps.push(operationItem('return_all_materials', '先按领料明细办理全部余料退料，再重新校验。'));
+    }
+    if (Number(activeRows.active_constructions)) {
+      blockers.push(operationItem('construction_in_progress', '施工正在进行，须先完工或终止并留痕。'));
+      compensationSteps.push(operationItem('finish_construction_first', '先完成或终止施工，保留施工日志与现场记录。'));
+    }
+    if (activeAfterSales) {
+      blockers.push(operationItem('aftersales_in_progress', '存在进行中的售后请求、服务工单或质保索赔。'));
+      compensationSteps.push(operationItem('finish_aftersales_first', '先完成、关闭或取消进行中的售后与质保索赔。'));
+    }
+    if (!OPERATION_EARLY_STATUS.includes(project.status) && project.status !== STATUS.CANCELLED) {
+      warnings.push(operationItem('advanced_project_cancel', '当前工单已进入签约或交付阶段，作废只停止后续流转，不撤销已发生业务。'));
+    }
+    if (receivedAmount > 0 && receivedAmount <= refundedAmount + 0.009) {
+      warnings.push(operationItem('refund_records_retained', '实收已完成全额退款，原收款与退款凭证继续保留。'));
+    }
+    effects.push(operationItem('project_excluded_from_statistics', '工单标记为已作废，默认列表和项目经营统计不再计入。'));
+    if (order && order.status !== 'cancelled') {
+      effects.push(operationItem('order_and_commission_reversed', '关联销售订单同步作废，有效提成与成交当量冲正，并重新计算客户等级。'));
+    } else if (order) {
+      effects.push(operationItem('cancelled_order_not_repeated', '关联订单已作废，不重复回补库存或冲正已冲正提成。'));
+    }
+    effects.push(operationItem('finance_plans_cancelled', '未结应收和未完成收款计划标记取消，资金凭证、合同及成本记录保留。'));
+    effects.push(operationItem('relations_and_aftersales_retained', '客户、线索、商机归属不变且不回池；施工、领退料和售后记录保留可追溯。'));
+  } else {
+    if (financeTrace) {
+      blockers.push(operationItem('delete_finance_trace_forbidden', '存在收款、退款、应收、收款计划或成本台账，禁止物理删除。'));
+      compensationSteps.push(operationItem('delete_finance_soft_cancel', '资金与台账追溯不可清除；完成全额退款后由店长或对应销售作废并永久保留。'));
+    }
+    if (counts.contracts) {
+      blockers.push(operationItem('delete_contract_forbidden', '存在合同记录，禁止物理删除。'));
+      compensationSteps.push(operationItem('delete_contract_soft_cancel', '合同不可物理清除，应完成补偿后改走软作废并保留合同。'));
+    }
+    if (materialTrace) {
+      blockers.push(operationItem('delete_material_trace_forbidden', '存在领料或退料追溯，禁止物理删除。'));
+      compensationSteps.push(operationItem('delete_material_soft_cancel', '先取消未出库领料并退清物料；领退料记录只能随软作废保留。'));
+    }
+    if (constructionTrace) {
+      blockers.push(operationItem('delete_construction_trace_forbidden', '存在施工、变更、调试或工具追溯，禁止物理删除。'));
+      compensationSteps.push(operationItem('delete_construction_soft_cancel', '先完成或终止施工并留痕，再改走软作废保留交付追溯。'));
+    }
+    if (deliveryTrace) {
+      blockers.push(operationItem('delete_delivery_trace_forbidden', '存在验收、质保、培训或回访记录，禁止物理删除。'));
+      compensationSteps.push(operationItem('delete_delivery_soft_cancel', '验收与质保追溯不可删除，应改走软作废。'));
+    }
+    if (afterSalesTrace) {
+      blockers.push(operationItem('delete_aftersales_trace_forbidden', '存在售后请求、服务工单、索赔或回访评价，禁止物理删除。'));
+      compensationSteps.push(operationItem('delete_aftersales_soft_cancel', '先结束进行中售后；全部售后记录随软作废保留。'));
+    }
+    if (order && order.status !== 'cancelled' && Number(salesStock.total)) {
+      blockers.push(operationItem('delete_sales_order_cancel_required', '关联订单已有销售出库且尚未作废，禁止物理删除。'));
+      compensationSteps.push(operationItem('delete_cancel_sales_order_first', '先前往门店销售作废关联订单，完成销售库存回补。'));
+    }
+    if (earlyBusinessRecords) {
+      warnings.push(operationItem('delete_business_records_warning', '勘测、报价及流程业务数据将随工单永久删除。', { count: earlyBusinessRecords }));
+    }
+    warnings.push(operationItem('delete_irreversible', '硬删除不可恢复，仅适用于无资金、合同、领料、施工、验收、质保和售后追溯的工单。'));
+    effects.push(operationItem('delete_project_and_children', '项目工单及其允许清理的关联业务数据将永久删除。'));
+    if (order && order.status !== 'cancelled') {
+      effects.push(operationItem('delete_order_compensation', '关联订单保留并同步作废，有效提成与成交当量冲正，客户等级重新计算。'));
+    }
+    effects.push(operationItem('delete_relations_retained', '客户、线索和商机保留，状态及归属不变，不回池、不影响其他业务机会。'));
+  }
+
+  return {
+    order,
+    precheck: {
+      action,
+      allowed: blockers.length === 0,
+      project: {
+        id: projectId, project_no: project.project_no, customer_name: project.customer_name,
+        status: project.status, store_id: project.store_id ? Number(project.store_id) : null,
+      },
+      policy: {
+        group: action === 'delete' ? '系统管理员硬删除' : '店长/对应销售店员作废',
+        rule: action === 'delete'
+          ? '仅系统管理员；存在资金、合同、领料、施工、验收、质保或售后追溯时禁止物理删除。'
+          : '店长可作废本店工单；店员仅限本人负责销售（无销售负责人时限创建人），且须先完成资金、库存、施工与售后补偿。',
+      },
+      summary,
+      blockers,
+      warnings,
+      compensation_steps: compensationSteps,
+      effects,
+    },
+  };
+}
+
+async function getProjectOperationPrecheck(db, id, action, user) {
+  const project = await getProjectRaw(db, id);
+  const { precheck } = await evaluateProjectOperation(db, project, action, user);
+  return precheck;
+}
+
+async function cancelProject(db, id, payload = {}, user) {
+  const remark = operationRemark(payload);
   return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM projects WHERE id = ? FOR UPDATE', [id]);
+    if (!rows.length) notFound('project_not_found');
+    const project = rows[0];
+    const { order, precheck } = await evaluateProjectOperation(conn, project, 'cancel', user);
+    if (!precheck.allowed) fail('project_operation_blocked', 409, { precheck });
+    assertOperationConfirmation('cancel', payload, project);
+
+    await conn.query('UPDATE projects SET status = ? WHERE id = ?', [STATUS.CANCELLED, id]);
+    let orderCancelled = false;
+    if (order) {
+      if (order.status !== 'cancelled') {
+        await conn.query("UPDATE sales_orders SET status = 'cancelled' WHERE id = ?", [order.id]);
+        orderCancelled = true;
+      }
+      await commissionService.reverseForOrder(conn, order.id);
+      const customerId = order.customer_id || project.customer_id;
+      if (customerId) await recomputeCustomerTier(conn, customerId);
+    }
+    const [receivableResult] = await conn.query(
+      "UPDATE receivables SET status = 'cancelled' WHERE project_id = ? AND status NOT IN ('paid','cancelled')", [id]
+    );
+    const [planResult] = await conn.query(
+      "UPDATE payment_plans SET status = 'cancelled' WHERE project_id = ? AND status IN ('pending','partial','overdue')", [id]
+    );
+    const compensation = {
+      order_cancelled: orderCancelled,
+      commission_reversed: precheck.summary.commission_active_count > 0,
+      receivables_cancelled: receivableResult.affectedRows || 0,
+      payment_plans_cancelled: planResult.affectedRows || 0,
+      customer_tier_recomputed: Boolean(order && (order.customer_id || project.customer_id)),
+    };
+    await record(conn, {
+      module: 'project', entity: 'project', entityId: id, action: 'cancel',
+      actor: { id: user.id, name: user.name },
+      before: { project, summary: precheck.summary },
+      after: { status: STATUS.CANCELLED, ...compensation, trace_retained: true },
+      remark,
+    });
+    return {
+      id: Number(id), project_no: project.project_no, status: STATUS.CANCELLED,
+      ...compensation, relations_preserved: true, aftersales_preserved: true,
+    };
+  });
+}
+
+/** 硬删除仅限无资金与交付追溯的工单，执行时重新预检并同事务补偿订单业绩。 */
+async function deleteProject(db, id, payload = {}, user) {
+  if (!isAdmin(user)) fail('project_delete_forbidden', 403);
+  const remark = operationRemark(payload);
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM projects WHERE id = ? FOR UPDATE', [id]);
+    if (!rows.length) notFound('project_not_found');
+    const project = rows[0];
+    const { order, precheck } = await evaluateProjectOperation(conn, project, 'delete', user);
+    if (!precheck.allowed) fail('project_operation_blocked', 409, { precheck });
+    assertOperationConfirmation('delete', payload, project);
+
+    let orderCancelled = false;
+    if (order) {
+      if (order.status !== 'cancelled') {
+        await conn.query("UPDATE sales_orders SET status = 'cancelled' WHERE id = ?", [order.id]);
+        orderCancelled = true;
+      }
+      await commissionService.reverseForOrder(conn, order.id);
+      const customerId = order.customer_id || project.customer_id;
+      if (customerId) await recomputeCustomerTier(conn, customerId);
+    }
+
     // 领料明细按 issue_id 挂在领料单下，需先于领料单清理
     await conn.query(
       'DELETE mii FROM material_issue_items mii JOIN material_issues mi ON mi.id = mii.issue_id WHERE mi.project_id = ?',
@@ -5030,10 +5346,20 @@ async function deleteProject(db, id, user) {
     await record(conn, {
       module: 'project', entity: 'project', entityId: id, action: 'delete',
       actor: { id: user.id, name: user.name },
-      before: { project_no: project.project_no, status: project.status, customer_name: project.customer_name },
-      after: { deleted: true },
+      before: { project, sales_order: order, summary: precheck.summary },
+      after: {
+        deleted: true, order_cancelled: orderCancelled,
+        commission_reversed: precheck.summary.commission_active_count > 0,
+        relations_preserved: true,
+      },
+      remark,
     });
-    return { ok: true, id: Number(id), project_no: project.project_no };
+    return {
+      ok: true, id: Number(id), project_no: project.project_no,
+      order_cancelled: orderCancelled,
+      commission_reversed: precheck.summary.commission_active_count > 0,
+      relations_preserved: true,
+    };
   });
 }
 
@@ -5075,6 +5401,6 @@ module.exports = {
   saveCustomerTraining, confirmCustomerTraining,
   markMaterialIssued,
   createAcceptance, settleProject, completeFollowup,
-  cancelProject, deleteProject,
+  getProjectOperationPrecheck, cancelProject, deleteProject,
   markSettled, statusSummary, engineerOverview,
 };

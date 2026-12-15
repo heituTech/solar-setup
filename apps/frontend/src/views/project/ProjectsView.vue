@@ -1,12 +1,13 @@
 <script setup>
 import { computed, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { ElMessage, ElMessageBox } from 'element-plus';
-import { get, post, del } from '@/api/client';
+import { ElMessage } from 'element-plus';
+import { get, post } from '@/api/client';
 import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
 import { money, STAGE_LABEL, STAGE_TYPE } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
+import ProjectOperationDialog from './ProjectOperationDialog.vue';
 
 const auth = useAuthStore();
 const router = useRouter();
@@ -38,37 +39,15 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
 
 function load() { tableRef.value?.reload(); }
 
-// 作废（软删除）：店长可作废在售工单，店员仅能作废本人创建的工单
-async function cancelProject(row) {
-  try {
-    await ElMessageBox.confirm(
-      t('确认作废该项目工单？仅签约前且未发生收款时可作废。'),
-      t('提示'),
-      { confirmButtonText: t('确认'), cancelButtonText: t('取消'), type: 'warning' },
-    );
-    await post(`/project/projects/${row.id}/cancel`, {});
-    ElMessage.success(t('已作废'));
-    load();
-  } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
+const operationDialog = ref(null);
+
+function openOperation(row, action) {
+  operationDialog.value?.open(row, action);
 }
 
-// 硬删除：仅系统管理员，可无条件删除任意工单（含关联数据）
-async function deleteProject(row) {
-  try {
-    await ElMessageBox.confirm(
-      t('确认删除该项目工单？将同时删除其报价、合同、收款、领料、施工、验收与售后等全部关联数据，删除后不可恢复。'),
-      t('提示'),
-      { confirmButtonText: t('确认删除'), cancelButtonText: t('取消'), type: 'warning' },
-    );
-    await del(`/project/projects/${row.id}`);
-    ElMessage.success(t('已删除'));
-    load();
-  } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
-}
-
-const canCancel = (row) => !['contracted', 'material_issued', 'constructing', 'constructed',
-  'accepted', 'grid_connected', 'settled', 'closed', 'cancelled'].includes(row.status)
-  && (auth.isManager || (auth.role === 'store_clerk' && Number(row.created_by) === Number(auth.user?.id)));
+const canCancel = (row) => row.status !== 'cancelled'
+  && (auth.role === 'store_manager' || (auth.role === 'store_clerk'
+    && Number(row.sales_user_id || row.created_by) === Number(auth.user?.id)));
 
 async function openOpportunity() {
   Object.assign(opportunityForm, {
@@ -135,11 +114,11 @@ async function submitOpportunity() {
       </el-table-column>
       <el-table-column prop="store_name" :label="$t('门店')" min-width="120" sortable="custom" />
       <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
-      <el-table-column :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
+      <el-table-column :label="$t('操作')" width="190" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click.stop="router.push(`/projects/${row.id}`)">{{ $t('详情') }}</el-button>
-          <el-button v-if="canCancel(row)" size="small" text type="danger" @click.stop="cancelProject(row)">{{ $t('作废') }}</el-button>
-          <el-button v-if="auth.isAdmin" size="small" text type="danger" @click.stop="deleteProject(row)">{{ $t('删除') }}</el-button>
+          <el-button v-if="canCancel(row)" size="small" text type="danger" @click.stop="openOperation(row, 'cancel')">{{ $t('作废') }}</el-button>
+          <el-button v-if="auth.isAdmin" size="small" text type="danger" @click.stop="openOperation(row, 'delete')">{{ $t('删除') }}</el-button>
         </template>
       </el-table-column>
     </ScrollTable>
@@ -175,5 +154,7 @@ async function submitOpportunity() {
         <el-button type="primary" :loading="opportunitySaving" @click="submitOpportunity">{{ $t('保存') }}</el-button>
       </template>
     </el-dialog>
+
+    <ProjectOperationDialog ref="operationDialog" @done="load" />
   </div>
 </template>

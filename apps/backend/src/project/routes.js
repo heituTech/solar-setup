@@ -126,6 +126,12 @@ async function deleteCustomer(ctx) {
   ctx.body = await projectService.deleteCustomer(ctx.app.db, Number(ctx.params.id), ctx.state.user);
 }
 
+async function projectOperationPrecheck(ctx) {
+  ctx.body = await projectService.getProjectOperationPrecheck(
+    ctx.app.db, Number(ctx.params.id), ctx.query.action, ctx.state.user
+  );
+}
+
 async function cancelProject(ctx) {
   ctx.body = await projectService.cancelProject(
     ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
@@ -133,7 +139,9 @@ async function cancelProject(ctx) {
 }
 
 async function removeProject(ctx) {
-  ctx.body = await projectService.deleteProject(ctx.app.db, Number(ctx.params.id), ctx.state.user);
+  ctx.body = await projectService.deleteProject(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
 }
 
 async function customerOrders(ctx) {
@@ -1053,6 +1061,7 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/dashboard', app.auth, dashboard);
   router.post('/pv/api/erp/project/opportunities', app.auth, storeTeam, createOpportunity);
   router.patch('/pv/api/erp/project/projects/:id', app.auth, storeTeam, updateProjectBasics);
+  router.get('/pv/api/erp/project/projects/:id/operation-precheck', app.auth, roles('store_manager', 'store_clerk', 'admin'), projectOperationPrecheck);
   router.post('/pv/api/erp/project/projects/:id/cancel', app.auth, storeTeam, cancelProject);
   router.delete('/pv/api/erp/project/projects/:id', app.auth, roles('admin'), removeProject);
   router.get('/pv/api/erp/project/projects/:id', app.auth, getProjectDetail);

@@ -711,4 +711,129 @@ export default {
   勘测服务策略: 'Survey Service Policy',
   响应: 'Response',
   推荐套餐: 'Recommended Package',
+
+  // 项目工单删除 / 作废决策树
+  硬删除项目工单: 'Permanently Delete Project Work Order',
+  作废项目工单: 'Void Project Work Order',
+  硬删除: 'Permanent deletion',
+  操作校验: 'Operation Check',
+  风险确认: 'Risk Confirmation',
+  备注提交: 'Remark Submission',
+  当前阶段: 'Current Stage',
+  操作权限: 'Operation Permission',
+  关联订单: 'Related Order',
+  无: 'None',
+  '实收 / 已退': 'Received / Refunded',
+  '合同 / 业务记录': 'Contracts / Business Records',
+  '领料 / 未退数量': 'Material Issues / Outstanding Qty',
+  '售后记录 / 进行中': 'After-sales Records / Active',
+  '线索 / 商机': 'Leads / Prospects',
+  有效提成: 'Active Commissions',
+  '收款计划 / 应收': 'Payment Plans / Receivables',
+  请填写操作备注: 'Please enter an operation remark',
+  '操作备注至少填写 5 个字': 'The operation remark must contain at least 5 characters',
+  '操作备注不能超过 500 个字': 'The operation remark cannot exceed 500 characters',
+  请确认已阅读并理解操作风险: 'Please confirm that you have read and understood the operation risks',
+  输入的项目编号不一致: 'The entered project number does not match',
+  校验未通过: 'Validation failed',
+  '校验未通过，请按补偿流程处理后重新校验': 'Validation failed. Complete the compensation steps and validate again',
+  仅店长或对应销售店员可作废该工单: 'Only the store manager or assigned sales clerk can void this work order',
+  仅系统管理员可硬删除项目工单: 'Only a system administrator can permanently delete a project work order',
+  操作失败: 'Operation failed',
+  '校验通过，请继续确认操作风险。': 'Validation passed. Continue to confirm the operation risks.',
+  '存在 {count} 个阻断项，完成补偿后可重新校验。': '{count} blocker(s) found. Complete the compensation steps and validate again.',
+  阻断项: 'Blockers',
+  后续补偿流程: 'Compensation Steps',
+  '硬删除会永久清除允许删除的数据，且无法恢复。': 'Permanent deletion irreversibly removes all eligible data.',
+  '作废会停止工单后续流转，历史追溯数据不会删除。': 'Voiding stops further processing; historical traceability records are retained.',
+  风险提示: 'Risk Notice',
+  执行后的业务影响: 'Business Impact After Execution',
+  '我已阅读并理解上述风险、统计影响、线索关联与售后追溯影响。':
+    'I have read and understood the risks and impacts on statistics, lead relationships, and after-sales traceability.',
+  '请输入项目编号 {projectNo} 以确认硬删除': 'Enter project number {projectNo} to confirm permanent deletion',
+  '即将{action}项目 {projectNo}，执行时会再次校验最新数据。':
+    'You are about to apply {action} to project {projectNo}. The latest data will be validated again on execution.',
+  '操作备注（必填，至少 5 个字）': 'Operation Remark (required, at least 5 characters)',
+  '请说明操作原因、补偿处理情况及追溯要求': 'Explain the reason, compensation performed, and traceability requirements',
+  重新校验: 'Validate Again',
+  上一步: 'Previous',
+  下一步: 'Next',
+  确认硬删除: 'Confirm Permanent Deletion',
+  确认作废: 'Confirm Void',
+  '项目工单已作废，请勿重复操作。': 'This project work order is already void; do not repeat the operation.',
+  '存在审批中的退款，须等待退款完成或驳回。': 'A refund is pending approval. Wait for it to complete or be rejected.',
+  '先完成退款审批，或驳回退款后重新校验。': 'Complete the refund approval or reject the refund, then validate again.',
+  '工单存在实收但未关联销售订单，需先由财务核对关联关系。':
+    'The work order has receipts but no related sales order. Finance must reconcile the relationship first.',
+  '先补齐收款与订单关联并完成财务核对。': 'Link the receipts to the order and complete financial reconciliation first.',
+  '实收必须已由完成的退款全额冲正，当前尚未退清。':
+    'Completed refunds must fully offset the received amount; the refund is currently incomplete.',
+  '先发起客户退款并完成店长、管理员审批，再重新校验。':
+    'Request a customer refund and complete store manager and administrator approval, then validate again.',
+  '关联订单已有销售出库，须先在门店销售中作废订单以回补库存。':
+    'The related order has sales stock-outs. Void it in Store Sales first to restore inventory.',
+  '先前往门店销售作废关联订单，完成销售库存回补，避免重复回补。':
+    'Void the related order in Store Sales first to restore sales inventory and prevent duplicate restoration.',
+  '存在未出库的领料单，须先取消或驳回。': 'Unissued material issue orders exist. Cancel or reject them first.',
+  '先取消或驳回草稿、待审批、已审批未出库的领料单。':
+    'Cancel or reject draft, pending, and approved-but-unissued material issue orders first.',
+  '已出库物料尚未全部退回。': 'Some issued materials have not been returned.',
+  '先按领料明细办理全部余料退料，再重新校验。': 'Return all outstanding materials against the issue lines, then validate again.',
+  '施工正在进行，须先完工或终止并留痕。': 'Construction is in progress. Complete or terminate it with records first.',
+  '先完成或终止施工，保留施工日志与现场记录。': 'Complete or terminate construction first and retain logs and site records.',
+  '存在进行中的售后请求、服务工单或质保索赔。': 'Active service requests, service orders, or warranty claims exist.',
+  '先完成、关闭或取消进行中的售后与质保索赔。': 'Complete, close, or cancel active after-sales work and warranty claims first.',
+  '当前工单已进入签约或交付阶段，作废只停止后续流转，不撤销已发生业务。':
+    'This work order has reached contract or delivery. Voiding only stops further processing; it does not reverse completed business.',
+  '实收已完成全额退款，原收款与退款凭证继续保留。':
+    'Receipts have been fully refunded; original receipt and refund records remain retained.',
+  '工单标记为已作废，默认列表和项目经营统计不再计入。':
+    'The work order will be marked void and excluded from default lists and project performance statistics.',
+  '关联销售订单同步作废，有效提成与成交当量冲正，并重新计算客户等级。':
+    'The related sales order will be voided, active commissions and deal credits reversed, and the customer tier recalculated.',
+  '关联订单已作废，不重复回补库存或冲正已冲正提成。':
+    'The related order is already void; inventory and reversed commissions will not be processed twice.',
+  '未结应收和未完成收款计划标记取消，资金凭证、合同及成本记录保留。':
+    'Outstanding receivables and incomplete payment plans will be cancelled; financial records, contracts, and costs remain retained.',
+  '客户、线索、商机归属不变且不回池；施工、领退料和售后记录保留可追溯。':
+    'Customer, lead, and prospect ownership remains unchanged and leads are not returned to the pool; construction, material, and after-sales records remain traceable.',
+  '存在收款、退款、应收、收款计划或成本台账，禁止物理删除。':
+    'Receipts, refunds, receivables, payment plans, or cost ledgers exist; physical deletion is forbidden.',
+  '资金与台账追溯不可清除；完成全额退款后由店长或对应销售作废并永久保留。':
+    'Financial traceability cannot be erased. After a full refund, the store manager or assigned salesperson must void the work order and retain the records permanently.',
+  '存在合同记录，禁止物理删除。': 'Contract records exist; physical deletion is forbidden.',
+  '合同不可物理清除，应完成补偿后改走软作废并保留合同。':
+    'Contracts cannot be physically erased. Complete compensation, void the work order instead, and retain the contract.',
+  '存在领料或退料追溯，禁止物理删除。': 'Material issue or return records exist; physical deletion is forbidden.',
+  '先取消未出库领料并退清物料；领退料记录只能随软作废保留。':
+    'Cancel unissued material orders and return all materials; issue and return records must be retained through voiding.',
+  '存在施工、变更、调试或工具追溯，禁止物理删除。':
+    'Construction, change, commissioning, or tool records exist; physical deletion is forbidden.',
+  '先完成或终止施工并留痕，再改走软作废保留交付追溯。':
+    'Complete or terminate construction with records, then void the work order to retain delivery traceability.',
+  '存在验收、质保、培训或回访记录，禁止物理删除。':
+    'Acceptance, warranty, training, or follow-up records exist; physical deletion is forbidden.',
+  '验收与质保追溯不可删除，应改走软作废。': 'Acceptance and warranty traceability cannot be deleted; void the work order instead.',
+  '存在售后请求、服务工单、索赔或回访评价，禁止物理删除。':
+    'Service requests, service orders, claims, or service feedback exist; physical deletion is forbidden.',
+  '先结束进行中售后；全部售后记录随软作废保留。':
+    'Finish active after-sales work first; all after-sales records are retained when the work order is voided.',
+  '关联订单已有销售出库且尚未作废，禁止物理删除。':
+    'The related order has sales stock-outs and is not void; physical deletion is forbidden.',
+  '先前往门店销售作废关联订单，完成销售库存回补。': 'Void the related order in Store Sales first to restore sales inventory.',
+  '勘测、报价及流程业务数据将随工单永久删除。': 'Survey, quote, and workflow data will be permanently deleted with the work order.',
+  '硬删除不可恢复，仅适用于无资金、合同、领料、施工、验收、质保和售后追溯的工单。':
+    'Permanent deletion is irreversible and only allowed without financial, contract, material, construction, acceptance, warranty, or after-sales traceability.',
+  '项目工单及其允许清理的关联业务数据将永久删除。':
+    'The project work order and all eligible related business data will be permanently deleted.',
+  '关联订单保留并同步作废，有效提成与成交当量冲正，客户等级重新计算。':
+    'The related order is retained and voided; active commissions and deal credits are reversed and the customer tier recalculated.',
+  '客户、线索和商机保留，状态及归属不变，不回池、不影响其他业务机会。':
+    'Customers, leads, and prospects are retained with unchanged status and ownership; nothing returns to the pool or affects other opportunities.',
+  系统管理员硬删除: 'System Administrator Permanent Deletion',
+  '店长/对应销售店员作废': 'Store Manager / Assigned Sales Clerk Void',
+  '仅系统管理员；存在资金、合同、领料、施工、验收、质保或售后追溯时禁止物理删除。':
+    'System administrators only. Physical deletion is forbidden when financial, contract, material, construction, acceptance, warranty, or after-sales traceability exists.',
+  '店长可作废本店工单；店员仅限本人负责销售（无销售负责人时限创建人），且须先完成资金、库存、施工与售后补偿。':
+    'Store managers may void work orders in their store. Clerks may only void their assigned sales work orders (or ones they created if unassigned), after financial, inventory, construction, and after-sales compensation.',
 };

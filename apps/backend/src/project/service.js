@@ -4987,28 +4987,34 @@ async function cancelProject(db, id, payload = {}, user) {
   return { id: Number(id), status: STATUS.CANCELLED };
 }
 
+/** 硬删除时随工单一起清理的关联表（均含 project_id，无外键约束，需显式级联） */
+const PROJECT_CHILD_TABLES = [
+  'acceptances', 'construction_logs', 'constructions', 'contracts', 'electrical_quotes',
+  'material_issues', 'material_returns', 'payment_plans', 'project_assembly_tasks',
+  'project_change_orders', 'project_commissioning_checks', 'project_compliance_checks',
+  'project_construction_preparations', 'project_costs', 'project_customer_trainings',
+  'project_engineers', 'project_followups', 'project_requirement_sheets',
+  'project_safety_briefings', 'project_solution_confirmations', 'project_stage_controls',
+  'project_survey_appointments', 'quotes', 'receipts', 'receivables', 'service_feedback',
+  'service_orders', 'service_requests', 'structural_quotes', 'surveys', 'tool_loans',
+  'warranties', 'warranty_claims',
+];
+
 /**
- * 硬删除项目工单：仅系统管理员，且仅限已作废、无收款/合同/领料/施工数据的工单。
- * 已签约或已发生资金的工单必须保留，只能通过退款冲销后再处理。
+ * 硬删除项目工单：仅系统管理员，无状态与关联数据限制。
+ * 删除时级联清理该工单的全部业务数据（报价、合同、收款、领料、施工、验收、售后等），不可恢复。
  */
 async function deleteProject(db, id, user) {
   if (!isAdmin(user)) fail('project_delete_forbidden', 403);
   const [rows] = await db.query('SELECT * FROM projects WHERE id = ? LIMIT 1', [id]);
   if (!rows.length) notFound('project_not_found');
   const project = rows[0];
-  if (project.status !== STATUS.CANCELLED) fail('project_delete_requires_cancelled', 409);
-  const guards = [
-    ['receipts', 'project_delete_has_payment'],
-    ['payment_plans', 'project_delete_has_payment'],
-    ['contracts', 'project_delete_has_contract'],
-    ['material_issues', 'project_delete_has_material'],
-    ['constructions', 'project_delete_has_construction'],
-  ];
-  for (const [table, code] of guards) {
-    const [[row]] = await db.query(`SELECT COUNT(*) AS total FROM ${table} WHERE project_id = ?`, [id]);
-    if (Number(row.total)) fail(code, 409);
-  }
   return withTransaction(db, async (conn) => {
+    // 领料明细按 issue_id 挂在领料单下，需先于领料单清理
+    await conn.query(
+      'DELETE mii FROM material_issue_items mii JOIN material_issues mi ON mi.id = mii.issue_id WHERE mi.project_id = ?',
+      [id]
+    );
     await conn.query(
       'DELETE si FROM structural_quote_items si JOIN structural_quotes sq ON sq.id = si.structural_quote_id WHERE sq.project_id = ?',
       [id]
@@ -5017,18 +5023,15 @@ async function deleteProject(db, id, user) {
       'DELETE ei FROM electrical_quote_items ei JOIN electrical_quotes eq ON eq.id = ei.electrical_quote_id WHERE eq.project_id = ?',
       [id]
     );
-    await conn.query('DELETE FROM structural_quotes WHERE project_id = ?', [id]);
-    await conn.query('DELETE FROM electrical_quotes WHERE project_id = ?', [id]);
-    await conn.query('DELETE FROM quotes WHERE project_id = ?', [id]);
-    const children = [
-      'surveys', 'project_requirement_sheets', 'project_survey_appointments', 'project_compliance_checks',
-      'project_solution_confirmations', 'project_engineers', 'project_stage_controls', 'project_followups',
-    ];
-    for (const table of children) await conn.query(`DELETE FROM ${table} WHERE project_id = ?`, [id]);
+    for (const table of PROJECT_CHILD_TABLES) {
+      await conn.query(`DELETE FROM ${table} WHERE project_id = ?`, [id]);
+    }
     await conn.query('DELETE FROM projects WHERE id = ?', [id]);
     await record(conn, {
       module: 'project', entity: 'project', entityId: id, action: 'delete',
-      actor: { id: user.id, name: user.name }, before: project, after: { deleted: true },
+      actor: { id: user.id, name: user.name },
+      before: { project_no: project.project_no, status: project.status, customer_name: project.customer_name },
+      after: { deleted: true },
     });
     return { ok: true, id: Number(id), project_no: project.project_no };
   });

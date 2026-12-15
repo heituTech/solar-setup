@@ -24,6 +24,8 @@ export default {
     'Void this project order? Only pre-contract projects without payments can be voided.',
   '确认删除该项目工单？仅已作废且无收款、合同、领料与施工记录的工单可删除，删除后不可恢复。':
     'Delete this project order? Only voided projects without payments, contracts, material issues or construction records can be deleted; this cannot be undone.',
+  '确认删除该项目工单？将同时删除其报价、合同、收款、领料、施工、验收与售后等全部关联数据，删除后不可恢复。':
+    'Delete this project order? All related data (quotes, contracts, payments, material issues, construction, acceptance, after-sales) will be deleted too; this cannot be undone.',
   '门店开单（POS）': 'Store Order (POS)',
   客户姓名: 'Customer Name',
   装机容量: 'Installed Capacity',

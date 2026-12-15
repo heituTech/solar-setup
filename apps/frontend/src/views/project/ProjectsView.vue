@@ -52,11 +52,11 @@ async function cancelProject(row) {
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
 
-// 硬删除：仅系统管理员，且仅限已作废、无收款/合同/领料/施工数据的工单
+// 硬删除：仅系统管理员，可无条件删除任意工单（含关联数据）
 async function deleteProject(row) {
   try {
     await ElMessageBox.confirm(
-      t('确认删除该项目工单？仅已作废且无收款、合同、领料与施工记录的工单可删除，删除后不可恢复。'),
+      t('确认删除该项目工单？将同时删除其报价、合同、收款、领料、施工、验收与售后等全部关联数据，删除后不可恢复。'),
       t('提示'),
       { confirmButtonText: t('确认删除'), cancelButtonText: t('取消'), type: 'warning' },
     );
@@ -139,7 +139,7 @@ async function submitOpportunity() {
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click.stop="router.push(`/projects/${row.id}`)">{{ $t('详情') }}</el-button>
           <el-button v-if="canCancel(row)" size="small" text type="danger" @click.stop="cancelProject(row)">{{ $t('作废') }}</el-button>
-          <el-button v-if="auth.isAdmin && row.status === 'cancelled'" size="small" text type="danger" @click.stop="deleteProject(row)">{{ $t('删除') }}</el-button>
+          <el-button v-if="auth.isAdmin" size="small" text type="danger" @click.stop="deleteProject(row)">{{ $t('删除') }}</el-button>
         </template>
       </el-table-column>
     </ScrollTable>

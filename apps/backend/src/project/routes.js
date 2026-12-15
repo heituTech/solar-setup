@@ -3,14 +3,13 @@
 const { roles } = require('../common/auth');
 const { withTransaction } = require('../common/db');
 const { actorOf } = require('../common/http');
-const { isEngineer } = require('../common/scope');
 const projectService = require('./service');
 const prospectService = require('./prospect-service');
 const commissionService = require('./commission-service');
 const refundService = require('./refund-service');
 const financeService = require('../finance/service');
 const inventoryService = require('../inventory/service');
-const aftersalesService = require('../aftersales/service');
+const dashboardService = require('../dashboard/service');
 const notificationService = require('../notification/service');
 
 const storeTeam = roles('store_manager', 'store_clerk');
@@ -965,37 +964,8 @@ async function createAcceptance(ctx) {
 }
 
 async function dashboard(ctx) {
-  const user = ctx.state.user;
-  // 工程师概览：只看自己负责的项目与售后工单，不返回任何金额、目标与库存数据
-  if (isEngineer(user)) {
-    const [overview, serviceOrders] = await Promise.all([
-      projectService.engineerOverview(ctx.app.db, user),
-      aftersalesService.pendingOrders(ctx.app.db, user, 5),
-    ]);
-    ctx.body = { engineer: { ...overview, service_orders: serviceOrders } };
-    return;
-  }
-  // 公司仓库概览：只返回库存、待发料与出入库，不返回销售、收款与项目营销数据
-  if (user.role === 'warehouse') {
-    ctx.body = { warehouse: await inventoryService.warehouseOverview(ctx.app.db, user) };
-    return;
-  }
-  const [statuses, sales, receipts, lowStock, outstanding] = await Promise.all([
-    projectService.statusSummary(ctx.app.db, user),
-    require('../sales/service').todaySummary(ctx.app.db, user),
-    financeService.todayReceiptsSummary(ctx.app.db, user),
-    inventoryService.lowStock(ctx.app.db, user),
-    financeService.outstandingSummary(ctx.app.db, user),
-  ]);
-  ctx.body = {
-    statuses,
-    sales_today: sales,
-    receipts_today: receipts,
-    low_stock: lowStock.length,
-    low_stock_items: lowStock.slice(0, 5),
-    outstanding: outstanding.total,
-    outstanding_items: outstanding.items.slice(0, 5),
-  };
+  // 各角色概览口径不同，统一在 dashboard 域内聚合，前端按协议通用渲染
+  ctx.body = await dashboardService.overview(ctx.app.db, ctx.state.user);
 }
 
 function mount(router, app) {

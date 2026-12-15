@@ -4,10 +4,14 @@ import { useRouter } from 'vue-router';
 import { get } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { money } from '@/utils/format';
+import AreaTrendChart from '@/components/charts/AreaTrendChart.vue';
+import BarChart from '@/components/charts/BarChart.vue';
+import DonutChart from '@/components/charts/DonutChart.vue';
+import GaugeRing from '@/components/charts/GaugeRing.vue';
 
 const router = useRouter();
 const auth = useAuthStore();
-const data = ref({ statuses: [], sales_today: {}, receipts_today: {}, low_stock: 0, low_stock_items: [], outstanding: 0, outstanding_items: [], engineer: {} });
+const data = ref({ scope: '', scope_label: '', cards: [], charts: [], lists: [] });
 const loading = ref(false);
 const targetLoading = ref(false);
 const target = ref(null);
@@ -20,22 +24,23 @@ const fmt = (value) => (value === null || value === undefined ? '-' : Number(val
 const rateType = (value) => (Number(value) >= 100 ? 'success' : Number(value) >= 60 ? 'warning' : 'danger');
 const progressStatus = (value) => (Number(value) >= 100 ? 'success' : Number(value) >= 60 ? 'warning' : 'exception');
 
-const STAGE = {
-  created: '待勘测', surveying: '勘测中', surveyed: '已勘测', quoted: '已报价',
-  contracted: '已签约', material_issued: '已领料', constructing: '施工中',
-  constructed: '施工完成', accepted: '已验收待并网', grid_connected: '已并网',
-  settled: '已结清', closed: '已闭环',
-};
-const ORDER_STATUS = { created: '已创建', dispatched: '已派工', on_site: '上门中', completed: '已完成', closed: '已关闭', cancelled: '已取消' };
+const cards = computed(() => data.value.cards || []);
+const charts = computed(() => data.value.charts || []);
+const lists = computed(() => data.value.lists || []);
+// 门店月度目标明细卡仅对经营角色展示（工程师与仓库不涉及销售目标）
+const showTarget = computed(() => ['admin', 'store_manager', 'store_clerk'].includes(auth.role));
 
-// 工程师概览只看自己负责的项目与售后工单，不展示金额、目标、库存
-const isEngineer = computed(() => ['electrical_engineer', 'structural_engineer'].includes(auth.role));
-const engineer = computed(() => data.value.engineer || {});
-// 公司仓库概览只看库存、待发料与出入库，不展示销售、收款与门店目标
-const isWarehouse = computed(() => auth.role === 'warehouse');
-const warehouse = computed(() => data.value.warehouse || {});
-const MOVE_TYPE = { in: '入库', out: '出库', return: '退料', adjust: '盘点' };
-const MOVE_TAG = { in: 'success', out: 'danger', return: 'warning', adjust: 'info' };
+const numberFormat = new Intl.NumberFormat('en-US');
+function formatValue(value, format) {
+  if (value === null || value === undefined) return '-';
+  if (format === 'money') return money(value);
+  if (format === 'percent') return `${Number(value).toFixed(1)}%`;
+  return numberFormat.format(Number(value));
+}
+
+function open(link) {
+  if (link) router.push(link);
+}
 
 async function load() {
   loading.value = true;
@@ -57,7 +62,7 @@ watch([targetMonth, targetStoreId], loadTarget);
 
 onMounted(async () => {
   load();
-  if (isEngineer.value || isWarehouse.value) return;
+  if (!showTarget.value) return;
   if (auth.isAdmin) {
     const master = await get('/master/options');
     stores.value = master.stores || [];
@@ -72,171 +77,74 @@ onMounted(async () => {
     <div class="page-header">
       <div>
         <div class="page-title">{{ $t('你好，{name}', { name: auth.user?.name }) }}</div>
-        <div class="muted">{{ $t('今天的工作概览') }}</div>
+        <div class="muted">
+          {{ $t('今天的工作概览') }}
+          <el-tag v-if="data.scope_label" size="small" type="info" class="scope-tag">{{ $t(data.scope_label) }}</el-tag>
+        </div>
       </div>
       <div class="row-actions">
-        <el-button v-if="isWarehouse" type="primary" @click="router.push('/inventory')">{{ $t('库存管理') }}</el-button>
+        <el-button v-if="auth.role === 'warehouse'" type="primary" @click="router.push('/inventory')">{{ $t('库存管理') }}</el-button>
         <el-button v-if="auth.canSell" type="primary" @click="router.push('/sales')">{{ $t('门店开单') }}</el-button>
         <el-button @click="router.push('/agent')">{{ $t('问 AI 助手') }}</el-button>
       </div>
     </div>
 
-    <template v-if="isEngineer">
-      <div class="cards">
-        <el-card shadow="never">
-          <div class="muted">{{ $t('在建项目') }}</div>
-          <div class="card-value">{{ engineer.in_progress || 0 }}</div>
-          <div class="muted">{{ $t('我负责且未结清') }}</div>
-        </el-card>
-        <el-card shadow="never">
-          <div class="muted">{{ $t('待处理售后工单') }}</div>
-          <div class="card-value" :style="{ color: engineer.service_orders?.total ? '#e6a23c' : '#67c23a' }">
-            {{ engineer.service_orders?.total || 0 }}
-          </div>
-          <div class="muted">{{ $t('已派工 / 上门中') }}</div>
-        </el-card>
-        <el-card shadow="never">
-          <div class="muted">{{ $t('已完成项目') }}</div>
-          <div class="card-value">{{ engineer.completed || 0 }}</div>
-          <div class="muted">{{ $t('已结清 / 已闭环') }}</div>
-        </el-card>
-      </div>
-
-      <el-row :gutter="12">
-        <el-col :xs="24" :md="12">
-          <el-card shadow="never">
-            <template #header>{{ $t('我的在建项目') }}</template>
-            <div v-if="!engineer.active_projects?.length" class="muted">{{ $t('暂无在建项目') }}</div>
-            <div
-              v-for="row in engineer.active_projects" :key="row.id"
-              class="eng-row" @click="router.push(`/projects/${row.id}`)"
-            >
-              <span>{{ row.project_no }} {{ row.customer_name }}</span>
-              <el-tag size="small">{{ $t(STAGE[row.status] || row.status) }}</el-tag>
-            </div>
-          </el-card>
-        </el-col>
-        <el-col :xs="24" :md="12">
-          <el-card shadow="never">
-            <template #header>{{ $t('待处理售后工单') }}</template>
-            <div v-if="!engineer.service_orders?.items?.length" class="muted">{{ $t('暂无待处理工单') }}</div>
-            <div
-              v-for="row in engineer.service_orders?.items || []" :key="row.id"
-              class="eng-row" @click="router.push('/aftersales')"
-            >
-              <span>{{ row.order_no }} {{ row.customer_name || row.project_no || '' }}</span>
-              <el-tag size="small" type="warning">{{ $t(ORDER_STATUS[row.status] || row.status) }}</el-tag>
-            </div>
-          </el-card>
-        </el-col>
-      </el-row>
-    </template>
-
-    <template v-else-if="isWarehouse">
-      <div class="cards">
-        <el-card shadow="never">
-          <div class="muted">{{ $t('在库品类') }}</div>
-          <div class="card-value">{{ warehouse.stocks?.sku_count || 0 }}</div>
-          <div class="muted">{{ $t('库存总量 {n}', { n: warehouse.stocks?.total_qty || 0 }) }}</div>
-        </el-card>
-        <el-card shadow="never">
-          <div class="muted">{{ $t('库存金额') }}</div>
-          <div class="card-value">{{ money(warehouse.stocks?.value) }}</div>
-          <div class="muted">{{ $t('按成本价估算') }}</div>
-        </el-card>
-        <el-card shadow="never">
-          <div class="muted">{{ $t('库存预警') }}</div>
-          <div class="card-value" :style="{ color: warehouse.low_stock?.total ? '#f56c6c' : '#67c23a' }">
-            {{ warehouse.low_stock?.total || 0 }}
-          </div>
-          <div class="muted">{{ $t('低于安全库存') }}</div>
-        </el-card>
-        <el-card shadow="never">
-          <div class="muted">{{ $t('待发料领料单') }}</div>
-          <div class="card-value" :style="{ color: warehouse.pending_issues?.total ? '#e6a23c' : '#67c23a' }">
-            {{ warehouse.pending_issues?.total || 0 }}
-          </div>
-          <div class="muted">{{ $t('待审批 / 待出库') }}</div>
-        </el-card>
-      </div>
-
-      <el-card class="mt12" shadow="never">
-        <template #header>{{ $t('今日出入库') }}</template>
-        <div class="target-grid">
-          <div class="target-item">
-            <div class="muted">{{ $t('入库笔数') }}</div>
-            <div class="target-value"><strong>{{ warehouse.movements_today?.in_count || 0 }}</strong></div>
-          </div>
-          <div class="target-item">
-            <div class="muted">{{ $t('出库笔数') }}</div>
-            <div class="target-value"><strong>{{ warehouse.movements_today?.out_count || 0 }}</strong></div>
-          </div>
-          <div class="target-item">
-            <div class="muted">{{ $t('退料笔数') }}</div>
-            <div class="target-value"><strong>{{ warehouse.movements_today?.return_count || 0 }}</strong></div>
-          </div>
-          <div class="target-item">
-            <div class="muted">{{ $t('盘点笔数') }}</div>
-            <div class="target-value"><strong>{{ warehouse.movements_today?.adjust_count || 0 }}</strong></div>
-          </div>
-        </div>
-      </el-card>
-
-      <el-row :gutter="12" class="mt12">
-        <el-col :xs="24" :md="12">
-          <el-card shadow="never">
-            <template #header>{{ $t('待发料领料单') }}</template>
-            <div v-if="!warehouse.pending_issues?.items?.length" class="muted">{{ $t('暂无待发料单') }}</div>
-            <div
-              v-for="row in warehouse.pending_issues?.items || []" :key="row.id"
-              class="eng-row" @click="router.push('/inventory')"
-            >
-              <span>{{ row.issue_no }} {{ row.customer_name || row.project_no || '' }}</span>
-              <el-tag size="small" type="warning">{{ $t(row.status === 'approved' ? '已审批待出库' : '待审批') }}</el-tag>
-            </div>
-            <el-button class="mt12" text type="primary" @click="router.push('/inventory')">{{ $t('去处理领料') }}</el-button>
-          </el-card>
-        </el-col>
-        <el-col :xs="24" :md="12">
-          <el-card shadow="never">
-            <template #header>{{ $t('库存预警明细') }}</template>
-            <div v-if="!warehouse.low_stock?.items?.length" class="muted">{{ $t('库存充足，无预警') }}</div>
-            <div
-              v-for="row in warehouse.low_stock?.items || []" :key="row.id"
-              style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px dashed #f0f0f0"
-            >
-              <span>{{ row.product_name }}</span>
-              <span style="color:#f56c6c">{{ row.qty }} / {{ row.safety_qty }} {{ row.unit }}</span>
-            </div>
-          </el-card>
-        </el-col>
-      </el-row>
-
-      <el-card class="mt12" shadow="never">
-        <template #header>{{ $t('最近出入库流水') }}</template>
-        <div v-if="!warehouse.recent_movements?.length" class="muted">{{ $t('暂无出入库记录') }}</div>
-        <div v-for="row in warehouse.recent_movements || []" :key="row.id" class="move-row">
-          <span>{{ row.product_code }} {{ row.product_name }}</span>
-          <span class="row-actions">
-            <el-tag size="small" :type="MOVE_TAG[row.type] || 'info'">{{ $t(MOVE_TYPE[row.type] || row.type) }}</el-tag>
-            <span>{{ row.qty }} {{ row.unit }}</span>
-            <span class="muted">{{ $t('结存 {n}', { n: row.after_qty }) }}</span>
-            <span class="muted">{{ row.operator_name }}</span>
-            <span class="muted">{{ row.created_at }}</span>
-          </span>
-        </div>
-      </el-card>
-    </template>
-
-    <template v-else>
     <div class="cards">
-      <el-card shadow="never"><div class="muted">{{ $t('今日销售') }}</div><div class="card-value">{{ money(data.sales_today.amount) }}</div><div class="muted">{{ $t('{n} 单', { n: data.sales_today.count || 0 }) }}</div></el-card>
-      <el-card shadow="never"><div class="muted">{{ $t('今日收款') }}</div><div class="card-value">{{ money(data.receipts_today.amount) }}</div><div class="muted">{{ $t('{n} 笔', { n: data.receipts_today.count || 0 }) }}</div></el-card>
-      <el-card shadow="never"><div class="muted">{{ $t('待收款合计') }}</div><div class="card-value" style="color:#e6a23c">{{ money(data.outstanding) }}</div><div class="muted">{{ $t('含逾期款项') }}</div></el-card>
-      <el-card shadow="never"><div class="muted">{{ $t('库存预警') }}</div><div class="card-value" :style="{ color: data.low_stock ? '#f56c6c' : '#67c23a' }">{{ data.low_stock }}</div><div class="muted">{{ $t('低于安全库存') }}</div></el-card>
+      <el-card v-for="item in cards" :key="item.key" shadow="never" :class="`stat-card tone-${item.tone}`">
+        <div class="muted">{{ $t(item.label) }}</div>
+        <div class="card-value">{{ formatValue(item.value, item.format) }}</div>
+        <div class="muted card-hint">{{ item.hint ? $t(item.hint.key, item.hint.params) : '' }}</div>
+      </el-card>
     </div>
 
-    <el-card class="mt12" shadow="never" v-loading="targetLoading">
+    <el-row :gutter="12" class="mt12">
+      <el-col v-for="item in charts" :key="item.key" :xs="24" :md="item.type === 'ring' ? 8 : 12">
+        <el-card shadow="never" class="chart-card">
+          <template #header>{{ $t(item.title) }}</template>
+          <AreaTrendChart
+            v-if="item.type === 'area'" :data="item.data" :unit="item.unit"
+          />
+          <BarChart
+            v-else-if="item.type === 'bar'" :data="item.data" :unit="item.unit" :horizontal="item.horizontal"
+          />
+          <DonutChart
+            v-else-if="item.type === 'donut'" :data="item.data" :unit="item.unit"
+          />
+          <GaugeRing
+            v-else-if="item.type === 'ring'" :value="item.value" :max="item.max" :caption="item.caption"
+          />
+        </el-card>
+      </el-col>
+    </el-row>
+
+    <el-row :gutter="12" class="mt12">
+      <el-col v-for="item in lists" :key="item.key" :xs="24" :md="lists.length > 2 ? 8 : 12">
+        <el-card shadow="never" class="list-card">
+          <template #header>{{ $t(item.title) }}</template>
+          <div v-if="!item.rows.length" class="muted">{{ $t(item.empty) }}</div>
+          <div
+            v-for="(line, index) in item.rows" :key="index"
+            class="list-row" :class="{ clickable: line.link }"
+            @click="open(line.link)"
+          >
+            <div class="list-main">
+              <div class="list-primary">{{ line.primary }}</div>
+              <div v-if="line.secondary" class="muted small">{{ line.secondary }}</div>
+            </div>
+            <div class="list-side">
+              <span v-if="line.value !== null" class="list-value">{{ formatValue(line.value, line.format) }}</span>
+              <el-tag v-if="line.tag" size="small" :type="line.tag_type">{{ $t(line.tag, line.tag_params || {}) }}</el-tag>
+            </div>
+          </div>
+          <el-button
+            v-if="item.link" class="mt12" text type="primary"
+            @click="router.push(item.link)"
+          >{{ $t(item.link_label) }}</el-button>
+        </el-card>
+      </el-col>
+    </el-row>
+
+    <el-card v-if="showTarget" class="mt12" shadow="never" v-loading="targetLoading">
       <template #header>
         <div class="target-header">
           <span>{{ $t('门店月度目标') }}</span>
@@ -321,51 +229,31 @@ onMounted(async () => {
         </template>
       </template>
     </el-card>
-
-    <el-row :gutter="12">
-      <el-col :xs="24" :md="12">
-        <el-card shadow="never">
-          <template #header>{{ $t('项目阶段分布') }}</template>
-          <div v-if="!data.statuses.length" class="muted">{{ $t('暂无项目，先去门店开单生成工单。') }}</div>
-          <div v-for="row in data.statuses" :key="row.status" style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px dashed #f0f0f0">
-            <span>{{ $t(STAGE[row.status] || row.status) }}</span>
-            <el-tag size="small">{{ row.total }}</el-tag>
-          </div>
-        </el-card>
-      </el-col>
-      <el-col :xs="24" :md="12">
-        <el-card shadow="never">
-          <template #header>{{ $t('待收款项') }}</template>
-          <div v-if="!data.outstanding_items?.length" class="muted">{{ $t('暂无待收款项') }}</div>
-          <div v-for="row in data.outstanding_items" :key="row.id" style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px dashed #f0f0f0">
-            <span>{{ row.project_no || '-' }} {{ row.name }}</span>
-            <span style="color:#e6a23c">{{ money(Number(row.amount) - Number(row.received_amount)) }}</span>
-          </div>
-          <el-button v-if="auth.isManager" class="mt12" text type="primary" @click="router.push('/finance')">{{ $t('去处理收款') }}</el-button>
-        </el-card>
-      </el-col>
-    </el-row>
-
-    <el-card v-if="data.low_stock_items?.length" class="mt12" shadow="never">
-      <template #header>{{ $t('库存预警明细') }}</template>
-      <div v-for="row in data.low_stock_items" :key="row.id" style="padding:6px 0;border-bottom:1px dashed #f0f0f0">
-        {{ $t('{product}（{store}）库存 {qty}{unit} / 安全库存 {safety}', { product: row.product_name, store: row.store_name, qty: row.qty, unit: row.unit, safety: row.safety_qty }) }}
-      </div>
-    </el-card>
-    </template>
   </div>
 </template>
 
 <style scoped>
-.eng-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 8px 0; border-bottom: 1px dashed #f0f0f0; cursor: pointer;
-}
-.eng-row:hover { color: var(--el-color-primary); }
-.move-row {
+.scope-tag { margin-left: 8px; }
+.stat-card .card-value { margin: 6px 0 4px; }
+.card-hint { min-height: 18px; }
+.stat-card.tone-warning { border-left: 3px solid #e6a23c; }
+.stat-card.tone-danger { border-left: 3px solid #f56c6c; }
+.stat-card.tone-success { border-left: 3px solid #67c23a; }
+.stat-card.tone-primary { border-left: 3px solid #409eff; }
+.chart-card { margin-bottom: 12px; }
+.list-card { margin-bottom: 12px; height: calc(100% - 12px); }
+.list-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 8px 0; border-bottom: 1px dashed #f0f0f0;
 }
+.list-row:last-of-type { border-bottom: none; }
+.list-row.clickable { cursor: pointer; }
+.list-row.clickable:hover .list-primary { color: var(--el-color-primary); }
+.list-main { min-width: 0; flex: 1 1 auto; }
+.list-primary { font-size: 13px; color: #303133; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-side { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.list-value { font-size: 13px; color: #303133; }
+.small { font-size: 12px; }
 .target-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .target-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .target-item {

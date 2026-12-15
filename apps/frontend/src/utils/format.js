@@ -4,14 +4,14 @@ export const STAGE_LABEL = {
   created: '待勘测', surveying: '勘测中', surveyed: '已勘测', quoted: '已报价',
   contracted: '已签约', material_issued: '已领料', constructing: '施工中',
   constructed: '施工完成', accepted: '已验收待并网', grid_connected: '已并网',
-  settled: '已结清', closed: '已闭环',
+  settled: '已结清', closed: '已闭环', cancelled: '已作废',
 };
 
 export const STAGE_TYPE = {
   created: 'info', surveying: 'warning', surveyed: 'warning', quoted: 'primary',
   contracted: 'success', material_issued: 'success', constructing: 'warning',
   constructed: 'success', accepted: 'warning', grid_connected: 'success',
-  settled: 'success', closed: 'info',
+  settled: 'success', closed: 'info', cancelled: 'danger',
 };
 
 export const ROLE_LABEL = {

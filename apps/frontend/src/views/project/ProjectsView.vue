@@ -1,15 +1,17 @@
 <script setup>
 import { computed, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { ElMessage } from 'element-plus';
-import { get, post } from '@/api/client';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { get, post, del } from '@/api/client';
 import { t } from '@/i18n';
+import { useAuthStore } from '@/stores/auth';
 import { money, STAGE_LABEL, STAGE_TYPE } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
 
+const auth = useAuthStore();
 const router = useRouter();
 const tableRef = ref(null);
-const filters = reactive({ keyword: '', status: '' });
+const filters = reactive({ keyword: '', status: '', include_cancelled: false });
 
 const STAGES = computed(() => Object.entries(STAGE_LABEL).map(([value, label]) => ({ value, label: t(label) })));
 
@@ -29,11 +31,44 @@ const opportunityForm = reactive({
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword, status: filters.status });
+  if (filters.include_cancelled) params.set('include_cancelled', '1');
   if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
   return get(`/project/projects?${params.toString()}`);
 }
 
 function load() { tableRef.value?.reload(); }
+
+// 作废（软删除）：店长可作废在售工单，店员仅能作废本人创建的工单
+async function cancelProject(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认作废该项目工单？仅签约前且未发生收款时可作废。'),
+      t('提示'),
+      { confirmButtonText: t('确认'), cancelButtonText: t('取消'), type: 'warning' },
+    );
+    await post(`/project/projects/${row.id}/cancel`, {});
+    ElMessage.success(t('已作废'));
+    load();
+  } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
+}
+
+// 硬删除：仅系统管理员，且仅限已作废、无收款/合同/领料/施工数据的工单
+async function deleteProject(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认删除该项目工单？仅已作废且无收款、合同、领料与施工记录的工单可删除，删除后不可恢复。'),
+      t('提示'),
+      { confirmButtonText: t('确认删除'), cancelButtonText: t('取消'), type: 'warning' },
+    );
+    await del(`/project/projects/${row.id}`);
+    ElMessage.success(t('已删除'));
+    load();
+  } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
+}
+
+const canCancel = (row) => !['contracted', 'material_issued', 'constructing', 'constructed',
+  'accepted', 'grid_connected', 'settled', 'closed', 'cancelled'].includes(row.status)
+  && (auth.isManager || (auth.role === 'store_clerk' && Number(row.created_by) === Number(auth.user?.id)));
 
 async function openOpportunity() {
   Object.assign(opportunityForm, {
@@ -82,6 +117,7 @@ async function submitOpportunity() {
       <el-select v-model="filters.status" :placeholder="$t('阶段')" clearable style="width:160px" @change="load">
         <el-option v-for="item in STAGES" :key="item.value" :label="item.label" :value="item.value" />
       </el-select>
+      <el-checkbox v-model="filters.include_cancelled" @change="load">{{ $t('显示已作废') }}</el-checkbox>
       <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>
 
@@ -99,9 +135,11 @@ async function submitOpportunity() {
       </el-table-column>
       <el-table-column prop="store_name" :label="$t('门店')" min-width="120" sortable="custom" />
       <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
-      <el-table-column :label="$t('操作')" width="90" class-name="col-actions" fixed="right">
+      <el-table-column :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click.stop="router.push(`/projects/${row.id}`)">{{ $t('详情') }}</el-button>
+          <el-button v-if="canCancel(row)" size="small" text type="danger" @click.stop="cancelProject(row)">{{ $t('作废') }}</el-button>
+          <el-button v-if="auth.isAdmin && row.status === 'cancelled'" size="small" text type="danger" @click.stop="deleteProject(row)">{{ $t('删除') }}</el-button>
         </template>
       </el-table-column>
     </ScrollTable>

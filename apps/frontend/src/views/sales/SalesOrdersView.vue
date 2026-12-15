@@ -16,7 +16,7 @@ const options = ref({ stores: [] });
 const PAYMENT_METHODS = [
   { value: 'bank', label: '银行转账/二维码' },
 ];
-const filters = reactive({ keyword: '', status: '' });
+const filters = reactive({ keyword: '', status: '', include_cancelled: false });
 const dialog = ref(false);
 const detailDialog = ref(false);
 const detail = ref(null);
@@ -77,6 +77,7 @@ function parseComponents(value) {
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword, status: filters.status });
+  if (filters.include_cancelled) params.set('include_cancelled', '1');
   if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
   return get(`/sales/orders?${params.toString()}`);
 }
@@ -208,6 +209,10 @@ async function deleteOrder(row) {
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
 
+// 作废（软删除）：店长可作废本店草稿单，店员仅能作废本人开出的草稿单；硬删除仅管理员
+const canCancel = (row) => row.status === 'draft'
+  && (auth.isManager || (auth.role === 'store_clerk' && Number(row.created_by) === Number(auth.user?.id)));
+
 onMounted(async () => { await loadOptions(); });
 </script>
 
@@ -222,6 +227,7 @@ onMounted(async () => { await loadOptions(); });
       <el-select v-model="filters.status" :placeholder="$t('状态')" clearable style="width:140px" @change="load">
         <el-option v-for="(label, value) in ORDER_STATUS" :key="value" :label="$t(label)" :value="value" />
       </el-select>
+      <el-checkbox v-model="filters.include_cancelled" @change="load">{{ $t('显示已作废') }}</el-checkbox>
       <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>
 
@@ -251,7 +257,7 @@ onMounted(async () => { await loadOptions(); });
           <div class="row-actions">
             <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('详情') }}</el-button>
             <el-button v-if="auth.isManager && row.status === 'draft'" size="small" text type="success" @click="confirmOrder(row)">{{ $t('确认') }}</el-button>
-            <el-button v-if="auth.isManager && row.status === 'draft'" size="small" text type="danger" @click="cancelOrder(row)">{{ $t('作废') }}</el-button>
+            <el-button v-if="canCancel(row)" size="small" text type="danger" @click="cancelOrder(row)">{{ $t('作废') }}</el-button>
             <el-button v-if="auth.isAdmin && row.status === 'cancelled'" size="small" text type="danger" @click="deleteOrder(row)">{{ $t('删除') }}</el-button>
           </div>
         </template>

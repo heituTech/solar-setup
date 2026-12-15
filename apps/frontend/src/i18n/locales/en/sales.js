@@ -18,6 +18,11 @@ export default {
   开单人: 'Created By',
   开单时间: 'Created At',
   作废: 'Void',
+  显示已作废: 'Show voided',
+  '确认作废该项目工单？仅签约前且未发生收款时可作废。':
+    'Void this project order? Only pre-contract projects without payments can be voided.',
+  '确认删除该项目工单？仅已作废且无收款、合同、领料与施工记录的工单可删除，删除后不可恢复。':
+    'Delete this project order? Only voided projects without payments, contracts, material issues or construction records can be deleted; this cannot be undone.',
   '门店开单（POS）': 'Store Order (POS)',
   客户姓名: 'Customer Name',
   装机容量: 'Installed Capacity',

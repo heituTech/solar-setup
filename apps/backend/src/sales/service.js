@@ -13,6 +13,10 @@ const financeService = require('../finance/service');
 const pdmService = require('../pdm/service');
 const inventoryService = require('../inventory/service');
 
+/** 列表查询是否显式要求包含已作废订单 */
+const includesCancelled = (query = {}) =>
+  ['1', 'true', 'yes'].includes(String(query.include_cancelled || '').toLowerCase());
+
 async function listOrders(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
   const filter = storeFilter(user, 'o.store_id');
@@ -20,6 +24,8 @@ async function listOrders(db, query, user) {
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
   if (query.status) { where.push('o.status = ?'); params.push(query.status); }
+  // 默认只查未作废订单；需要查看已作废时显式传 status=cancelled 或 include_cancelled=1
+  else if (!includesCancelled(query)) { where.push('o.status <> ?'); params.push('cancelled'); }
   if (query.keyword) {
     where.push('(o.order_no LIKE ? OR o.customer_name LIKE ? OR o.customer_phone LIKE ?)');
     const like = `%${query.keyword}%`;
@@ -399,6 +405,10 @@ async function cancelOrder(db, id, user) {
   const [rows] = await db.query('SELECT * FROM sales_orders WHERE id = ? LIMIT 1', [id]);
   if (!rows.length) notFound('sales_order_not_found');
   assertStore(user, rows[0].store_id);
+  // 硬删除仅管理员可用；其他干系人只能作废，店员仅能作废本人开出的订单
+  if (user.role === 'store_clerk' && Number(rows[0].created_by) !== Number(user.id)) {
+    fail('order_cancel_forbidden', 403);
+  }
   if (!['draft', 'confirmed'].includes(rows[0].status)) fail('order_not_cancellable', 409);
   return withTransaction(db, async (conn) => {
     await conn.query("UPDATE sales_orders SET status = 'cancelled' WHERE id = ?", [id]);
@@ -459,7 +469,7 @@ async function deleteOrder(db, id, user) {
 
 async function todaySummary(db, user) {
   const filter = storeFilter(user, 'store_id');
-  const where = ['DATE(created_at) = CURDATE()'];
+  const where = ["DATE(created_at) = CURDATE()", "status <> 'cancelled'"];
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
   const [[row]] = await db.query(

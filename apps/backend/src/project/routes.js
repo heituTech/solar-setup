@@ -125,6 +125,16 @@ async function deleteCustomer(ctx) {
   ctx.body = await projectService.deleteCustomer(ctx.app.db, Number(ctx.params.id), ctx.state.user);
 }
 
+async function cancelProject(ctx) {
+  ctx.body = await projectService.cancelProject(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function removeProject(ctx) {
+  ctx.body = await projectService.deleteProject(ctx.app.db, Number(ctx.params.id), ctx.state.user);
+}
+
 async function customerOrders(ctx) {
   ctx.body = await projectService.getCustomerOrders(ctx.app.db, Number(ctx.params.id), ctx.state.user);
 }
@@ -1066,6 +1076,8 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/dashboard', app.auth, dashboard);
   router.post('/pv/api/erp/project/opportunities', app.auth, storeTeam, createOpportunity);
   router.patch('/pv/api/erp/project/projects/:id', app.auth, storeTeam, updateProjectBasics);
+  router.post('/pv/api/erp/project/projects/:id/cancel', app.auth, storeTeam, cancelProject);
+  router.delete('/pv/api/erp/project/projects/:id', app.auth, roles('admin'), removeProject);
   router.get('/pv/api/erp/project/projects/:id', app.auth, getProjectDetail);
 
   router.post('/pv/api/erp/project/projects/:id/survey-appointment', app.auth, storeTeam, saveSurveyAppointment);

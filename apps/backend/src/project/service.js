@@ -27,7 +27,15 @@ const STATUS = {
   GRID_CONNECTED: 'grid_connected',   // 已并网
   SETTLED: 'settled',                 // 已结清
   CLOSED: 'closed',                   // 已闭环
+  CANCELLED: 'cancelled',             // 已作废（软删除）
 };
+
+// 仅签约前的工单允许作废，已签约/已收款需走退款或由管理员处理
+const CANCELLABLE_STATUS = [STATUS.CREATED, STATUS.SURVEYING, STATUS.SURVEYED, STATUS.QUOTED];
+
+/** 列表查询是否显式要求包含已作废数据 */
+const includesCancelled = (query = {}) =>
+  ['1', 'true', 'yes'].includes(String(query.include_cancelled || '').toLowerCase());
 
 function assertStatus(project, allowed) {
   if (!allowed.includes(project.status)) {
@@ -2171,7 +2179,9 @@ async function listProjects(db, query, user) {
   const where = [];
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
+  // 默认只查未作废的工单；需要查看已作废时显式传 status=cancelled 或 include_cancelled=1
   if (query.status) { where.push('p.status = ?'); params.push(query.status); }
+  else if (!includesCancelled(query)) { where.push('p.status <> ?'); params.push(STATUS.CANCELLED); }
   if (query.store_id && isAdmin(user)) { where.push('p.store_id = ?'); params.push(Number(query.store_id)); }
   if (query.keyword) {
     where.push('(p.project_no LIKE ? OR p.customer_name LIKE ? OR p.customer_phone LIKE ?)');
@@ -4908,10 +4918,12 @@ async function markSettled(conn, projectId, actor = {}) {
 
 async function statusSummary(db, user) {
   const filter = projectFilter(user, 'p');
-  const where = filter.sql ? `WHERE ${filter.sql}` : '';
+  const conditions = [`p.status <> '${STATUS.CANCELLED}'`];
+  const params = [];
+  if (filter.sql) { conditions.push(filter.sql); params.push(...filter.params); }
   const [rows] = await db.query(
-    `SELECT p.status, COUNT(*) AS total FROM projects p ${where} GROUP BY p.status`,
-    filter.params
+    `SELECT p.status, COUNT(*) AS total FROM projects p WHERE ${conditions.join(' AND ')} GROUP BY p.status`,
+    params
   );
   return rows;
 }
@@ -4919,10 +4931,12 @@ async function statusSummary(db, user) {
 /** 工程师概览：仅统计指派给自己的项目，只返回数量与在建清单，不返回任何金额。 */
 async function engineerOverview(db, user) {
   const filter = projectFilter(user, 'p');
-  const where = filter.sql ? `WHERE ${filter.sql}` : '';
+  const baseConditions = [`p.status <> '${STATUS.CANCELLED}'`];
+  const baseParams = [];
+  if (filter.sql) { baseConditions.push(filter.sql); baseParams.push(...filter.params); }
   const [rows] = await db.query(
-    `SELECT p.status, COUNT(*) AS total FROM projects p ${where} GROUP BY p.status`,
-    filter.params
+    `SELECT p.status, COUNT(*) AS total FROM projects p WHERE ${baseConditions.join(' AND ')} GROUP BY p.status`,
+    baseParams
   );
   const counts = rows.reduce((acc, row) => {
     acc[row.status] = Number(row.total);
@@ -4931,7 +4945,7 @@ async function engineerOverview(db, user) {
   const sum = (statuses) => statuses.reduce((total, status) => total + (counts[status] || 0), 0);
   const total = rows.reduce((acc, row) => acc + Number(row.total), 0);
   const doneStatuses = [STATUS.SETTLED, STATUS.CLOSED];
-  const conditions = [];
+  const conditions = [`p.status <> '${STATUS.CANCELLED}'`];
   const params = [];
   if (filter.sql) { conditions.push(filter.sql); params.push(...filter.params); }
   conditions.push(`p.status NOT IN (${doneStatuses.map(() => '?').join(',')})`);
@@ -4947,6 +4961,77 @@ async function engineerOverview(db, user) {
     completed: sum(doneStatuses),
     active_projects: activeProjects,
   };
+}
+
+/**
+ * 作废项目工单（软删除）：店长可作废任意在售工单，店员仅能作废自己创建的工单；
+ * 仅签约前、且未发生收款时可作废，避免财务凭证与作废工单脱节。
+ */
+async function cancelProject(db, id, payload = {}, user) {
+  const project = await getProject(db, id, user);
+  if (!CANCELLABLE_STATUS.includes(project.status)) {
+    fail('project_cannot_cancel', 409, { current: project.status });
+  }
+  if (user.role === 'store_clerk' && Number(project.created_by) !== Number(user.id)) {
+    fail('project_cancel_forbidden', 403);
+  }
+  const [[receiptRow]] = await db.query('SELECT COUNT(*) AS total FROM receipts WHERE project_id = ?', [id]);
+  if (Number(receiptRow.total)) fail('project_cancel_has_payment', 409);
+  const reason = str(payload.reason, { max: 200 });
+  await db.query('UPDATE projects SET status = ? WHERE id = ?', [STATUS.CANCELLED, id]);
+  await record(db, {
+    module: 'project', entity: 'project', entityId: id, action: 'cancel',
+    actor: { id: user.id, name: user.name },
+    before: { status: project.status }, after: { status: STATUS.CANCELLED, reason },
+  });
+  return { id: Number(id), status: STATUS.CANCELLED };
+}
+
+/**
+ * 硬删除项目工单：仅系统管理员，且仅限已作废、无收款/合同/领料/施工数据的工单。
+ * 已签约或已发生资金的工单必须保留，只能通过退款冲销后再处理。
+ */
+async function deleteProject(db, id, user) {
+  if (!isAdmin(user)) fail('project_delete_forbidden', 403);
+  const [rows] = await db.query('SELECT * FROM projects WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) notFound('project_not_found');
+  const project = rows[0];
+  if (project.status !== STATUS.CANCELLED) fail('project_delete_requires_cancelled', 409);
+  const guards = [
+    ['receipts', 'project_delete_has_payment'],
+    ['payment_plans', 'project_delete_has_payment'],
+    ['contracts', 'project_delete_has_contract'],
+    ['material_issues', 'project_delete_has_material'],
+    ['constructions', 'project_delete_has_construction'],
+  ];
+  for (const [table, code] of guards) {
+    const [[row]] = await db.query(`SELECT COUNT(*) AS total FROM ${table} WHERE project_id = ?`, [id]);
+    if (Number(row.total)) fail(code, 409);
+  }
+  return withTransaction(db, async (conn) => {
+    await conn.query(
+      'DELETE si FROM structural_quote_items si JOIN structural_quotes sq ON sq.id = si.structural_quote_id WHERE sq.project_id = ?',
+      [id]
+    );
+    await conn.query(
+      'DELETE ei FROM electrical_quote_items ei JOIN electrical_quotes eq ON eq.id = ei.electrical_quote_id WHERE eq.project_id = ?',
+      [id]
+    );
+    await conn.query('DELETE FROM structural_quotes WHERE project_id = ?', [id]);
+    await conn.query('DELETE FROM electrical_quotes WHERE project_id = ?', [id]);
+    await conn.query('DELETE FROM quotes WHERE project_id = ?', [id]);
+    const children = [
+      'surveys', 'project_requirement_sheets', 'project_survey_appointments', 'project_compliance_checks',
+      'project_solution_confirmations', 'project_engineers', 'project_stage_controls', 'project_followups',
+    ];
+    for (const table of children) await conn.query(`DELETE FROM ${table} WHERE project_id = ?`, [id]);
+    await conn.query('DELETE FROM projects WHERE id = ?', [id]);
+    await record(conn, {
+      module: 'project', entity: 'project', entityId: id, action: 'delete',
+      actor: { id: user.id, name: user.name }, before: project, after: { deleted: true },
+    });
+    return { ok: true, id: Number(id), project_no: project.project_no };
+  });
 }
 
 /** 店长开启下一阶段；阶段完成情况由系统判定。 */
@@ -4987,5 +5072,6 @@ module.exports = {
   saveCustomerTraining, confirmCustomerTraining,
   markMaterialIssued,
   createAcceptance, settleProject, completeFollowup,
+  cancelProject, deleteProject,
   markSettled, statusSummary, engineerOverview,
 };

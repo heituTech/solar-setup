@@ -156,7 +156,8 @@ async function receive(db, payload, user) {
 
 async function listReceipts(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
-  const filter = storeFilter(user, 'r.store_id');
+  // 收款单本身没有门店字段，按所属项目门店过滤
+  const filter = storeFilter(user, 'p.store_id');
   const where = [];
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
@@ -239,12 +240,14 @@ async function outstandingSummary(db, user) {
 }
 
 async function todayReceiptsSummary(db, user) {
-  const filter = storeFilter(user, 'r.store_id');
+  // 收款单本身没有门店字段，按所属项目门店过滤
+  const filter = storeFilter(user, 'p.store_id');
   const where = ['DATE(r.created_at) = CURDATE()'];
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
   const [[row]] = await db.query(
     `SELECT COALESCE(SUM(r.amount), 0) AS amount, COUNT(*) AS count FROM receipts r
+     LEFT JOIN projects p ON p.id = r.project_id
      WHERE ${where.join(' AND ')}`, params
   );
   return { amount: Number(row.amount), count: Number(row.count) };

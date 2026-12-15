@@ -28,8 +28,9 @@ const PAGE_CATALOG = [
   { code: 'page:prospects', module: 'project', name: '商机管理', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:sales', module: 'sales', name: '门店销售', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:commissions', module: 'sales', name: '提成与成交当量', roles: ['store_manager', 'store_clerk'] },
-  { code: 'page:projects', module: 'projects', name: '项目工单', roles: null },
-  { code: 'page:aftersales', module: 'aftersales', name: '售后服务', roles: null },
+  // 项目工单与售后服务不对公司仓库开放（仓库只关心库存与发料）
+  { code: 'page:projects', module: 'projects', name: '项目工单', roles: ['store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance'] },
+  { code: 'page:aftersales', module: 'aftersales', name: '售后服务', roles: ['store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance'] },
   { code: 'page:inventory', module: 'inventory', name: '库存领料', roles: ['store_manager', 'store_clerk', 'warehouse'] },
   { code: 'page:finance', module: 'finance', name: '财务应收', roles: ['store_manager', 'finance'] },
   { code: 'page:targets', module: 'targets', name: '门店目标', roles: ['store_manager', 'store_clerk'] },

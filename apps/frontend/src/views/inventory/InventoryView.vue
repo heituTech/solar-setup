@@ -19,7 +19,7 @@ const issuesTableRef = ref(null);
 const movementsTableRef = ref(null);
 const lowTableRef = ref(null);
 // 入库/盘点与领料只能选最小单元产品：服务、套餐、组合不可直接操作库存
-const stockableProducts = computed(() => (options.value.products || []).filter((product) => product.product_type === 'product'));
+const stockableProducts = computed(() => (options.value.products || []).filter((product) => product.product_type === 'material' && product.category !== 'service'));
 
 // 新建领料单（门店店员/店长均可提交）
 const issueDialog = ref(false);

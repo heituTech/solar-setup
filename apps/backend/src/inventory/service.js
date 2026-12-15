@@ -73,7 +73,8 @@ async function adjustStock(db, payload, user) {
     const [products] = await conn.query('SELECT * FROM products WHERE id = ? LIMIT 1', [productId]);
     if (!products.length) notFound('product_not_found');
     // 入库/盘点只针对最小单元产品：服务、套餐、组合不直接计入库存
-    if (products[0].product_type && products[0].product_type !== 'product') {
+    const type = products[0].product_type;
+    if (['package', 'combination', 'service'].includes(type) || products[0].category === 'service') {
       badRequest('product_not_stockable');
     }
     const [rows] = await conn.query('SELECT * FROM stocks WHERE store_id = ? AND product_id = ? FOR UPDATE', [storeId, productId]);

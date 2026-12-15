@@ -1,0 +1,5 @@
+568934f36fd440bdfa8c24a2fecbf06337a3b9ef4d2eb03f30c54067b5e188db  apps/backend/src/inventory/service.js
+992d3c178b90259f5a011b33267d750aed7f2b9765ac4dd75485e98f6d94b89b  apps/backend/src/inventory/routes.js
+6cc9967489abec9713e3f6cf84789f0d74c43d7fb2a59d95c034af4ddde5c7cf  apps/backend/src/sales/service.js
+f487d8f43bd5cbf4c7d60378cad047d97198a629e183d41acffaab8d1f022701  apps/frontend/src/stores/auth.js
+9906ae6c1278ff9ceb21027629a26746263c5e7fb6d108e243a51ebe5f84232b  apps/frontend/src/views/inventory/InventoryView.vue

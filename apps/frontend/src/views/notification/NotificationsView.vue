@@ -1,5 +1,5 @@
 <script setup>
-import { reactive, ref } from 'vue';
+import { inject, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { get, post } from '@/api/client';
 import { t } from '@/i18n';
@@ -7,6 +7,8 @@ import ScrollTable from '@/components/ScrollTable.vue';
 
 const tableRef = ref(null);
 const filters = reactive({ unread: '' });
+// 由布局注入：标记已读后同步刷新右上角未读数
+const refreshUnread = inject('refreshUnread', () => {});
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, unread: filters.unread });
@@ -18,16 +20,18 @@ function load() { tableRef.value?.reload(); }
 async function markRead(row) {
   try {
     await post(`/notifications/${row.id}/read`);
-    await load();
+    await Promise.all([load(), refreshUnread()]);
   } catch (error) { ElMessage.error(error.message); }
 }
 async function markAll() {
   try {
     await post('/notifications/read-all');
     ElMessage.success(t('已全部标记为已读'));
-    await load();
+    await Promise.all([load(), refreshUnread()]);
   } catch (error) { ElMessage.error(error.message); }
 }
+// 进入消息中心时校正一次未读数（可能在其他端已读）
+onMounted(refreshUnread);
 </script>
 
 <template>

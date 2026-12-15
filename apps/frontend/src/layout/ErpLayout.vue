@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import {
@@ -98,8 +98,13 @@ watch(collapsed, () => scheduleFitMenuLabels(320));
 
 let unreadTimer = null;
 async function loadUnread() {
-  try { unread.value = (await get('/notifications/unread-count')).unread; } catch { /* ignore */ }
+  try {
+    const data = await get('/notifications/unread-count');
+    unread.value = Number(data.unread) || 0;
+  } catch { /* ignore */ }
 }
+// 页面内标记已读后立即刷新右上角未读数，无需等轮询
+provide('refreshUnread', loadUnread);
 function logout() {
   auth.logout();
 }

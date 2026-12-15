@@ -5,7 +5,8 @@ const financeService = require('./service');
 const projectService = require('../project/service');
 const notificationService = require('../notification/service');
 
-const managers = roles('store_manager');
+// 门店经理管理本店财务；公司财务（finance）跨门店处理应收与收款
+const managers = roles('store_manager', 'finance');
 
 async function listReceivables(ctx) { ctx.body = await financeService.listReceivables(ctx.app.db, ctx.query, ctx.state.user); }
 async function listReceipts(ctx) { ctx.body = await financeService.listReceipts(ctx.app.db, ctx.query, ctx.state.user); }
@@ -43,7 +44,7 @@ function mount(router, app) {
   router.get('/pv/api/erp/finance/receivables', app.auth, managers, listReceivables);
   router.get('/pv/api/erp/finance/receipts', app.auth, managers, listReceipts);
   router.post('/pv/api/erp/finance/receipts', app.auth, managers, createReceipt);
-  router.get('/pv/api/erp/finance/projects/:id', app.auth, projectFinance);
+  router.get('/pv/api/erp/finance/projects/:id', app.auth, roles('store_manager', 'store_clerk', 'finance'), projectFinance);
   router.get('/pv/api/erp/finance/summary', app.auth, managers, summary);
 }
 

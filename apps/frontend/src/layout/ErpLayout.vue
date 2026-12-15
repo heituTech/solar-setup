@@ -32,25 +32,26 @@ const wrapperClass = computed(() => ({
 
 const ROLE_LABEL = {
   admin: '管理员', store_manager: '店长', store_clerk: '门店店员',
+  finance: '公司财务', warehouse: '公司仓库',
   electrical_engineer: '电气工程师', structural_engineer: '结构工程师', construction_captain: '施工队长',
 };
 
 const MENUS = [
   { path: '/dashboard', label: '概览', icon: Odometer, perm: 'page:dashboard' },
   { path: '/customers', label: '客户档案', icon: User, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customers' },
-  { path: '/prospect-levels', label: '商机等级', icon: PriceTag, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customer-levels' },
   { path: '/leads', label: '线索管理', icon: Aim, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:leads' },
   { path: '/prospects', label: '商机管理', icon: Opportunity, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:prospects' },
   { path: '/sales', label: '门店销售', icon: Shop, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
-  { path: '/commissions', label: '提成与成交当量', icon: Money, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:commissions' },
   { path: '/projects', label: '项目工单', icon: Tickets, perm: 'page:projects' },
-  { path: '/aftersales', label: '售后服务', icon: Tools, perm: 'page:aftersales' },
+  { path: '/prospect-levels', label: '商机等级', icon: PriceTag, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customer-levels' },
+  { path: '/commissions', label: '提成与成交量', icon: Money, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:commissions' },
   { path: '/inventory', label: '库存领料', icon: Box, perm: 'page:inventory' },
-  { path: '/finance', label: '财务应收', icon: Wallet, roles: ['admin', 'store_manager'], perm: 'page:finance' },
+  { path: '/finance', label: '财务应收', icon: Wallet, roles: ['admin', 'store_manager', 'finance'], perm: 'page:finance' },
+  { path: '/aftersales', label: '售后服务', icon: Tools, perm: 'page:aftersales' },
   { path: '/targets', label: '门店目标', icon: TrendCharts, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:targets' },
   { path: '/approvals', label: '审批管理', icon: Checked, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:approvals' },
   { path: '/master', label: '主数据', icon: Grid, roles: ['admin'], perm: 'page:master' },
-  { path: '/pdm', label: '产品数据', icon: Goods, roles: ['admin'], perm: 'page:pdm' },
+  { path: '/pdm', label: '产品主数据', icon: Goods, roles: ['admin'], perm: 'page:pdm' },
   { path: '/users', label: '账号管理', icon: UserFilled, roles: ['admin'], perm: 'page:users' },
   { path: '/roles', label: '权限管理', icon: Lock, roles: ['admin'], perm: 'page:roles' },
   { path: '/agent', label: 'AI 助手', icon: MagicStick, perm: 'page:agent' },

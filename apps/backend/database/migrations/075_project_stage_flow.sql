@@ -1,0 +1,15 @@
+-- 项目阶段流转控制：阶段由系统判定完成，店长手动开启下一阶段
+CREATE TABLE IF NOT EXISTS project_stage_controls (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  project_id BIGINT UNSIGNED NOT NULL,
+  stage VARCHAR(30) NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'open',
+  opened_by BIGINT UNSIGNED NULL,
+  opened_by_name VARCHAR(80) NULL,
+  opened_at DATETIME NULL,
+  remark VARCHAR(500) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_stage_project (project_id, stage)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -647,6 +647,7 @@ export default {
   操作人: 'Operator',
   时间: 'Time',
   暂无移交记录: 'No transfer history',
+  提成与成交量: 'Commissions & Deal Volume',
   提成与成交当量: 'Commissions & Deal Credit',
   月度规则: 'Monthly Rules',
   提成月份: 'Commission Month',

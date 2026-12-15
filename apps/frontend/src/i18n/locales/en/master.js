@@ -3,6 +3,8 @@ export default {
   '主数据（简易 MDM）': 'Master Data (Simple MDM)',
   '编码 / 名称 / 关键字': 'Code / Name / Keyword',
   店长: 'Store Manager',
+  公司财务: 'Company Finance',
+  公司仓库: 'Company Warehouse',
   所属门店: 'Assigned Store',
   电气: 'Electrical',
   结构: 'Structural',

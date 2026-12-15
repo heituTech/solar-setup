@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { get } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
@@ -7,7 +7,7 @@ import { money } from '@/utils/format';
 
 const router = useRouter();
 const auth = useAuthStore();
-const data = ref({ statuses: [], sales_today: {}, receipts_today: {}, low_stock: 0, low_stock_items: [], outstanding: 0, outstanding_items: [] });
+const data = ref({ statuses: [], sales_today: {}, receipts_today: {}, low_stock: 0, low_stock_items: [], outstanding: 0, outstanding_items: [], engineer: {} });
 const loading = ref(false);
 const targetLoading = ref(false);
 const target = ref(null);
@@ -26,6 +26,11 @@ const STAGE = {
   constructed: '施工完成', accepted: '已验收待并网', grid_connected: '已并网',
   settled: '已结清', closed: '已闭环',
 };
+const ORDER_STATUS = { created: '已创建', dispatched: '已派工', on_site: '上门中', completed: '已完成', closed: '已关闭', cancelled: '已取消' };
+
+// 工程师概览只看自己负责的项目与售后工单，不展示金额、目标、库存
+const isEngineer = computed(() => ['electrical_engineer', 'structural_engineer'].includes(auth.role));
+const engineer = computed(() => data.value.engineer || {});
 
 async function load() {
   loading.value = true;
@@ -47,6 +52,7 @@ watch([targetMonth, targetStoreId], loadTarget);
 
 onMounted(async () => {
   load();
+  if (isEngineer.value) return;
   if (auth.isAdmin) {
     const master = await get('/master/options');
     stores.value = master.stores || [];
@@ -69,6 +75,58 @@ onMounted(async () => {
       </div>
     </div>
 
+    <template v-if="isEngineer">
+      <div class="cards">
+        <el-card shadow="never">
+          <div class="muted">{{ $t('在建项目') }}</div>
+          <div class="card-value">{{ engineer.in_progress || 0 }}</div>
+          <div class="muted">{{ $t('我负责且未结清') }}</div>
+        </el-card>
+        <el-card shadow="never">
+          <div class="muted">{{ $t('待处理售后工单') }}</div>
+          <div class="card-value" :style="{ color: engineer.service_orders?.total ? '#e6a23c' : '#67c23a' }">
+            {{ engineer.service_orders?.total || 0 }}
+          </div>
+          <div class="muted">{{ $t('已派工 / 上门中') }}</div>
+        </el-card>
+        <el-card shadow="never">
+          <div class="muted">{{ $t('已完成项目') }}</div>
+          <div class="card-value">{{ engineer.completed || 0 }}</div>
+          <div class="muted">{{ $t('已结清 / 已闭环') }}</div>
+        </el-card>
+      </div>
+
+      <el-row :gutter="12">
+        <el-col :xs="24" :md="12">
+          <el-card shadow="never">
+            <template #header>{{ $t('我的在建项目') }}</template>
+            <div v-if="!engineer.active_projects?.length" class="muted">{{ $t('暂无在建项目') }}</div>
+            <div
+              v-for="row in engineer.active_projects" :key="row.id"
+              class="eng-row" @click="router.push(`/projects/${row.id}`)"
+            >
+              <span>{{ row.project_no }} {{ row.customer_name }}</span>
+              <el-tag size="small">{{ $t(STAGE[row.status] || row.status) }}</el-tag>
+            </div>
+          </el-card>
+        </el-col>
+        <el-col :xs="24" :md="12">
+          <el-card shadow="never">
+            <template #header>{{ $t('待处理售后工单') }}</template>
+            <div v-if="!engineer.service_orders?.items?.length" class="muted">{{ $t('暂无待处理工单') }}</div>
+            <div
+              v-for="row in engineer.service_orders?.items || []" :key="row.id"
+              class="eng-row" @click="router.push('/aftersales')"
+            >
+              <span>{{ row.order_no }} {{ row.customer_name || row.project_no || '' }}</span>
+              <el-tag size="small" type="warning">{{ $t(ORDER_STATUS[row.status] || row.status) }}</el-tag>
+            </div>
+          </el-card>
+        </el-col>
+      </el-row>
+    </template>
+
+    <template v-else>
     <div class="cards">
       <el-card shadow="never"><div class="muted">{{ $t('今日销售') }}</div><div class="card-value">{{ money(data.sales_today.amount) }}</div><div class="muted">{{ $t('{n} 单', { n: data.sales_today.count || 0 }) }}</div></el-card>
       <el-card shadow="never"><div class="muted">{{ $t('今日收款') }}</div><div class="card-value">{{ money(data.receipts_today.amount) }}</div><div class="muted">{{ $t('{n} 笔', { n: data.receipts_today.count || 0 }) }}</div></el-card>
@@ -192,10 +250,16 @@ onMounted(async () => {
         {{ $t('{product}（{store}）库存 {qty}{unit} / 安全库存 {safety}', { product: row.product_name, store: row.store_name, qty: row.qty, unit: row.unit, safety: row.safety_qty }) }}
       </div>
     </el-card>
+    </template>
   </div>
 </template>
 
 <style scoped>
+.eng-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 0; border-bottom: 1px dashed #f0f0f0; cursor: pointer;
+}
+.eng-row:hover { color: var(--el-color-primary); }
 .target-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .target-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .target-item {

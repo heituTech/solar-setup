@@ -4,7 +4,7 @@ const { withTransaction } = require('../common/db');
 const { nextCode, dayPeriod } = require('../common/codes');
 const { record } = require('../common/audit');
 const { badRequest, notFound, fail, money, str, pageParams, paged, today, sortClause } = require('../common/http');
-const { storeFilter } = require('../common/scope');
+const { storeFilter, assertStore } = require('../common/scope');
 const projectService = require('../project/service');
 
 /** 应收单：来源可为销售单定金或合同收款计划。 */
@@ -115,6 +115,8 @@ async function receive(db, payload, user) {
     const [rows] = await conn.query('SELECT * FROM receivables WHERE id = ? FOR UPDATE', [receivableId]);
     if (!rows.length) notFound('receivable_not_found');
     const receivable = rows[0];
+    // 店长只能核销本门店应收；公司财务跨门店
+    assertStore(user, receivable.store_id);
     if (receivable.status === 'paid') fail('receivable_already_paid', 409);
     const remaining = Math.round((Number(receivable.amount) - Number(receivable.received_amount)) * 100) / 100;
     if (amount - remaining > 0.001) {

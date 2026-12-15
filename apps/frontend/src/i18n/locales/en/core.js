@@ -3,6 +3,8 @@ export default {
   // 角色
   管理员: 'Administrator',
   店长: 'Store Manager',
+  公司财务: 'Company Finance',
+  公司仓库: 'Company Warehouse',
   门店店员: 'Store Clerk',
   电气工程师: 'Electrical Engineer',
   结构工程师: 'Structural Engineer',

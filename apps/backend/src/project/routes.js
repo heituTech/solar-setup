@@ -3,12 +3,14 @@
 const { roles } = require('../common/auth');
 const { withTransaction } = require('../common/db');
 const { actorOf } = require('../common/http');
+const { isEngineer } = require('../common/scope');
 const projectService = require('./service');
 const prospectService = require('./prospect-service');
 const commissionService = require('./commission-service');
 const refundService = require('./refund-service');
 const financeService = require('../finance/service');
 const inventoryService = require('../inventory/service');
+const aftersalesService = require('../aftersales/service');
 const notificationService = require('../notification/service');
 
 const storeTeam = roles('store_manager', 'store_clerk');
@@ -18,6 +20,32 @@ const captains = roles('construction_captain');
 
 async function listProjects(ctx) {
   ctx.body = await projectService.listProjects(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+// 店长手动开启下一阶段（阶段完成由系统判定）
+async function openProjectStage(ctx) {
+  const projectId = Number(ctx.params.id);
+  const result = await projectService.openProjectStage(
+    ctx.app.db, projectId, ctx.params.stage, ctx.request.body || {}, ctx.state.user
+  );
+  ctx.body = result;
+  // 阶段切换后提醒全部干系人：项目关联人员（销售/勘测员/工程师/施工队长/创建人）与门店店长、店员
+  if (result.already_opened) return;
+  try {
+    const project = await projectService.getProjectRaw(ctx.app.db, projectId);
+    await notificationService.dispatch(ctx.app, {
+      userIds: [
+        project.sales_user_id, project.surveyor_id, project.captain_user_id, project.created_by,
+        ...(project.engineer_user_ids || []),
+      ],
+      roles: ['store_manager', 'store_clerk'], storeId: project.store_id,
+      title: `项目阶段已切换：${project.project_no}`,
+      content: `客户 ${project.customer_name} 的项目已由 ${ctx.state.user.name} 开启「${result.label}」阶段（负责：${result.owner || '-'}），请相关干系人按职责推进。`,
+      type: 'project', bizType: 'project', bizId: project.id,
+    });
+  } catch (error) {
+    ctx.app.logger.warn('project stage notify failed: %s', error.message);
+  }
 }
 
 async function getProjectDetail(ctx) {
@@ -30,8 +58,21 @@ async function getProjectDetail(ctx) {
   const entityIds = [
     id,
     bundle.survey ? bundle.survey.id : null,
+    bundle.survey_appointment ? bundle.survey_appointment.id : null,
+    bundle.requirement_sheet ? bundle.requirement_sheet.id : null,
+    bundle.compliance_check ? bundle.compliance_check.id : null,
+    bundle.solution_confirmation ? bundle.solution_confirmation.id : null,
     ...bundle.quotes.map((quote) => quote.id),
+    bundle.structural_quote ? bundle.structural_quote.id : null,
+    bundle.electrical_quote ? bundle.electrical_quote.id : null,
     bundle.contract ? bundle.contract.id : null,
+    bundle.construction_preparation ? bundle.construction_preparation.id : null,
+    bundle.safety_briefing ? bundle.safety_briefing.id : null,
+    ...bundle.change_orders.map((item) => item.id),
+    ...bundle.assembly_tasks.map((item) => item.id),
+    ...bundle.commissioning_checks.map((item) => item.id),
+    ...bundle.tool_loans.map((item) => item.id),
+    bundle.customer_training ? bundle.customer_training.id : null,
     bundle.acceptance ? bundle.acceptance.id : null,
     bundle.warranty ? bundle.warranty.id : null,
   ].filter(Boolean);
@@ -42,8 +83,11 @@ async function getProjectDetail(ctx) {
     entityIds.map(String)
   );
 
-  const fileConds = ["(biz_type = 'project' AND biz_id = ?)"];
-  const fileParams = [id];
+  const fileConds = [
+    "(biz_type = 'project' AND biz_id = ?)",
+    "(biz_type IN ('contract', 'acceptance', 'training') AND biz_id = ?)",
+  ];
+  const fileParams = [id, id];
   if (bundle.survey) { fileConds.push("(biz_type = 'survey' AND biz_id = ?)"); fileParams.push(bundle.survey.id); }
   if (bundle.contract) { fileConds.push("(biz_type = 'contract' AND biz_id = ?)"); fileParams.push(bundle.contract.id); }
   if (bundle.acceptance) { fileConds.push("(biz_type = 'acceptance' AND biz_id = ?)"); fileParams.push(bundle.acceptance.id); }
@@ -495,6 +539,133 @@ async function updateProjectBasics(ctx) {
   );
 }
 
+async function saveSurveyAppointment(ctx) {
+  const result = await projectService.saveSurveyAppointment(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+  const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
+  await notificationService.dispatch(ctx.app, {
+    userIds: (project.engineers || []).map((item) => item.user_id),
+    title: `勘测预约：${project.project_no}`,
+    content: `客户 ${project.customer_name} 的勘测时间已安排为 ${result.scheduled_at}，请按时到场。`,
+    type: 'project', bizType: 'survey_appointment', bizId: project.id,
+  });
+  ctx.body = result;
+}
+
+async function confirmSurveyAppointment(ctx) {
+  ctx.body = await projectService.confirmSurveyAppointment(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function arriveSurveyAppointment(ctx) {
+  ctx.body = await projectService.arriveSurveyAppointment(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function confirmSolution(ctx) {
+  ctx.body = await projectService.confirmSolution(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function saveRequirementSheet(ctx) {
+  ctx.body = await projectService.saveRequirementSheet(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function prescreenRequirement(ctx) {
+  ctx.body = await projectService.prescreenRequirement(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function confirmRequirementSheet(ctx) {
+  const result = await projectService.confirmRequirementSheet(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+  const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
+  await notificationService.dispatch(ctx.app, {
+    roles: ['store_manager'], storeId: project.store_id,
+    title: `需求确认单已锁定：${project.project_no}`,
+    content: `客户 ${project.customer_name} 已确认需求（版本 v${result.revision}），可安排现场勘测。`,
+    type: 'project', bizType: 'requirement_sheet', bizId: project.id,
+  });
+  ctx.body = result;
+}
+
+async function saveComplianceCheck(ctx) {
+  ctx.body = await projectService.saveComplianceCheck(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function confirmConstructionSchedule(ctx) {
+  ctx.body = await projectService.confirmConstructionSchedule(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function confirmPaymentPlan(ctx) {
+  ctx.body = await projectService.confirmPaymentPlan(
+    ctx.app.db, Number(ctx.params.id), Number(ctx.params.planId), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function saveSafetyBriefing(ctx) {
+  ctx.body = await projectService.saveSafetyBriefing(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function confirmSafetyBriefing(ctx) {
+  ctx.body = await projectService.confirmSafetyBriefing(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function createChangeOrder(ctx) {
+  ctx.body = await projectService.createChangeOrder(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+  ctx.status = 201;
+}
+
+async function confirmChangeOrder(ctx) {
+  ctx.body = await projectService.confirmChangeOrder(
+    ctx.app.db, Number(ctx.params.id), Number(ctx.params.changeId), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function rejectChangeOrder(ctx) {
+  ctx.body = await projectService.rejectChangeOrder(
+    ctx.app.db, Number(ctx.params.id), Number(ctx.params.changeId), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function settleProject(ctx) {
+  const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
+  const result = await projectService.settleProject(
+    ctx.app.db, project.id, ctx.request.body || {}, ctx.state.user
+  );
+  await notificationService.dispatch(ctx.app, {
+    roles: ['store_manager'], storeId: project.store_id,
+    title: `项目已结清：${project.project_no}`,
+    content: `客户 ${project.customer_name} 全款到账并完成验收，质保与回访已启动。`,
+    type: 'project', bizType: 'project', bizId: project.id,
+  });
+  ctx.body = result;
+}
+
+async function completeFollowup(ctx) {
+  ctx.body = await projectService.completeFollowup(
+    ctx.app.db, Number(ctx.params.id), Number(ctx.params.followupId), ctx.request.body || {}, ctx.state.user
+  );
+}
+
 async function saveSurvey(ctx) {
   ctx.body = await projectService.saveSurvey(ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user);
 }
@@ -545,6 +716,42 @@ async function rejectStructuralQuote(ctx) {
   );
 }
 
+async function getElectricalQuote(ctx) {
+  ctx.body = await projectService.getElectricalQuote(ctx.app.db, Number(ctx.params.id), ctx.state.user);
+}
+
+async function saveElectricalQuote(ctx) {
+  ctx.body = await projectService.saveElectricalQuote(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function submitElectricalQuote(ctx) {
+  const result = await projectService.submitElectricalQuote(
+    ctx.app.db, Number(ctx.params.id), ctx.state.user
+  );
+  const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
+  await notificationService.dispatch(ctx.app, {
+    roles: ['store_manager'], storeId: project.store_id,
+    title: `电气工程报价待审批：${project.project_no}`,
+    content: `${ctx.state.user.name} 提交了完整电气 BOM 与人天报价，请审批。`,
+    type: 'project', bizType: 'electrical_quote', bizId: result.id,
+  });
+  ctx.body = result;
+}
+
+async function approveElectricalQuote(ctx) {
+  ctx.body = await projectService.reviewElectricalQuote(
+    ctx.app.db, Number(ctx.params.id), true, ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function rejectElectricalQuote(ctx) {
+  ctx.body = await projectService.reviewElectricalQuote(
+    ctx.app.db, Number(ctx.params.id), false, ctx.request.body || {}, ctx.state.user
+  );
+}
+
 async function createQuote(ctx) {
   const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
   const result = await projectService.createQuote(ctx.app.db, project.id, ctx.request.body || {}, ctx.state.user);
@@ -566,12 +773,54 @@ async function approveQuote(ctx) {
 async function signContract(ctx) {
   const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
   const result = await projectService.signContract(ctx.app.db, project.id, ctx.request.body || {}, ctx.state.user);
+  await notificationService.dispatch(ctx.app, {
+    roles: ['store_manager', 'store_clerk'], storeId: project.store_id,
+    title: `合同待客户签字：${project.project_no}`,
+    content: `合同 ${result.contract_no} 已创建，金额 ${result.amount}，请完成客户确认与签名附件。`,
+    type: 'project', bizType: 'contract', bizId: result.id,
+  });
+  ctx.body = result;
+}
+
+async function confirmContract(ctx) {
+  const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
+  const result = await projectService.confirmContract(
+    ctx.app.db, project.id, ctx.request.body || {}, ctx.state.user
+  );
+  await notificationService.dispatch(ctx.app, {
+    roles: ['store_manager'], storeId: project.store_id,
+    title: `合同待公司盖章：${project.project_no}`,
+    content: `客户 ${result.customer_name} 已确认并签字，请上传公司盖章附件完成合同生效。`,
+    type: 'approval', bizType: 'contract', bizId: result.id,
+  });
+  ctx.body = result;
+}
+
+async function stampContract(ctx) {
+  const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
+  const result = await projectService.stampContract(
+    ctx.app.db, project.id, ctx.request.body || {}, ctx.state.user
+  );
   await financeService.createReceivablesForPlans(ctx.app.db, project.id);
   await notificationService.dispatch(ctx.app, {
     roles: ['store_manager'], storeId: project.store_id,
-    title: `合同已签订：${project.project_no}`,
-    content: `合同金额 ${result.amount}，已生成定金/进度款/尾款收款计划，可安排领料施工。`,
+    title: `合同已生效：${project.project_no}`,
+    content: `合同金额 ${result.amount}，客户签字与公司盖章已完成，已生成定金/进度款/尾款收款计划。`,
     type: 'finance', bizType: 'project', bizId: project.id,
+  });
+  ctx.body = result;
+}
+
+async function assignConstruction(ctx) {
+  const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
+  const result = await projectService.assignConstruction(
+    ctx.app.db, project.id, ctx.request.body || {}, ctx.state.user
+  );
+  await notificationService.dispatch(ctx.app, {
+    userIds: [result.captain_user_id],
+    title: `施工准备任务：${project.project_no}`,
+    content: `客户 ${project.customer_name} 的项目已指派你为施工队长，请查看工期、里程碑和施工方法，完成技术交底确认。`,
+    type: 'project', bizType: 'project', bizId: project.id,
   });
   ctx.body = result;
 }
@@ -606,6 +855,91 @@ async function completeConstruction(ctx) {
   ctx.body = result;
 }
 
+async function saveConstructionPreparation(ctx) {
+  ctx.body = await projectService.saveConstructionPreparation(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function confirmConstructionPreparation(ctx) {
+  const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
+  const result = await projectService.confirmConstructionPreparation(
+    ctx.app.db, project.id, ctx.state.user
+  );
+  await notificationService.dispatch(ctx.app, {
+    roles: ['store_manager'], storeId: project.store_id,
+    title: `施工准备已确认：${project.project_no}`,
+    content: `施工队长 ${ctx.state.user.name} 已确认工期、里程碑、施工方法和技术交底，二期进度款到账后可开工。`,
+    type: 'project', bizType: 'project', bizId: project.id,
+  });
+  ctx.body = result;
+}
+
+async function saveAssemblyTask(ctx) {
+  ctx.body = await projectService.saveAssemblyTask(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function deleteAssemblyTask(ctx) {
+  ctx.body = await projectService.deleteAssemblyTask(
+    ctx.app.db, Number(ctx.params.id), Number(ctx.params.assemblyId), ctx.state.user
+  );
+}
+
+async function saveCommissioningCheck(ctx) {
+  ctx.body = await projectService.saveCommissioningCheck(
+    ctx.app.db, Number(ctx.params.id), ctx.params.type, ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function createTool(ctx) {
+  ctx.body = await projectService.createTool(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+  ctx.status = 201;
+}
+
+async function borrowTool(ctx) {
+  const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
+  const result = await projectService.borrowTool(
+    ctx.app.db, project.id, ctx.request.body || {}, ctx.state.user
+  );
+  if (project.captain_user_id) {
+    await notificationService.dispatch(ctx.app, {
+      userIds: [project.captain_user_id],
+      title: `工具待送达：${project.project_no}`,
+      content: `工具借用单 ${result.loan_no} 已登记，请送达现场后确认。`,
+      type: 'project', bizType: 'tool_loan', bizId: result.id,
+    });
+  }
+  ctx.body = result;
+}
+
+async function deliverTool(ctx) {
+  ctx.body = await projectService.deliverTool(
+    ctx.app.db, Number(ctx.params.id), Number(ctx.params.loanId), ctx.state.user
+  );
+}
+
+async function returnTool(ctx) {
+  ctx.body = await projectService.returnTool(
+    ctx.app.db, Number(ctx.params.id), Number(ctx.params.loanId), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function saveCustomerTraining(ctx) {
+  ctx.body = await projectService.saveCustomerTraining(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
+async function confirmCustomerTraining(ctx) {
+  ctx.body = await projectService.confirmCustomerTraining(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+
 async function createAcceptance(ctx) {
   const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
   const result = await projectService.createAcceptance(ctx.app.db, project.id, ctx.request.body || {}, ctx.state.user);
@@ -620,6 +954,15 @@ async function createAcceptance(ctx) {
 
 async function dashboard(ctx) {
   const user = ctx.state.user;
+  // 工程师概览：只看自己负责的项目与售后工单，不返回任何金额、目标与库存数据
+  if (isEngineer(user)) {
+    const [overview, serviceOrders] = await Promise.all([
+      projectService.engineerOverview(ctx.app.db, user),
+      aftersalesService.pendingOrders(ctx.app.db, user, 5),
+    ]);
+    ctx.body = { engineer: { ...overview, service_orders: serviceOrders } };
+    return;
+  }
   const [statuses, sales, receipts, lowStock, outstanding] = await Promise.all([
     projectService.statusSummary(ctx.app.db, user),
     require('../sales/service').todaySummary(ctx.app.db, user),
@@ -725,8 +1068,20 @@ function mount(router, app) {
   router.patch('/pv/api/erp/project/projects/:id', app.auth, storeTeam, updateProjectBasics);
   router.get('/pv/api/erp/project/projects/:id', app.auth, getProjectDetail);
 
+  router.post('/pv/api/erp/project/projects/:id/survey-appointment', app.auth, storeTeam, saveSurveyAppointment);
+  router.post('/pv/api/erp/project/projects/:id/survey-appointment/confirm', app.auth, storeTeam, confirmSurveyAppointment);
+  router.post('/pv/api/erp/project/projects/:id/survey-appointment/arrive', app.auth, surveyTeam, arriveSurveyAppointment);
   router.post('/pv/api/erp/project/projects/:id/survey', app.auth, surveyTeam, saveSurvey);
   router.post('/pv/api/erp/project/projects/:id/survey/submit', app.auth, surveyTeam, submitSurvey);
+  router.post('/pv/api/erp/project/projects/:id/solution/confirm', app.auth, storeTeam, confirmSolution);
+  router.post('/pv/api/erp/project/projects/:id/stages/:stage/open', app.auth, managers, openProjectStage);
+
+  // 需求确认单、电话初筛与合规留档
+  router.post('/pv/api/erp/project/projects/:id/requirement-sheet', app.auth, storeTeam, saveRequirementSheet);
+  router.post('/pv/api/erp/project/projects/:id/requirement-sheet/prescreen', app.auth, storeTeam, prescreenRequirement);
+  router.post('/pv/api/erp/project/projects/:id/requirement-sheet/confirm', app.auth, storeTeam, confirmRequirementSheet);
+  router.post('/pv/api/erp/project/projects/:id/compliance',
+    app.auth, roles('store_manager', 'store_clerk', 'structural_engineer'), saveComplianceCheck);
 
   router.get('/pv/api/erp/project/projects/:id/structural-quote', app.auth, roles('store_manager', 'electrical_engineer', 'structural_engineer'), getStructuralQuote);
   router.put('/pv/api/erp/project/projects/:id/structural-quote', app.auth, roles('structural_engineer'), saveStructuralQuote);
@@ -734,16 +1089,48 @@ function mount(router, app) {
   router.post('/pv/api/erp/project/projects/:id/structural-quote/approve', app.auth, roles('store_manager'), approveStructuralQuote);
   router.post('/pv/api/erp/project/projects/:id/structural-quote/reject', app.auth, roles('store_manager'), rejectStructuralQuote);
 
+  router.get('/pv/api/erp/project/projects/:id/electrical-quote', app.auth, roles('store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'), getElectricalQuote);
+  router.put('/pv/api/erp/project/projects/:id/electrical-quote', app.auth, roles('electrical_engineer'), saveElectricalQuote);
+  router.post('/pv/api/erp/project/projects/:id/electrical-quote/submit', app.auth, roles('electrical_engineer'), submitElectricalQuote);
+  router.post('/pv/api/erp/project/projects/:id/electrical-quote/approve', app.auth, managers, approveElectricalQuote);
+  router.post('/pv/api/erp/project/projects/:id/electrical-quote/reject', app.auth, managers, rejectElectricalQuote);
+
   router.post('/pv/api/erp/project/projects/:id/quotes', app.auth, storeTeam, createQuote);
   router.post('/pv/api/erp/project/projects/:id/quotes/:quoteId/approve', app.auth, managers, approveQuote);
 
   router.post('/pv/api/erp/project/projects/:id/contract', app.auth, managers, signContract);
+  router.post('/pv/api/erp/project/projects/:id/contract/customer-confirm', app.auth, storeTeam, confirmContract);
+  router.post('/pv/api/erp/project/projects/:id/contract/stamp', app.auth, managers, stampContract);
+  router.post('/pv/api/erp/project/projects/:id/payment-plans/:planId/confirm', app.auth, managers, confirmPaymentPlan);
 
+  router.post('/pv/api/erp/project/projects/:id/construction/assign', app.auth, managers, assignConstruction);
   router.post('/pv/api/erp/project/projects/:id/construction', app.auth, managers, startConstruction);
   router.post('/pv/api/erp/project/projects/:id/construction/logs', app.auth, captains, addConstructionLog);
   router.post('/pv/api/erp/project/projects/:id/construction/complete', app.auth, captains, completeConstruction);
+  router.put('/pv/api/erp/project/projects/:id/construction/preparation', app.auth, roles('structural_engineer', 'electrical_engineer'), saveConstructionPreparation);
+  router.post('/pv/api/erp/project/projects/:id/construction/preparation/confirm', app.auth, captains, confirmConstructionPreparation);
+  router.post('/pv/api/erp/project/projects/:id/construction/schedule/confirm', app.auth, captains, confirmConstructionSchedule);
+  router.put('/pv/api/erp/project/projects/:id/safety-briefing',
+    app.auth, roles('store_manager', 'construction_captain'), saveSafetyBriefing);
+  router.post('/pv/api/erp/project/projects/:id/safety-briefing/confirm', app.auth, captains, confirmSafetyBriefing);
+  router.post('/pv/api/erp/project/projects/:id/change-orders',
+    app.auth, roles('store_manager', 'structural_engineer', 'electrical_engineer'), createChangeOrder);
+  router.post('/pv/api/erp/project/projects/:id/change-orders/:changeId/confirm', app.auth, storeTeam, confirmChangeOrder);
+  router.post('/pv/api/erp/project/projects/:id/change-orders/:changeId/reject', app.auth, managers, rejectChangeOrder);
+  router.put('/pv/api/erp/project/projects/:id/assembly', app.auth, roles('store_manager', 'electrical_engineer'), saveAssemblyTask);
+  router.delete('/pv/api/erp/project/projects/:id/assembly/:assemblyId', app.auth, roles('store_manager', 'electrical_engineer'), deleteAssemblyTask);
+  router.put('/pv/api/erp/project/projects/:id/commissioning/:type', app.auth, roles('electrical_engineer'), saveCommissioningCheck);
+
+  router.post('/pv/api/erp/project/projects/:id/tools', app.auth, managers, createTool);
+  router.post('/pv/api/erp/project/projects/:id/tool-loans', app.auth, managers, borrowTool);
+  router.post('/pv/api/erp/project/projects/:id/tool-loans/:loanId/deliver', app.auth, roles('store_manager', 'construction_captain'), deliverTool);
+  router.post('/pv/api/erp/project/projects/:id/tool-loans/:loanId/return', app.auth, managers, returnTool);
+  router.put('/pv/api/erp/project/projects/:id/training', app.auth, roles('electrical_engineer'), saveCustomerTraining);
+  router.post('/pv/api/erp/project/projects/:id/training/confirm', app.auth, storeTeam, confirmCustomerTraining);
 
   router.post('/pv/api/erp/project/projects/:id/acceptance', app.auth, managers, createAcceptance);
+  router.post('/pv/api/erp/project/projects/:id/settle', app.auth, managers, settleProject);
+  router.post('/pv/api/erp/project/projects/:id/followups/:followupId/done', app.auth, storeTeam, completeFollowup);
 }
 
 module.exports = { mount };

@@ -41,17 +41,15 @@ async function listOrders(db, query, user) {
     deposit_amount: 'o.deposit_amount',
     paid_amount: 'o.paid_amount',
     status: 'o.status',
-    project_no: 'p.project_no',
     store_name: 's.name',
     created_by_name: 'o.created_by_name',
     created_at: 'o.created_at',
   }, 'o.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM sales_orders o ${clause}`, params);
   const [items] = await db.query(
-    `SELECT o.*, s.name AS store_name, p.project_no, p.id AS project_id, p.status AS project_status
+    `SELECT o.*, s.name AS store_name
      FROM sales_orders o
      LEFT JOIN stores s ON s.id = o.store_id
-     LEFT JOIN projects p ON p.sales_order_id = o.id
      ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
@@ -71,7 +69,8 @@ async function getOrder(db, id, user) {
 }
 
 /**
- * 核心链路起点：门店开单 → 生成光伏项目工单 → 定金收款。
+ * 门店零售开单：纯零售单，不关联/不生成项目工单，开单即全额收款。
+ * 与项目相关的产品销售统一在项目工单报价（报价转销售单）中完成。
  */
 async function createOrder(db, payload, user) {
   const storeId = isAdmin(user) && payload.store_id ? Number(payload.store_id) : user.store_id;
@@ -186,27 +185,10 @@ async function createOrder(db, payload, user) {
     // 订单落库后刷新客户的订单量与重要性分层
     await projectService.recomputeCustomerTier(conn, customerId);
 
-    const project = await projectService.createFromOrder(conn, {
-      sales_order_id: inserted.insertId,
-      order_no: orderNo,
-      store_id: storeId,
-      customer_id: customerId,
-      customer_name: customerSnapshot.name,
-      customer_phone: customerSnapshot.phone || null,
-      customer_address: str(payload.customer_address, { max: 255 }) || customerSnapshot.address || null,
-      capacity_kw: payload.capacity_kw,
-      system_type: payload.system_type,
-      sales_user_id: user.id,
-      sales_user_name: user.name,
-      created_by: user.id,
-      remark: payload.remark,
-      actor: { id: user.id, name: user.name },
-    });
-
     let deposit = null;
     if (depositAmount > 0) {
       deposit = await financeService.createDepositReceipt(conn, {
-        projectId: project.id,
+        projectId: null,
         salesOrderId: inserted.insertId,
         storeId,
         amount: depositAmount,
@@ -220,7 +202,7 @@ async function createOrder(db, payload, user) {
     await record(conn, {
       module: 'sales', entity: 'sales_order', entityId: inserted.insertId, action: 'create',
       actor: { id: user.id, name: user.name },
-      after: { order_no: orderNo, total_amount: totalAmount, deposit_amount: depositAmount, project_no: project.project_no },
+      after: { order_no: orderNo, total_amount: totalAmount, deposit_amount: depositAmount },
     });
 
     return {
@@ -229,8 +211,6 @@ async function createOrder(db, payload, user) {
       total_amount: totalAmount,
       deposit_amount: depositAmount,
       deposit_receipt_no: deposit ? deposit.receipt_no : null,
-      project_id: project.id,
-      project_no: project.project_no,
     };
   });
 }

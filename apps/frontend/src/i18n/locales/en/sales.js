@@ -18,6 +18,7 @@ export default {
   开单人: 'Created By',
   开单时间: 'Created At',
   作废: 'Void',
+  '销售单 {orderNo} 已创建，已全额收款': 'Sales order {orderNo} created and fully paid',
   显示已作废: 'Show voided',
   '确认作废该项目工单？仅签约前且未发生收款时可作废。':
     'Void this project order? Only pre-contract projects without payments can be voided.',

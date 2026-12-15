@@ -24,7 +24,7 @@ const saving = ref(false);
 const itemPickerVisible = ref(false);
 const itemPickerIndex = ref(-1);
 const form = reactive({
-  customer_id: null, store_id: null, customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
+  customer_id: null, store_id: null, customer_name: '', customer_phone: '', customer_address: '',
   items: [], deposit_method: 'bank', remark: '', include_minor_items: false,
 });
 const selectedCustomer = ref(null);
@@ -169,7 +169,7 @@ async function submit() {
     const data = await post('/sales/orders', { ...form, items });
     dialog.value = false;
     await load();
-    ElMessageBox.alert(t('销售单 {orderNo} 已创建，已生成项目工单 {projectNo}', { orderNo: data.order_no, projectNo: data.project_no }), t('开单成功'), { type: 'success' });
+    ElMessageBox.alert(t('销售单 {orderNo} 已创建，已全额收款', { orderNo: data.order_no }), t('开单成功'), { type: 'success' });
   } catch (error) {
     ElMessage.error(error.message || t('开单失败'));
   } finally { saving.value = false; }
@@ -248,7 +248,6 @@ onMounted(async () => { await loadOptions(); });
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="project_no" :label="$t('项目工单')" min-width="150" sortable="custom" />
       <el-table-column prop="store_name" :label="$t('门店')" min-width="120" sortable="custom" />
       <el-table-column prop="created_by_name" :label="$t('开单人')" min-width="100" sortable="custom" />
       <el-table-column prop="created_at" :label="$t('开单时间')" min-width="160" sortable="custom" />
@@ -292,13 +291,14 @@ onMounted(async () => { await loadOptions(); });
               <PhoneInput v-else v-model="form.customer_phone" :placeholder="$t('选填')" />
             </el-form-item>
           </el-col>
-          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('装机容量')"><el-input-number v-model="form.capacity_kw" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8">
+            <el-form-item :label="$t('安装地址')"><el-input v-model="form.customer_address" /></el-form-item>
+          </el-col>
         </el-row>
         <el-form-item :label="$t('成交当量')">
           <el-checkbox v-model="form.include_minor_items">{{ $t('零散小件计入成交当量') }}</el-checkbox>
           <span class="muted" style="margin-left:8px">{{ $t('支架、线缆、配电箱等默认不计入折算成交') }}</span>
         </el-form-item>
-        <el-form-item :label="$t('安装地址')"><el-input v-model="form.customer_address" /></el-form-item>
         <el-form-item :label="$t('产品明细')">
           <div style="width:100%">
             <div v-for="(line, index) in form.items" :key="index" style="margin-bottom:8px">
@@ -335,7 +335,7 @@ onMounted(async () => { await loadOptions(); });
       </el-form>
       <template #footer>
         <el-button @click="dialog = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" :loading="saving" @click="submit">{{ $t('提交并生成项目工单') }}</el-button>
+        <el-button type="primary" :loading="saving" @click="submit">{{ $t('提交') }}</el-button>
       </template>
     </el-dialog>
 
@@ -372,7 +372,6 @@ onMounted(async () => { await loadOptions(); });
           <el-descriptions-item :label="$t('地址')" :span="2">{{ detail.customer_address }}</el-descriptions-item>
           <el-descriptions-item :label="$t('合计')">{{ money(detail.total_amount) }}</el-descriptions-item>
           <el-descriptions-item :label="$t('已收')">{{ money(detail.paid_amount) }}</el-descriptions-item>
-          <el-descriptions-item :label="$t('关联项目')">{{ detail.project?.project_no || '-' }}</el-descriptions-item>
           <el-descriptions-item :label="$t('备注')">{{ detail.remark }}</el-descriptions-item>
         </el-descriptions>
         <el-table :data="detail.items" class="mt12" border size="small">

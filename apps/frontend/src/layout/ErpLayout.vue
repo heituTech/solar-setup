@@ -512,6 +512,9 @@ onBeforeUnmount(() => {
   max-width: 140px;
   overflow: hidden;
   font-size: 14px;
+  /* 显式行高 + 底部内边距：避免 overflow:hidden 裁掉 g/y 等下伸字母 */
+  line-height: 20px;
+  padding-bottom: 3px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }

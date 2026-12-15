@@ -21,6 +21,8 @@ const deleting = ref(false);
 const form = reactive({ username: '', password: '', name: '', role: 'store_clerk', store_id: null, store_ids: [], phone: '', email: '', status: 'active' });
 const ENGINEER_ROLES = ['electrical_engineer', 'structural_engineer'];
 const needEngineerStores = (role) => ENGINEER_ROLES.includes(role);
+// admin 为系统根账号，永久保留：不提供删除入口
+const isProtected = (row) => String(row.username || '').toLowerCase() === 'admin';
 function storeLabel(row) {
   if (needEngineerStores(row.role) && Array.isArray(row.store_ids) && row.store_ids.length) {
     return row.store_ids
@@ -118,6 +120,7 @@ async function disable(row) {
 }
 
 function openDelete(row) {
+  if (isProtected(row)) return ElMessage.warning(t('admin 账号不可删除'));
   deleteTarget.value = row;
   deleteEmail.value = '';
   deleteCode.value = '';
@@ -235,7 +238,7 @@ onMounted(async () => { options.value = await get('/master/options'); });
             @click="openHandover(row)">{{ $t('离职移交') }}</el-button>
           <el-button v-if="row.status !== 'active'" size="small" text type="success" @click="enable(row)">{{ $t('启用') }}</el-button>
           <el-button v-if="row.status === 'active'" size="small" text type="warning" @click="disable(row)">{{ $t('停用') }}</el-button>
-          <el-button size="small" text type="danger" @click="openDelete(row)">{{ $t('删除') }}</el-button>
+          <el-button v-if="!isProtected(row)" size="small" text type="danger" @click="openDelete(row)">{{ $t('删除') }}</el-button>
         </template>
       </el-table-column>
     </ScrollTable>

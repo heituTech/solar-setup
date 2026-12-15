@@ -18,6 +18,7 @@ export default {
   '请输入 6 位验证码': 'Enter the 6-digit code',
   确认永久删除: 'Permanently Delete',
   账号已永久删除: 'Account permanently deleted',
+  'admin 账号不可删除': 'The admin account cannot be deleted',
   '验证码已发送至 {email}': 'Verification code sent to {email}',
   待审核: 'Pending Review',
   请选择角色: 'Select a role',

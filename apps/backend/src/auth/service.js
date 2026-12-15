@@ -448,10 +448,17 @@ function maskEmail(email) {
   return `${head}${'*'.repeat(Math.max(1, Math.min(6, name.length - head.length)))}@${domain}`;
 }
 
+/** 内置账号受保护，任何角色（含管理员）都不能删除 */
+const PROTECTED_USERNAMES = ['admin'];
+
 async function assertDeletable(db, id, actor) {
   const [rows] = await db.query('SELECT * FROM users WHERE id = ? LIMIT 1', [id]);
   const target = rows[0];
   if (!target) notFound('user_not_found');
+  // admin 根账号永久保留：误删会导致系统失控且无法自助恢复
+  if (PROTECTED_USERNAMES.includes(String(target.username).toLowerCase())) {
+    fail('cannot_delete_protected_account', 400);
+  }
   if (Number(id) === Number(actor.id)) badRequest('cannot_delete_self');
   if (target.role === 'admin') {
     const [[{ total }]] = await db.query(

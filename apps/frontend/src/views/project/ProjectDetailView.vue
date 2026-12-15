@@ -6,6 +6,7 @@ import { get, post, patch, put, fileUrl } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import FileUploader from '@/components/FileUploader.vue';
 import ProductPicker from '@/components/ProductPicker.vue';
+import ProjectExecutionPanel from './ProjectExecutionPanel.vue';
 import {
   money, STAGE_LABEL, STAGE_TYPE, QUOTE_STATUS, ISSUE_STATUS, PAY_STATUS, paymentMethodLabel,
 } from '@/utils/format';
@@ -22,6 +23,8 @@ const tab = ref('overview');
 
 const project = computed(() => detail.value?.project || {});
 const survey = computed(() => detail.value?.survey || null);
+const surveyAppointment = computed(() => detail.value?.survey_appointment || null);
+const solutionConfirmation = computed(() => detail.value?.solution_confirmation || null);
 const structuralQuote = computed(() => detail.value?.structural_quote || null);
 const quotes = computed(() => detail.value?.quotes || []);
 const contract = computed(() => detail.value?.contract || null);
@@ -30,6 +33,10 @@ const construction = computed(() => detail.value?.construction || null);
 const logs = computed(() => detail.value?.construction_logs || []);
 const acceptance = computed(() => detail.value?.acceptance || null);
 const warranty = computed(() => detail.value?.warranty || null);
+const requirementSheet = computed(() => detail.value?.requirement_sheet || null);
+const complianceCheck = computed(() => detail.value?.compliance_check || null);
+const changeOrders = computed(() => detail.value?.change_orders || []);
+const followups = computed(() => detail.value?.followups || []);
 const finance = computed(() => detail.value?.finance || { receivables: [], receipts: [], costs: [], totals: {} });
 const issues = computed(() => detail.value?.issues || []);
 const files = computed(() => detail.value?.files || []);
@@ -41,11 +48,54 @@ const canSell = computed(() => auth.canSell);
 const canManage = computed(() => auth.isManager);
 const canConstruct = computed(() => ['admin', 'construction_captain'].includes(auth.role));
 
+// ---------------- 阶段流转 ----------------
+const STAGE_STATE_LABEL = { completed: '已完成', in_progress: '进行中', locked: '未开启' };
+const STAGE_STATE_TYPE = { completed: 'success', in_progress: 'primary', locked: 'info' };
+const STAGE_BLOCKER_LABEL = {
+  requirement_sheet_not_confirmed: '需求确认单未确认',
+  requirement_prescreen_not_passed: '电话初筛未通过',
+  survey_appointment_not_confirmed: '勘测预约未确认',
+  survey_not_submitted: '勘测未提交',
+  compliance_not_checked: '合规核查未留档',
+  compliance_permission_pending: '产权或物业许可未取得',
+  solution_not_confirmed: '客户未确认勘测后方案',
+  construction_schedule_not_confirmed: '施工组长未确认排期',
+  quote_not_approved: '报价未审批通过',
+  contract_not_signed: '合同未签章生效',
+  deposit_not_confirmed: '预付款未到账确认',
+  construction_not_started: '未正式开工',
+  safety_briefing_not_confirmed: '安全交底未确认',
+  factory_test_not_passed: '电气箱出厂测试未通过',
+  commissioning_not_passed: '调试检查未全部通过',
+  change_order_pending: '存在未确认的现场变更单',
+  construction_not_completed: '施工未报完工',
+  acceptance_not_passed: '客户验收未通过',
+  customer_training_not_confirmed: '客户培训未签字确认',
+  full_payment_not_confirmed: '尾款未到账',
+  project_not_settled: '项目未结清归档',
+  tools_not_returned: '工具或余料未归还',
+  followups_not_scheduled: '未生成回访计划',
+  followups_pending: '回访未完成',
+};
+const stageFlow = computed(() => detail.value?.stage_flow || []);
+const formatTime = (value) => (value ? String(value).replace('T', ' ').slice(0, 16) : '-');
+function canOpenStage(stage, index) {
+  if (!canManage.value || stage.state !== 'locked') return false;
+  return index === 0 || Boolean((stageFlow.value[index - 1] || {}).completed);
+}
+async function openStage(stage) {
+  await act(`/project/projects/${id}/stages/${stage.key}/open`, {}, t('阶段已开启'));
+}
+
 async function load() {
   loading.value = true;
   try {
     detail.value = await get(`/project/projects/${id}`);
     resetOpportunityForm();
+    resetSurveyForm();
+    resetRequirementForm();
+    resetSolutionForm();
+    resetAcceptanceForm();
     syncStructuralForm();
   } catch (error) {
     ElMessage.error(error.code === 'project_forbidden' ? t('无权查看该项目') : (error.message || t('加载失败')));
@@ -77,26 +127,154 @@ async function saveOpportunity() {
   } catch (error) { ElMessage.error(error.message || t('操作失败')); }
 }
 
+const WORKFLOW_ERRORS = {
+  engineer_store_forbidden: '该工程师未开通本项目门店服务权限',
+  survey_appointment_required: '请先创建勘测预约',
+  solution_confirmation_required: '请先由客户确认勘测后推荐方案',
+  customer_signature_required: '请上传客户签字附件',
+  company_stamp_required: '请上传公司盖章附件',
+  progress_payment_required: '二期进度款未到账，不能开工',
+  progress_payment_plan_required: '缺少二期进度款收款计划，不能开工',
+  construction_preparation_confirmation_required: '施工队长尚未确认技术交底，不能开工',
+  construction_assignment_required: '请先指派施工班组和队长',
+  acceptance_checklist_not_passed: '验收通过前所有检查项必须合格',
+  acceptance_customer_signature_required: '请上传客户验收签字附件',
+  customer_training_confirmation_required: '请先完成客户培训及签字确认',
+  stage_locked: '该阶段尚未开启，请先由店长开启上一阶段',
+  previous_stage_incomplete: '上一阶段尚未完成，不能开启该阶段',
+  invalid_stage: '阶段不存在',
+};
+function workflowError(error) {
+  return WORKFLOW_ERRORS[error.code] ? t(WORKFLOW_ERRORS[error.code]) : (error.message || t('操作失败'));
+}
 async function act(path, payload, successText) {
   try {
     await post(path, payload);
     ElMessage.success(successText || t('操作成功'));
     await load();
   } catch (error) {
-    ElMessage.error(error.code === 'engineer_store_forbidden'
-      ? t('该工程师未开通本项目门店服务权限')
-      : (error.message || t('操作失败')));
+    ElMessage.error(workflowError(error));
   }
 }
 
 // ---------------- 勘测 ----------------
+const appointmentForm = reactive({ scheduled_at: '', remark: '', customer_name: '' });
+const arrivalRoles = computed(() => {
+  if (auth.role === 'admin') return ['structural', 'electrical'];
+  return assignedEngineers.value
+    .filter((item) => Number(item.user_id) === Number(auth.user?.id))
+    .map((item) => item.role_type);
+});
+function resetAppointmentForm() {
+  Object.assign(appointmentForm, {
+    scheduled_at: surveyAppointment.value?.scheduled_at || '',
+    remark: surveyAppointment.value?.remark || '',
+    customer_name: surveyAppointment.value?.customer_name || project.value.customer_name || '',
+  });
+}
+async function saveAppointment() {
+  if (!appointmentForm.scheduled_at) return ElMessage.warning(t('请选择勘测预约时间'));
+  await act(`/project/projects/${id}/survey-appointment`, {
+    scheduled_at: appointmentForm.scheduled_at, remark: appointmentForm.remark,
+  }, t('勘测预约已保存'));
+}
+async function confirmAppointment() {
+  await act(`/project/projects/${id}/survey-appointment/confirm`, {
+    customer_name: appointmentForm.customer_name,
+  }, t('客户已确认勘测时间'));
+}
+async function arriveAppointment(roleType) {
+  await act(`/project/projects/${id}/survey-appointment/arrive`, { role_type: roleType }, t('工程师到场已登记'));
+}
+
+// ---------------- 需求确认单与电话初筛 ----------------
+const requirementForm = reactive({
+  appliancesText: '', daily_usage_kwh: 0, night_usage_kwh: 0, site_type: 'roof',
+  has_main_power: false, meter_verified: false, meter_reference: '', capacity_kw: 0, summary: '',
+  prescreen_note: '', confirm_channel: 'wechat', customer_name: '', signature_file_id: null,
+});
+const complianceForm = reactive({
+  ownership_type: 'owner', needs_permission: false, permission_status: 'none',
+  permission_file_id: null, note: '',
+});
+function applianceLines(value) {
+  return String(value || '').split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+    const [name, qty, powerW, hours] = line.split(',').map((part) => part.trim());
+    return { name, qty: Number(qty) || 1, power_w: Number(powerW) || 0, hours: Number(hours) || 0 };
+  }).filter((item) => item.name);
+}
+function resetRequirementForm() {
+  Object.assign(requirementForm, {
+    appliancesText: (() => {
+      const list = requirementSheet.value?.appliances;
+      let rows = [];
+      if (Array.isArray(list)) rows = list;
+      else if (typeof list === 'string') { try { rows = JSON.parse(list); } catch { rows = []; } }
+      return rows.map((item) => [item.name, item.qty, item.power_w, item.hours].join(',')).join('\n');
+    })(),
+    daily_usage_kwh: Number(requirementSheet.value?.daily_usage_kwh || 0),
+    night_usage_kwh: Number(requirementSheet.value?.night_usage_kwh || 0),
+    site_type: requirementSheet.value?.site_type || 'roof',
+    has_main_power: Boolean(requirementSheet.value?.has_main_power),
+    meter_verified: Boolean(requirementSheet.value?.meter_verified),
+    meter_reference: requirementSheet.value?.meter_reference || '',
+    capacity_kw: Number(requirementSheet.value?.capacity_kw || project.value.capacity_kw || 0),
+    summary: requirementSheet.value?.summary || '',
+    prescreen_note: requirementSheet.value?.prescreen_note || '',
+    confirm_channel: requirementSheet.value?.confirm_channel || 'wechat',
+    customer_name: requirementSheet.value?.customer_name || project.value.customer_name || '',
+    signature_file_id: requirementSheet.value?.signature_file_id || null,
+  });
+  Object.assign(complianceForm, {
+    ownership_type: complianceCheck.value?.ownership_type || 'owner',
+    needs_permission: Boolean(complianceCheck.value?.needs_permission),
+    permission_status: complianceCheck.value?.permission_status || 'none',
+    permission_file_id: complianceCheck.value?.permission_file_id || null,
+    note: complianceCheck.value?.note || '',
+  });
+}
+async function saveRequirement() {
+  await act(`/project/projects/${id}/requirement-sheet`, {
+    appliances: applianceLines(requirementForm.appliancesText),
+    daily_usage_kwh: Number(requirementForm.daily_usage_kwh),
+    night_usage_kwh: Number(requirementForm.night_usage_kwh),
+    site_type: requirementForm.site_type,
+    has_main_power: requirementForm.has_main_power,
+    meter_verified: requirementForm.meter_verified,
+    meter_reference: requirementForm.meter_reference,
+    capacity_kw: Number(requirementForm.capacity_kw),
+    summary: requirementForm.summary,
+  }, t('需求确认单已保存'));
+}
+async function prescreenRequirement(passed) {
+  await act(`/project/projects/${id}/requirement-sheet/prescreen`, {
+    passed, note: requirementForm.prescreen_note,
+  }, passed ? t('电话初筛通过，可安排勘测') : t('已标记暂不具备勘测条件'));
+}
+async function confirmRequirement() {
+  await act(`/project/projects/${id}/requirement-sheet/confirm`, {
+    confirm_channel: requirementForm.confirm_channel,
+    signature_file_id: requirementForm.signature_file_id,
+    customer_name: requirementForm.customer_name || project.value.customer_name,
+  }, t('客户已确认需求，需求版本已锁定'));
+}
+function onRequirementSignature(file) { requirementForm.signature_file_id = file.id; }
+async function saveCompliance() {
+  await act(`/project/projects/${id}/compliance`, { ...complianceForm }, t('合规核查已留档'));
+}
+function onComplianceFile(file) { complianceForm.permission_file_id = file.id; ElMessage.success(t('许可文件已上传')); }
+
 const surveyForm = reactive({
   structural_engineer_id: null, electrical_engineer_id: null,
   survey_date: '', roof_type: '彩钢瓦', roof_area: 0, roof_condition: '',
+  land_type: '', foundation_type: '', grid_distance: null,
   grid_phase: '三相', meter_no: '', remarks: '', photo_ids: [],
   dc_cable_product_id: null, dc_cable_length: 0,
   ac_cable_product_id: null, ac_cable_length: 0, electrical_remarks: '',
 });
+// 场地类型来自需求确认单：屋顶电站与地面电站显示不同的勘测字段
+const surveySiteType = computed(() => surveyForm.site_type
+  || detail.value?.requirement_sheet?.site_type || 'roof');
 const canAssignSurvey = computed(() => ['admin', 'store_manager'].includes(auth.role));
 const canEditElectrical = computed(() => canAssignSurvey.value || auth.role === 'electrical_engineer');
 const assignedEngineers = computed(() => detail.value?.engineers || []);
@@ -118,7 +296,17 @@ function assignedEngineerOptionId(roleType) {
   const engineer = (options.value.engineers || []).find((item) => Number(item.user_id) === Number(assigned.user_id));
   return engineer ? engineer.id : null;
 }
+// photo_ids 是 MySQL JSON 列，驱动已返回数组；仅历史/字符串数据才需要再解析
+function photoIdList(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string' || !value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
 function resetSurveyForm() {
+  resetAppointmentForm();
   if (survey.value) {
     Object.assign(surveyForm, {
       structural_engineer_id: assignedEngineerOptionId('structural'),
@@ -126,8 +314,11 @@ function resetSurveyForm() {
       survey_date: survey.value.survey_date || '',
       roof_type: survey.value.roof_type || '彩钢瓦', roof_area: Number(survey.value.roof_area || 0),
       roof_condition: survey.value.roof_condition || '', grid_phase: survey.value.grid_phase || '三相',
+      land_type: survey.value.land_type || '', foundation_type: survey.value.foundation_type || '',
+      grid_distance: survey.value.grid_distance === null || survey.value.grid_distance === undefined
+        ? null : Number(survey.value.grid_distance),
       meter_no: survey.value.meter_no || '', remarks: survey.value.remarks || '',
-      photo_ids: survey.value.photo_ids ? JSON.parse(survey.value.photo_ids) : [],
+      photo_ids: photoIdList(survey.value.photo_ids),
       dc_cable_product_id: survey.value.dc_cable_product_id || null,
       dc_cable_length: Number(survey.value.dc_cable_length || 0),
       ac_cable_product_id: survey.value.ac_cable_product_id || null,
@@ -137,7 +328,7 @@ function resetSurveyForm() {
   }
 }
 async function saveSurvey() {
-  const payload = { ...surveyForm };
+  const payload = { ...surveyForm, site_type: surveySiteType.value };
   if (!canAssignSurvey.value) {
     delete payload.structural_engineer_id;
     delete payload.electrical_engineer_id;
@@ -152,6 +343,30 @@ async function saveSurvey() {
   await act(`/project/projects/${id}/survey`, payload, t('勘测信息已保存'));
 }
 function onSurveyPhoto(file) { surveyForm.photo_ids.push(file.id); }
+
+// ---------------- 勘测后方案推荐 ----------------
+const solutionForm = reactive({ product_id: null, customer_name: '', remark: '' });
+function resetSolutionForm() {
+  Object.assign(solutionForm, {
+    product_id: solutionConfirmation.value?.product_id || null,
+    customer_name: solutionConfirmation.value?.customer_name || project.value.customer_name || '',
+    remark: solutionConfirmation.value?.remark || '',
+  });
+}
+async function confirmSolution(decision = 'confirmed') {
+  if (!solutionForm.product_id) return ElMessage.warning(t('请选择推荐套餐'));
+  await act(`/project/projects/${id}/solution/confirm`, { ...solutionForm, decision },
+    decision === 'confirmed' ? t('客户已确认推荐方案') : t('推荐方案已驳回'));
+}
+function quoteRecommendedPackage() {
+  const product = (options.value.packages || []).find((item) => Number(item.id) === Number(solutionForm.product_id));
+  if (!product) return ElMessage.warning(t('请选择推荐套餐'));
+  openQuote();
+  Object.assign(quoteForm.items[0], {
+    product_id: product.id, code: product.code, name: product.name, unit: product.unit,
+    sale_price: Number(product.sale_price || 0), product_type: 'package',
+  });
+}
 
 // ---------------- 结构工程报价 ----------------
 const STRUCTURAL_GROUPS = ['labor', 'purchased_material', 'inventory_material'];
@@ -399,13 +614,53 @@ async function createSalesOrder(row) {
 }
 
 // ---------------- 合同 ----------------
-const contractForm = reactive({ amount: 0, deposit_ratio: 30, signed_at: '', file_id: null });
+const contractForm = reactive({ amount: 0, deposit_ratio: 30, file_id: null, change_clause: '' });
+const customerContractForm = reactive({ customer_name: '', customer_signature_file_id: null });
+const stampForm = reactive({ signed_at: '', company_stamp_file_id: null });
 async function signContract() {
   if (!contractForm.amount) return ElMessage.warning(t('请填写合同金额'));
-  await act(`/project/projects/${id}/contract`, { ...contractForm, amount: Number(contractForm.amount) }, t('合同已签订，收款计划已生成'));
+  if (!contractForm.change_clause) return ElMessage.warning(t('请填写合同变更条款'));
+  await act(`/project/projects/${id}/contract`, {
+    ...contractForm, amount: Number(contractForm.amount),
+  }, t('合同草稿已创建，待客户签字'));
   contractForm.file_id = null;
 }
-function onContractFile(file) { contractForm.file_id = file.id; ElMessage.success(t('合同文件已上传，可签订')); }
+function onContractFile(file) { contractForm.file_id = file.id; ElMessage.success(t('合同文件已上传')); }
+function onCustomerSignature(file) { customerContractForm.customer_signature_file_id = file.id; }
+function onCompanyStamp(file) { stampForm.company_stamp_file_id = file.id; }
+async function confirmContract() {
+  await act(`/project/projects/${id}/contract/customer-confirm`, {
+    customer_name: customerContractForm.customer_name || project.value.customer_name,
+    customer_signature_file_id: customerContractForm.customer_signature_file_id,
+  }, t('客户合同签字已确认'));
+}
+async function stampContract() {
+  await act(`/project/projects/${id}/contract/stamp`, { ...stampForm }, t('合同已盖章生效，收款计划已生成'));
+}
+async function confirmPlan(row) {
+  await act(`/project/projects/${id}/payment-plans/${row.id}/confirm`, {}, t('款项到账已确认'));
+}
+async function settleProject() {
+  try {
+    await ElMessageBox.confirm(t('确认全款已到账并结清项目？结清后自动登记质保并生成回访计划。'), t('确认结清'), {
+      confirmButtonText: t('确认'), cancelButtonText: t('取消'), type: 'warning',
+    });
+    await act(`/project/projects/${id}/settle`, {}, t('项目已结清，质保与回访已启动'));
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(workflowError(error));
+  }
+}
+const followupInputs = reactive({});
+function followupInput(row) {
+  if (!followupInputs[row.id]) followupInputs[row.id] = { generation_kwh: 0, feedback: '' };
+  return followupInputs[row.id];
+}
+async function completeFollowup(row) {
+  const input = followupInput(row);
+  await act(`/project/projects/${id}/followups/${row.id}/done`, {
+    generation_kwh: Number(input.generation_kwh || 0), feedback: input.feedback,
+  }, t('回访记录已登记'));
+}
 
 // ---------------- 收款 ----------------
 const receiveDialog = ref(false);
@@ -450,9 +705,12 @@ async function submitReturn() {
 
 // ---------------- 施工 ----------------
 const constructionForm = reactive({ crew_id: null, captain_user_id: null, start_date: '' });
-async function startConstruction() {
+async function assignConstruction() {
   if (!constructionForm.crew_id && !constructionForm.captain_user_id) return ElMessage.warning(t('请选择施工班组或队长'));
-  await act(`/project/projects/${id}/construction`, { ...constructionForm }, t('已指派施工'));
+  await act(`/project/projects/${id}/construction/assign`, { ...constructionForm }, t('施工队长已指派，待技术交底'));
+}
+async function startConstruction() {
+  await act(`/project/projects/${id}/construction`, { start_date: constructionForm.start_date }, t('项目已开工'));
 }
 const logForm = reactive({ content: '', progress: 0, log_date: '' });
 async function addLog() {
@@ -470,11 +728,32 @@ async function completeConstruction() {
 }
 
 // ---------------- 验收 ----------------
-const acceptanceForm = reactive({ result: 'passed', grid_status: 'pending', grid_connection_no: '', remark: '', doc_ids: [] });
+const acceptanceForm = reactive({
+  result: 'passed', grid_status: 'pending', grid_connection_no: '', remark: '', doc_ids: [],
+  checklist: [], customer_name: '', customer_signature_file_id: null,
+});
+function resetAcceptanceForm() {
+  let checklist = acceptance.value?.checklist || [];
+  if (!Array.isArray(checklist)) {
+    try { checklist = JSON.parse(checklist || '[]'); } catch { checklist = []; }
+  }
+  Object.assign(acceptanceForm, {
+    result: acceptance.value?.result || 'passed', grid_status: acceptance.value?.grid_status || 'pending',
+    grid_connection_no: acceptance.value?.grid_connection_no || '', remark: acceptance.value?.remark || '',
+    doc_ids: [], checklist: checklist.length ? checklist : [
+      { name: t('设备与安装质量'), passed: false, remark: '' },
+      { name: t('系统运行与安全'), passed: false, remark: '' },
+      { name: t('客户资料与培训'), passed: false, remark: '' },
+    ],
+    customer_name: acceptance.value?.customer_name || project.value.customer_name || '',
+    customer_signature_file_id: acceptance.value?.customer_signature_file_id || null,
+  });
+}
 async function submitAcceptance() {
   await act(`/project/projects/${id}/acceptance`, { ...acceptanceForm }, t('验收信息已提交'));
 }
 function onAcceptanceDoc(file) { acceptanceForm.doc_ids.push(file.id); }
+function onAcceptanceSignature(file) { acceptanceForm.customer_signature_file_id = file.id; }
 
 function onIssueCreated() { load(); }
 
@@ -501,6 +780,37 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
           {{ $t('门店：{store}｜销售：{sales}｜勘测：{surveyor}｜队长：{captain}｜合同金额：{amount}', { store: project.store_name, sales: project.sales_user_name || '-', surveyor: project.surveyor_name || '-', captain: project.captain_name || '-', amount: money(project.contract_amount) }) }}
         </div>
       </div>
+
+      <el-card class="mt12" shadow="never">
+        <template #header>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <span>{{ $t('项目阶段流转') }}</span>
+            <span class="muted">{{ $t('系统判定阶段完成后，由店长手动开启下一阶段') }}</span>
+          </div>
+        </template>
+        <div class="stage-track">
+          <div v-for="(stage, index) in stageFlow" :key="stage.key" class="stage-block">
+            <div class="stage-item" :class="stage.state">
+              <div class="stage-index">{{ index + 1 }}</div>
+              <div class="stage-body">
+                <div class="stage-name">{{ $t(stage.label) }}</div>
+                <div class="muted stage-owner">{{ $t(stage.owner) }}</div>
+                <el-tag size="small" :type="STAGE_STATE_TYPE[stage.state]">{{ $t(STAGE_STATE_LABEL[stage.state]) }}</el-tag>
+                <div v-if="stage.state !== 'completed' && stage.blockers.length" class="stage-blockers muted">
+                  {{ $t('未完成：{items}', { items: stage.blockers.map((key) => $t(STAGE_BLOCKER_LABEL[key] || key)).join('、') }) }}
+                </div>
+                <el-button v-if="canOpenStage(stage, index)" size="small" type="primary" plain class="mt6" @click="openStage(stage)">
+                  {{ $t('开启此阶段') }}
+                </el-button>
+                <div v-if="stage.opened_at" class="muted stage-meta">
+                  {{ $t('{name} 于 {time} 开启', { name: stage.opened_by_name || '-', time: formatTime(stage.opened_at) }) }}
+                </div>
+              </div>
+            </div>
+            <div v-if="index < stageFlow.length - 1" class="stage-arrow">→</div>
+          </div>
+        </div>
+      </el-card>
 
       <el-card class="mt12" shadow="never">
         <template #header>{{ $t('商机信息') }}</template>
@@ -552,7 +862,105 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
         <el-tab-pane :label="$t('勘测')" name="survey">
           <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
             :title="$t('工程师录入现场勘测信息并上传照片，提交后进入方案报价环节。')" />
+          <el-card shadow="never" style="margin-bottom:16px">
+            <template #header>{{ $t('需求确认单与电话初筛') }}</template>
+            <el-alert type="warning" :closable="false" show-icon style="margin-bottom:12px"
+              :title="$t('没有《需求确认单》的线索不进入勘测排期；场地明显不具备安装条件的不安排上门勘测。')" />
+            <el-form label-position="top">
+              <el-form-item :label="$t('电器清单（每行：名称,数量,功率W,每日小时）')">
+                <el-input v-model="requirementForm.appliancesText" type="textarea" :rows="3" :disabled="!canSell" />
+              </el-form-item>
+              <el-row :gutter="12">
+                <el-col :xs="24" :sm="6"><el-form-item :label="$t('日用耗电量 kWh')"><el-input-number v-model="requirementForm.daily_usage_kwh" :min="0" :precision="2" style="width:100%" :disabled="!canSell" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="6"><el-form-item :label="$t('无光照耗电量 kWh')"><el-input-number v-model="requirementForm.night_usage_kwh" :min="0" :precision="2" style="width:100%" :disabled="!canSell" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="6"><el-form-item :label="$t('安装场地')"><el-select v-model="requirementForm.site_type" style="width:100%" :disabled="!canSell"><el-option :label="$t('屋顶')" value="roof" /><el-option :label="$t('地面')" value="ground" /><el-option :label="$t('其他')" value="other" /></el-select></el-form-item></el-col>
+                <el-col :xs="24" :sm="6"><el-form-item :label="$t('初步系统规模 kW')"><el-input-number v-model="requirementForm.capacity_kw" :min="0" :precision="3" style="width:100%" :disabled="!canSell" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="6"><el-form-item :label="$t('是否有主电源')"><el-switch v-model="requirementForm.has_main_power" :disabled="!canSell" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="6"><el-form-item :label="$t('已按电表/账单核实')"><el-switch v-model="requirementForm.meter_verified" :disabled="!canSell" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="12"><el-form-item :label="$t('电表读数或账单编号')"><el-input v-model="requirementForm.meter_reference" :disabled="!canSell" /></el-form-item></el-col>
+              </el-row>
+              <el-form-item :label="$t('需求摘要')"><el-input v-model="requirementForm.summary" type="textarea" :rows="2" :disabled="!canSell" /></el-form-item>
+              <el-button v-if="canSell" type="primary" size="small" @click="saveRequirement">{{ $t('保存需求确认单') }}</el-button>
+              <el-divider />
+              <el-form-item :label="$t('电话初筛结论')">
+                <el-input v-model="requirementForm.prescreen_note" :disabled="!canSell" :placeholder="$t('如屋顶结构、遮挡、产权明显不可行的原因')" />
+              </el-form-item>
+              <template v-if="canSell">
+                <el-button size="small" type="success" @click="prescreenRequirement(true)">{{ $t('初筛通过') }}</el-button>
+                <el-button size="small" type="danger" @click="prescreenRequirement(false)">{{ $t('暂不具备勘测条件') }}</el-button>
+              </template>
+              <el-tag v-if="requirementSheet?.prescreen_status === 'passed'" type="success" style="margin-left:8px">{{ $t('初筛已通过') }}</el-tag>
+              <el-tag v-else-if="requirementSheet?.prescreen_status === 'rejected'" type="danger" style="margin-left:8px">{{ $t('初筛未通过') }}</el-tag>
+              <el-divider />
+              <el-row :gutter="12">
+                <el-col :xs="24" :sm="10">
+                  <el-form-item :label="$t('客户确认方式')">
+                    <el-select v-model="requirementForm.confirm_channel" style="width:100%" :disabled="!canSell">
+                      <el-option :label="$t('签字确认')" value="signature" />
+                      <el-option :label="$t('微信文字确认')" value="wechat" />
+                      <el-option :label="$t('短信确认')" value="sms" />
+                      <el-option :label="$t('纸质确认')" value="paper" />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :sm="14">
+                  <el-form-item v-if="requirementForm.confirm_channel === 'signature'" :label="$t('客户签字附件')">
+                    <FileUploader biz-type="project" :biz-id="id" accept="image/*,application/pdf" :button-text="$t('上传签字附件')" @uploaded="onRequirementSignature" />
+                  </el-form-item>
+                </el-col>
+              </el-row>
+              <el-button v-if="canSell" type="success" size="small" @click="confirmRequirement">{{ $t('客户确认并锁定需求') }}</el-button>
+              <el-tag v-if="requirementSheet?.status === 'confirmed'" type="success" style="margin-left:8px">
+                {{ $t('已锁定需求版本 v{v}', { v: requirementSheet.revision }) }}
+              </el-tag>
+            </el-form>
+          </el-card>
+          <el-card shadow="never" style="margin-bottom:16px">
+            <template #header>{{ $t('合规核查（产权与许可）') }}</template>
+            <el-form label-position="top">
+              <el-row :gutter="12">
+                <el-col :xs="24" :sm="8"><el-form-item :label="$t('产权归属')"><el-select v-model="complianceForm.ownership_type" style="width:100%"><el-option :label="$t('业主自有')" value="owner" /><el-option :label="$t('物业共有')" value="property" /><el-option :label="$t('第三方产权')" value="third_party" /><el-option :label="$t('待确认')" value="unknown" /></el-select></el-form-item></el-col>
+                <el-col :xs="24" :sm="6"><el-form-item :label="$t('需物业/业主书面许可')"><el-switch v-model="complianceForm.needs_permission" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="10"><el-form-item :label="$t('许可状态')"><el-select v-model="complianceForm.permission_status" style="width:100%"><el-option :label="$t('无需许可')" value="none" /><el-option :label="$t('待取得')" value="pending" /><el-option :label="$t('已取得')" value="approved" /></el-select></el-form-item></el-col>
+              </el-row>
+              <el-form-item :label="$t('许可文件')">
+                <FileUploader biz-type="project" :biz-id="id" accept="image/*,application/pdf" :button-text="$t('上传许可文件')" @uploaded="onComplianceFile" />
+                <a v-if="complianceForm.permission_file_id" :href="fileUrl(complianceForm.permission_file_id)" target="_blank" style="margin-left:8px">{{ $t('查看') }}</a>
+              </el-form-item>
+              <el-form-item :label="$t('核查备注')"><el-input v-model="complianceForm.note" /></el-form-item>
+              <el-button type="primary" size="small" @click="saveCompliance">{{ $t('保存合规核查') }}</el-button>
+              <span class="muted" style="margin-left:8px">{{ $t('勘测提交前必须完成合规留档。') }}</span>
+            </el-form>
+          </el-card>
+          <el-card shadow="never" style="margin-bottom:16px">
+            <template #header>{{ $t('勘测预约与到场') }}</template>
+            <el-form label-position="top">
+              <el-row :gutter="12">
+                <el-col :xs="24" :sm="10">
+                  <el-form-item :label="$t('预约时间')">
+                    <el-date-picker v-model="appointmentForm.scheduled_at" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" :disabled="!canSell" style="width:100%" />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :sm="14"><el-form-item :label="$t('预约备注')"><el-input v-model="appointmentForm.remark" :disabled="!canSell" /></el-form-item></el-col>
+              </el-row>
+              <el-button v-if="canSell" type="primary" size="small" @click="saveAppointment">{{ $t('保存预约') }}</el-button>
+              <template v-if="surveyAppointment">
+                <el-divider />
+                <el-form-item :label="$t('客户确认人')"><el-input v-model="appointmentForm.customer_name" :disabled="!canSell" /></el-form-item>
+                <el-button v-if="canSell && !surveyAppointment.customer_confirmed_at" size="small" type="success" @click="confirmAppointment">{{ $t('客户确认预约') }}</el-button>
+                <el-tag v-else-if="surveyAppointment.customer_confirmed_at" type="success">{{ $t('客户已确认') }}</el-tag>
+                <el-button v-for="role in arrivalRoles" :key="role" size="small" style="margin-left:8px"
+                  :disabled="role === 'structural' ? Boolean(surveyAppointment.structural_arrived_at) : Boolean(surveyAppointment.electrical_arrived_at)"
+                  @click="arriveAppointment(role)">{{ $t(role === 'structural' ? '结构工程师到场' : '电气工程师到场') }}</el-button>
+                <div class="muted mt8">
+                  {{ $t('结构到场') }}：{{ surveyAppointment.structural_arrived_at || '-' }} ·
+                  {{ $t('电气到场') }}：{{ surveyAppointment.electrical_arrived_at || '-' }}
+                </div>
+              </template>
+            </el-form>
+          </el-card>
           <el-form label-width="120px" style="max-width:720px">
+            <el-divider content-position="left">{{ $t('勘测指派') }}</el-divider>
             <el-row :gutter="12">
               <el-col :xs="24" :sm="12">
                 <el-form-item :label="$t('结构工程师')">
@@ -571,18 +979,36 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                 </el-form-item>
               </el-col>
               <el-col :xs="24" :sm="12"><el-form-item :label="$t('勘测日期')"><el-input v-model="surveyForm.survey_date" placeholder="2026-11-26" /></el-form-item></el-col>
-              <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶类型')"><el-input v-model="surveyForm.roof_type" /></el-form-item></el-col>
-              <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶面积㎡')"><el-input-number v-model="surveyForm.roof_area" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
-              <el-col :xs="24" :sm="12"><el-form-item :label="$t('并网相数')"><el-input v-model="surveyForm.grid_phase" /></el-form-item></el-col>
-              <el-col :xs="24" :sm="12"><el-form-item :label="$t('电表编号')"><el-input v-model="surveyForm.meter_no" /></el-form-item></el-col>
             </el-row>
-            <el-form-item :label="$t('屋顶状况')"><el-input v-model="surveyForm.roof_condition" /></el-form-item>
+
+            <el-divider content-position="left">{{ $t('场地与结构勘测') }}</el-divider>
+            <el-row :gutter="12">
+              <template v-if="surveySiteType === 'ground'">
+                <el-col :xs="24" :sm="12"><el-form-item :label="$t('土地性质')"><el-input v-model="surveyForm.land_type" :placeholder="$t('如：建设用地、农用地、租赁地')" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="12"><el-form-item :label="$t('占地面积㎡')"><el-input-number v-model="surveyForm.roof_area" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="12"><el-form-item :label="$t('基础形式')"><el-input v-model="surveyForm.foundation_type" :placeholder="$t('如：混凝土基础、地桩、螺旋桩')" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="12"><el-form-item :label="$t('并网点距离（m）')"><el-input-number v-model="surveyForm.grid_distance" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+              </template>
+              <template v-else>
+                <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶类型')"><el-input v-model="surveyForm.roof_type" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶面积㎡')"><el-input-number v-model="surveyForm.roof_area" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+              </template>
+            </el-row>
+            <el-form-item :label="surveySiteType === 'ground' ? $t('场地状况') : $t('屋顶状况')"><el-input v-model="surveyForm.roof_condition" /></el-form-item>
             <el-form-item :label="$t('备注')"><el-input v-model="surveyForm.remarks" type="textarea" :rows="2" /></el-form-item>
+            <el-form-item :label="$t('现场照片')">
+              <div>
+                <FileUploader biz-type="survey" :biz-id="survey ? survey.id : 0" accept="image/*" :button-text="$t('上传现场照片')" @uploaded="onSurveyPhoto" />
+                <span class="muted" style="margin-left:8px">{{ $t('已关联 {n} 张', { n: surveyForm.photo_ids.length }) }}</span>
+              </div>
+            </el-form-item>
 
             <el-divider content-position="left">{{ $t('电气勘测') }}</el-divider>
             <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
               :title="$t('由电气工程师录入交/直流线缆长度，审批报价时按产品主数据单价自动生成线缆明细。')" />
             <el-row :gutter="12">
+              <el-col :xs="24" :sm="12"><el-form-item :label="$t('并网相数')"><el-input v-model="surveyForm.grid_phase" /></el-form-item></el-col>
+              <el-col :xs="24" :sm="12"><el-form-item :label="$t('电表编号')"><el-input v-model="surveyForm.meter_no" /></el-form-item></el-col>
               <el-col :xs="24" :sm="12">
                 <el-form-item :label="$t('直流线缆产品')">
                   <el-select v-model="surveyForm.dc_cable_product_id" clearable filterable style="width:100%" :disabled="!canEditElectrical">
@@ -614,12 +1040,6 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
               <el-input v-model="surveyForm.electrical_remarks" type="textarea" :rows="2" :disabled="!canEditElectrical" />
             </el-form-item>
 
-            <el-form-item :label="$t('现场照片')">
-              <div>
-                <FileUploader biz-type="survey" :biz-id="survey ? survey.id : 0" accept="image/*" :button-text="$t('上传现场照片')" @uploaded="onSurveyPhoto" />
-                <span class="muted" style="margin-left:8px">{{ $t('已关联 {n} 张', { n: surveyForm.photo_ids.length }) }}</span>
-              </div>
-            </el-form-item>
             <el-form-item>
               <el-button type="primary" :disabled="!canSurvey" @click="saveSurvey">{{ $t('保存勘测') }}</el-button>
               <el-button v-if="survey && survey.status === 'draft'" :disabled="!canSurvey" @click="act(`/project/projects/${id}/survey/submit`, {}, $t('勘测已提交'))">{{ $t('提交勘测') }}</el-button>
@@ -716,6 +1136,28 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
         </el-tab-pane>
 
         <el-tab-pane :label="$t('方案报价')" name="quote">
+          <el-card v-if="solutionConfirmation" shadow="never" style="margin-bottom:14px">
+            <template #header>{{ $t('勘测后方案推荐与客户确认') }}</template>
+            <el-alert type="info" :closable="false" show-icon style="margin-bottom:10px"
+              :title="$t('系统已按装机容量重新推荐套餐，客户确认后可据此创建报价。')" />
+            <el-form inline>
+              <el-form-item :label="$t('推荐套餐')">
+                <el-select v-model="solutionForm.product_id" filterable :disabled="!canSell || solutionConfirmation.status === 'confirmed'" style="width:280px">
+                  <el-option v-for="item in options.packages" :key="item.id" :value="item.id" :label="`${item.code} ${item.name}`" />
+                </el-select>
+              </el-form-item>
+              <el-form-item :label="$t('客户姓名')"><el-input v-model="solutionForm.customer_name" :disabled="!canSell || solutionConfirmation.status === 'confirmed'" /></el-form-item>
+              <el-form-item :label="$t('备注')"><el-input v-model="solutionForm.remark" :disabled="!canSell || solutionConfirmation.status === 'confirmed'" /></el-form-item>
+            </el-form>
+            <el-tag :type="solutionConfirmation.status === 'confirmed' ? 'success' : solutionConfirmation.status === 'rejected' ? 'danger' : 'warning'">
+              {{ $t({ pending: '待客户确认', confirmed: '客户已确认', rejected: '客户已驳回' }[solutionConfirmation.status] || solutionConfirmation.status) }}
+            </el-tag>
+            <template v-if="canSell && solutionConfirmation.status !== 'confirmed'">
+              <el-button size="small" type="success" style="margin-left:8px" @click="confirmSolution('confirmed')">{{ $t('客户确认方案') }}</el-button>
+              <el-button size="small" type="danger" @click="confirmSolution('rejected')">{{ $t('驳回方案') }}</el-button>
+            </template>
+            <el-button v-if="canSell && solutionConfirmation.status === 'confirmed'" size="small" type="primary" style="margin-left:8px" @click="quoteRecommendedPackage">{{ $t('按推荐套餐报价') }}</el-button>
+          </el-card>
           <div class="page-header">
             <div class="muted">{{ $t('报价提交后由店长审批，审批通过后才能签订合同。') }}</div>
             <el-button type="primary" size="small" :disabled="!canSell" @click="openQuote">+ {{ $t('新建报价') }}</el-button>
@@ -770,30 +1212,56 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
         <el-tab-pane :label="$t('合同与收款')" name="contract">
           <template v-if="!contract">
             <el-alert type="warning" :closable="false" show-icon style="margin-bottom:12px"
-              :title="$t('报价审批通过后签订线上合同，系统自动生成定金 / 进度款 / 尾款收款计划。')" />
+              :title="$t('报价审批后创建合同草稿，客户签字并由公司盖章后才生效，同时生成三期收款计划。')" />
             <el-form label-width="110px" style="max-width:560px">
               <el-form-item :label="$t('合同金额')"><el-input-number v-model="contractForm.amount" :min="0" :precision="2" style="width:100%" /></el-form-item>
               <el-form-item :label="$t('定金比例%')"><el-input-number v-model="contractForm.deposit_ratio" :min="1" :max="99" style="width:100%" /></el-form-item>
-              <el-form-item :label="$t('签订日期')"><el-input v-model="contractForm.signed_at" placeholder="2026-11-26" /></el-form-item>
+              <el-form-item :label="$t('变更条款')">
+                <el-input v-model="contractForm.change_clause" type="textarea" :rows="3"
+                  :placeholder="$t('明确客户中途改方案的加价规则与工期顺延规则')" />
+              </el-form-item>
               <el-form-item :label="$t('合同 PDF')">
                 <FileUploader biz-type="contract" :biz-id="id" accept="application/pdf,image/*" :button-text="$t('上传合同文件')" @uploaded="onContractFile" />
               </el-form-item>
               <el-form-item>
-                <el-button type="primary" :disabled="!canManage" @click="signContract">{{ $t('签订合同') }}</el-button>
+                <el-button type="primary" :disabled="!canManage" @click="signContract">{{ $t('创建合同草稿') }}</el-button>
               </el-form-item>
             </el-form>
           </template>
           <template v-else>
+            <el-card v-if="contract.status === 'pending_customer'" shadow="never" style="margin-bottom:12px">
+              <template #header>{{ $t('客户合同确认与签字') }}</template>
+              <el-form inline>
+                <el-form-item :label="$t('客户姓名')"><el-input v-model="customerContractForm.customer_name" :placeholder="project.customer_name" /></el-form-item>
+                <el-form-item :label="$t('客户签字附件')"><FileUploader biz-type="contract" :biz-id="id" accept="image/*,application/pdf" :button-text="$t('上传签字附件')" @uploaded="onCustomerSignature" /></el-form-item>
+                <el-button type="success" :disabled="!canSell || !customerContractForm.customer_signature_file_id" @click="confirmContract">{{ $t('确认客户签字') }}</el-button>
+              </el-form>
+            </el-card>
+            <el-card v-if="contract.status === 'pending_stamp'" shadow="never" style="margin-bottom:12px">
+              <template #header>{{ $t('公司盖章') }}</template>
+              <el-form inline>
+                <el-form-item :label="$t('生效日期')"><el-input v-model="stampForm.signed_at" placeholder="YYYY-MM-DD" /></el-form-item>
+                <el-form-item :label="$t('公司盖章附件')"><FileUploader biz-type="contract" :biz-id="id" accept="image/*,application/pdf" :button-text="$t('上传盖章附件')" @uploaded="onCompanyStamp" /></el-form-item>
+                <el-button type="success" :disabled="!canManage || !stampForm.company_stamp_file_id" @click="stampContract">{{ $t('确认盖章并生效') }}</el-button>
+              </el-form>
+            </el-card>
             <el-descriptions :column="3" border>
               <el-descriptions-item :label="$t('合同编号')">{{ contract.contract_no }}</el-descriptions-item>
               <el-descriptions-item :label="$t('金额')">{{ money(contract.amount) }}</el-descriptions-item>
               <el-descriptions-item :label="$t('定金比例')">{{ contract.deposit_ratio }}%</el-descriptions-item>
               <el-descriptions-item :label="$t('签订日期')">{{ contract.signed_at }}</el-descriptions-item>
-              <el-descriptions-item :label="$t('状态')">{{ contract.status }}</el-descriptions-item>
+              <el-descriptions-item :label="$t('状态')">{{ $t({ pending_customer: '待客户签字', pending_stamp: '待公司盖章', signed: '已生效' }[contract.status] || contract.status) }}</el-descriptions-item>
               <el-descriptions-item :label="$t('合同文件')">
                 <a v-if="contract.file_id" :href="fileUrl(contract.file_id)" target="_blank">{{ $t('查看') }}</a>
                 <span v-else class="muted">{{ $t('未上传') }}</span>
               </el-descriptions-item>
+              <el-descriptions-item :label="$t('客户签字')">
+                <a v-if="contract.customer_signature_file_id" :href="fileUrl(contract.customer_signature_file_id)" target="_blank">{{ $t('查看') }}</a><span v-else>-</span>
+              </el-descriptions-item>
+              <el-descriptions-item :label="$t('公司盖章')">
+                <a v-if="contract.company_stamp_file_id" :href="fileUrl(contract.company_stamp_file_id)" target="_blank">{{ $t('查看') }}</a><span v-else>-</span>
+              </el-descriptions-item>
+              <el-descriptions-item :label="$t('客户确认时间')">{{ contract.customer_confirmed_at || '-' }}</el-descriptions-item>
             </el-descriptions>
 
             <h4 class="mt12">{{ $t('收款计划') }}</h4>
@@ -807,7 +1275,15 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
               <el-table-column :label="$t('状态')" width="100">
                 <template #default="{ row }"><el-tag size="small" :type="row.status === 'paid' ? 'success' : 'warning'">{{ $t(PAY_STATUS[row.status]) }}</el-tag></template>
               </el-table-column>
+              <el-table-column :label="$t('操作')" width="130" fixed="right">
+                <template #default="{ row }">
+                  <el-button v-if="canManage && row.status !== 'paid'" size="small" text type="primary" @click="confirmPlan(row)">{{ $t('确认到账') }}</el-button>
+                  <span v-else-if="row.status === 'paid'" class="muted">{{ row.confirmed_by_name || '-' }}</span>
+                </template>
+              </el-table-column>
             </el-table>
+            <el-alert class="mt12" type="warning" :closable="false" show-icon
+              :title="$t('预付款确认到账后才可申领物料；二期款到账后才安排物料与工具运至现场。')" />
 
             <h4 class="mt12">{{ $t('应收与核销') }}</h4>
             <el-table :data="finance.receivables" border size="small">
@@ -855,6 +1331,10 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
           </el-table>
         </el-tab-pane>
 
+        <el-tab-pane :label="$t('工程执行')" name="execution">
+          <ProjectExecutionPanel :detail="detail" :options="options" @reload="load" />
+        </el-tab-pane>
+
         <el-tab-pane :label="$t('施工')" name="construction">
           <template v-if="!construction">
             <el-form label-width="110px" style="max-width:560px">
@@ -869,7 +1349,7 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                 </el-select>
               </el-form-item>
               <el-form-item :label="$t('开工日期')"><el-input v-model="constructionForm.start_date" placeholder="2026-11-26" /></el-form-item>
-              <el-form-item><el-button type="primary" :disabled="!canManage" @click="startConstruction">{{ $t('指派并开工') }}</el-button></el-form-item>
+              <el-form-item><el-button type="primary" :disabled="!canManage" @click="assignConstruction">{{ $t('指派施工队长') }}</el-button></el-form-item>
             </el-form>
           </template>
           <template v-else>
@@ -880,6 +1360,12 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
               <el-descriptions-item :label="$t('状态')">{{ construction.status }}</el-descriptions-item>
               <el-descriptions-item :label="$t('完工日期')">{{ construction.end_date || '-' }}</el-descriptions-item>
             </el-descriptions>
+            <el-alert v-if="construction.status === 'pending'" type="warning" :closable="false" show-icon class="mt12"
+              :title="$t('开工前必须完成施工准备和队长技术交底确认，且二期进度款已全额到账。')" />
+            <el-form v-if="construction.status === 'pending' && canManage" inline class="mt12">
+              <el-form-item :label="$t('开工日期')"><el-input v-model="constructionForm.start_date" placeholder="YYYY-MM-DD" /></el-form-item>
+              <el-button type="success" @click="startConstruction">{{ $t('确认开工') }}</el-button>
+            </el-form>
             <el-card class="mt12" shadow="never">
               <template #header>{{ $t('施工日志') }}</template>
               <el-timeline>
@@ -887,7 +1373,7 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                   {{ log.content }}{{ $t('（进度 {progress}%）', { progress: log.progress }) }}
                 </el-timeline-item>
               </el-timeline>
-              <el-form v-if="canConstruct" label-width="90px">
+              <el-form v-if="canConstruct && construction.status === 'in_progress'" label-width="90px">
                 <el-form-item :label="$t('施工日志')"><el-input v-model="logForm.content" type="textarea" :rows="2" /></el-form-item>
                 <el-row :gutter="12">
                   <el-col :xs="24" :sm="10"><el-form-item :label="$t('进度%')"><el-input-number v-model="logForm.progress" :min="0" :max="100" style="width:100%" /></el-form-item></el-col>
@@ -905,7 +1391,7 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
         <el-tab-pane :label="$t('验收与质保')" name="acceptance">
           <template v-if="!acceptance">
             <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-              :title="$t('施工完成后上传验收与并网资料；尾款核销后系统自动登记质保。')" />
+              :title="$t('验收顺序：先完成调试检测，再由客户签署验收单，最后进行使用培训。验收签字即触发付款义务。')" />
             <el-form label-width="110px" style="max-width:600px">
               <el-form-item :label="$t('验收结果')">
                 <el-select v-model="acceptanceForm.result" style="width:100%">
@@ -925,6 +1411,19 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                   <span class="muted" style="margin-left:8px">{{ $t('已关联 {n} 份', { n: acceptanceForm.doc_ids.length }) }}</span>
                 </div>
               </el-form-item>
+              <el-form-item :label="$t('验收检查表')">
+                <div style="width:100%">
+                  <div v-for="(item, index) in acceptanceForm.checklist" :key="index" style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+                    <el-input v-model="item.name" :placeholder="$t('检查项')" />
+                    <el-switch v-model="item.passed" :active-text="$t('合格')" />
+                    <el-input v-model="item.remark" :placeholder="$t('备注')" />
+                  </div>
+                </div>
+              </el-form-item>
+              <el-form-item :label="$t('客户姓名')"><el-input v-model="acceptanceForm.customer_name" /></el-form-item>
+              <el-form-item :label="$t('客户验收签字')">
+                <FileUploader biz-type="acceptance" :biz-id="id" accept="image/*,application/pdf" :button-text="$t('上传验收签字附件')" @uploaded="onAcceptanceSignature" />
+              </el-form-item>
               <el-form-item><el-button type="primary" :disabled="!canManage" @click="submitAcceptance">{{ $t('提交验收') }}</el-button></el-form-item>
             </el-form>
           </template>
@@ -936,6 +1435,10 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
               <el-descriptions-item :label="$t('并网状态')">{{ acceptance.grid_status }}</el-descriptions-item>
               <el-descriptions-item :label="$t('并网回执号')">{{ acceptance.grid_connection_no || '-' }}</el-descriptions-item>
               <el-descriptions-item :label="$t('备注')">{{ acceptance.remark }}</el-descriptions-item>
+              <el-descriptions-item :label="$t('客户姓名')">{{ acceptance.customer_name || '-' }}</el-descriptions-item>
+              <el-descriptions-item :label="$t('客户验收签字')">
+                <a v-if="acceptance.customer_signature_file_id" :href="fileUrl(acceptance.customer_signature_file_id)" target="_blank">{{ $t('查看') }}</a><span v-else>-</span>
+              </el-descriptions-item>
             </el-descriptions>
             <el-card v-if="warranty" class="mt12" shadow="never">
               <template #header>{{ $t('质保登记（尾款结清自动生成）') }}</template>
@@ -947,6 +1450,34 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
               </el-descriptions>
             </el-card>
             <el-alert v-else class="mt12" type="warning" :closable="false" show-icon :title="$t('尾款结清后自动登记质保。')" />
+            <div class="mt12">
+              <el-button v-if="canManage && !warranty" type="success" @click="settleProject">{{ $t('确认全款到账并结清') }}</el-button>
+              <span class="muted" style="margin-left:8px">{{ $t('结清前需完成客户培训签字并确认全款到账。') }}</span>
+            </div>
+            <template v-if="followups.length">
+              <h4 class="mt12">{{ $t('装机回访计划（1 周 / 1 个月 / 半年）') }}</h4>
+              <el-table :data="followups" border size="small">
+                <el-table-column :label="$t('回访节点')" width="110">
+                  <template #default="{ row }">{{ $t({ week1: '装机 1 周', month1: '装机 1 个月', month6: '装机半年' }[row.follow_type] || row.follow_type) }}</template>
+                </el-table-column>
+                <el-table-column prop="due_date" :label="$t('计划日期')" width="120" />
+                <el-table-column :label="$t('状态')" width="90">
+                  <template #default="{ row }"><el-tag size="small" :type="row.status === 'done' ? 'success' : 'warning'">{{ $t(row.status === 'done' ? '已回访' : '待回访') }}</el-tag></template>
+                </el-table-column>
+                <el-table-column :label="$t('发电量 kWh')" width="130">
+                  <template #default="{ row }"><el-input-number v-model="followupInput(row).generation_kwh" :min="0" :precision="2" size="small" :disabled="row.status === 'done'" /></template>
+                </el-table-column>
+                <el-table-column :label="$t('客户反馈')" min-width="200">
+                  <template #default="{ row }"><el-input v-model="followupInput(row).feedback" size="small" :disabled="row.status === 'done'" /></template>
+                </el-table-column>
+                <el-table-column :label="$t('操作')" width="110" fixed="right">
+                  <template #default="{ row }">
+                    <el-button v-if="row.status !== 'done'" size="small" text type="primary" @click="completeFollowup(row)">{{ $t('登记回访') }}</el-button>
+                    <span v-else class="muted">{{ row.done_at || '-' }}</span>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </template>
           </template>
         </el-tab-pane>
 
@@ -1078,3 +1609,21 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.stage-track { display: flex; align-items: stretch; overflow-x: auto; padding-bottom: 4px; }
+.stage-block { display: flex; align-items: center; }
+.stage-item { display: flex; gap: 8px; min-width: 168px; max-width: 240px; padding: 10px 12px; border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-fill-color-lighter); }
+.stage-item.in_progress { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+.stage-item.completed { border-color: var(--el-color-success-light-5); background: var(--el-color-success-light-9); }
+.stage-item.locked { opacity: .72; }
+.stage-index { width: 22px; height: 22px; border-radius: 50%; background: var(--el-border-color); color: #fff; font-size: 12px; display: flex; align-items: center; justify-content: center; flex: none; }
+.stage-item.in_progress .stage-index { background: var(--el-color-primary); }
+.stage-item.completed .stage-index { background: var(--el-color-success); }
+.stage-body { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.stage-name { font-weight: 600; font-size: 13px; }
+.stage-owner { font-size: 12px; }
+.stage-blockers { font-size: 12px; line-height: 1.4; }
+.stage-meta { font-size: 11px; }
+.stage-arrow { padding: 0 8px; color: var(--el-text-color-placeholder); }
+</style>

@@ -3,16 +3,19 @@
 /**
  * 数据权限：
  *   - 管理员：全部数据
- *   - 店长 / 门店店员：仅本门店
+ *   - 店长 / 门店店员：仅本门店（店长负责本店财务、审批与交付全流程）
+ *   - 公司财务 / 公司仓库：跨全部门店（不绑定 store_id）
  *   - 电气 / 结构工程师：仅指派给自己的项目（surveyor_id）
  *   - 施工队长：仅分配给自己的项目（captain_user_id）
  */
 
 const STORE_ROLES = ['store_manager', 'store_clerk'];
+const COMPANY_ROLES = ['finance', 'warehouse'];
 const ENGINEER_ROLES = ['electrical_engineer', 'structural_engineer'];
 
 const isAdmin = (user) => user.role === 'admin';
 const isStoreRole = (user) => STORE_ROLES.includes(user.role);
+const isCompanyRole = (user) => COMPANY_ROLES.includes(user.role);
 const isEngineer = (user) => ENGINEER_ROLES.includes(user.role);
 const isCaptain = (user) => user.role === 'construction_captain';
 
@@ -33,6 +36,7 @@ function assertStore(user, storeId) {
 /** 项目级过滤条件（项目表别名默认 p）。 */
 function projectFilter(user, alias = 'p') {
   if (isAdmin(user)) return { sql: '', params: [] };
+  if (isCompanyRole(user)) return { sql: '', params: [] };
   if (isStoreRole(user)) return { sql: `${alias}.store_id = ?`, params: [user.store_id] };
   if (isEngineer(user)) {
     return {
@@ -47,6 +51,7 @@ function projectFilter(user, alias = 'p') {
 function canAccessProject(user, project) {
   if (!user || !project) return false;
   if (isAdmin(user)) return true;
+  if (isCompanyRole(user)) return true;
   if (isStoreRole(user)) return Number(project.store_id) === Number(user.store_id);
   if (isEngineer(user)) {
     if (Number(project.surveyor_id) === Number(user.id)) return true;
@@ -168,8 +173,8 @@ function assertProspectWritable(user, prospect) {
 }
 
 module.exports = {
-  STORE_ROLES, ENGINEER_ROLES,
-  isAdmin, isStoreRole, isEngineer, isCaptain,
+  STORE_ROLES, COMPANY_ROLES, ENGINEER_ROLES,
+  isAdmin, isStoreRole, isCompanyRole, isEngineer, isCaptain,
   storeFilter, assertStore, projectFilter, canAccessProject, assertProject,
   leadFilter, canAccessLead, assertLead, canWriteLead, assertLeadWritable,
   prospectFilter, canAccessProspect, canWriteProspect, assertProspectWritable,

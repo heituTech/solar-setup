@@ -43,6 +43,10 @@ async function assignRequest(ctx) {
   ctx.body = result;
 }
 
+async function confirmQuote(ctx) {
+  ctx.body = await service.confirmQuote(ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user);
+}
+
 /* ---------------------------- 服务工单 ---------------------------- */
 
 async function listOrders(ctx) {
@@ -137,6 +141,7 @@ function mount(router, app) {
   router.get(`${base}/requests/:id`, app.auth, staff, getRequestDetail);
   router.post(`${base}/requests`, app.auth, staff, createRequest);
   router.post(`${base}/requests/:id/assign`, app.auth, managers, assignRequest);
+  router.post(`${base}/requests/:id/quote`, app.auth, managers, confirmQuote);
 
   router.get(`${base}/orders`, app.auth, staff, listOrders);
   router.get(`${base}/orders/:id`, app.auth, staff, getOrderDetail);

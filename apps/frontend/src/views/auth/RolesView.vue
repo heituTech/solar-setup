@@ -19,7 +19,7 @@ const filters = reactive({ keyword: '', module: '' });
 
 const MODULE_LABEL = {
   dashboard: '概览', customers: '客户档案', sales: '销售', projects: '项目/客户', aftersales: '售后',
-  inventory: '库存', finance: '财务', master: '主数据', pdm: '产品数据', auth: '账号与权限',
+  inventory: '库存', finance: '财务', master: '主数据', pdm: '产品主数据', auth: '账号与权限',
   users: '账号与权限', roles: '账号与权限', agent: 'AI 助手', notification: '消息', common: '公共',
 };
 

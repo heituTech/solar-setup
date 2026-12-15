@@ -1,5 +1,7 @@
 // 产品数据（PDM / 套餐）页面词条
 export default {
+  '产品主数据（PDM）': 'Product Master Data (PDM)',
+  产品主数据: 'Product Master Data',
   '产品数据（PDM）': 'Product Data (PDM)',
   产品数据: 'Product Data (PDM)',
   产品物料: 'Products & Materials',

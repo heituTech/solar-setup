@@ -2,6 +2,7 @@
 
 const { withTransaction } = require('../common/db');
 const { record } = require('../common/audit');
+const commissionService = require('../project/commission-service');
 const {
   badRequest, notFound, conflict, pageParams, paged, sortClause, str,
 } = require('../common/http');
@@ -15,9 +16,11 @@ const EQUIVALENT_MODES = ['capacity', 'revenue'];
 const MINOR_CATEGORIES = ['bracket', 'cable', 'distribution_box', 'other'];
 // 新增客户计入时点：项目进入勘测（含）以后，即状态不再是待勘测
 const NEW_CUSTOMER_PROJECT_STATUS = "p.status <> 'created'";
-// 销售提成：个人按当月净成交额的 2%，团队奖金按门店当月净成交额的 1.5% 由销售店员平分
-const PERSONAL_COMMISSION_RATE = 0.02;
-const TEAM_BONUS_RATE = 0.015;
+// 提成口径（百分比，单位 %，支持管理员在月度规则中维护）：
+//   个人提成总额默认 2.5%：线索提供人 0.4% + 跟进成交人 2.1%，同一人时全额领取；
+//   门店团队提成默认 1%：门店月度成交金额达成目标后，由在职销售店员平分。
+const DEFAULT_PERSONAL_RATE = 2.5;
+const DEFAULT_TEAM_RATE = 1;
 
 function isAdmin(user) { return user.role === 'admin'; }
 function round2(value) { return Math.round((Number(value) || 0) * 100) / 100; }
@@ -263,44 +266,8 @@ function rate(actual, target) {
 }
 
 /**
- * 当月净成交额：已成交商机的成交金额，整单退款剔除该商机，部分退款按退款金额扣减。
- * userId 为空时统计整店，否则只统计该销售名下商机。
+ * 参与团队提成平分的销售店员人数（在职 store_clerk；店长不参与团队平分）。
  */
-async function wonPerformanceOf(db, storeId, month, userId = null) {
-  const { start, end } = monthRange(month);
-  const owner = userId ? ' AND pr.owner_user_id = ?' : '';
-  const ownerParams = userId ? [userId] : [];
-  const [[grossRow]] = await db.query(
-    `SELECT COALESCE(SUM(pr.won_amount), 0) AS gross, COUNT(*) AS deals
-     FROM prospects pr
-     WHERE pr.store_id = ? AND pr.status = 'won'
-       AND pr.won_at >= ? AND pr.won_at < ?${owner}
-       AND NOT EXISTS (
-         SELECT 1 FROM customer_refunds r
-         WHERE r.prospect_id = pr.id AND r.status = 'completed' AND r.refund_type = 'full'
-       )`,
-    [storeId, start, end, ...ownerParams]
-  );
-  const [[refundRow]] = await db.query(
-    `SELECT COALESCE(SUM(r.amount), 0) AS refunded
-     FROM customer_refunds r
-     JOIN prospects pr ON pr.id = r.prospect_id
-     WHERE pr.store_id = ? AND pr.status = 'won'
-       AND pr.won_at >= ? AND pr.won_at < ?${owner}
-       AND r.status = 'completed' AND r.refund_type = 'partial'`,
-    [storeId, start, end, ...ownerParams]
-  );
-  const gross = round2(grossRow.gross);
-  const refunded = round2(refundRow.refunded);
-  return {
-    gross,
-    refunded,
-    net: Math.max(0, round2(gross - refunded)),
-    deal_count: Number(grossRow.deals) || 0,
-  };
-}
-
-/** 参与团队奖金平分的销售店员人数（在职 store_clerk）。 */
 async function teamMemberCountOf(db, storeId) {
   const [[row]] = await db.query(
     "SELECT COUNT(*) AS total FROM users WHERE store_id = ? AND role = 'store_clerk' AND status = 'active'",
@@ -309,38 +276,54 @@ async function teamMemberCountOf(db, storeId) {
   return Number(row.total) || 0;
 }
 
-/** 门店团队奖金池与人均金额：整店净成交额 × 1.5% ÷ 销售店员人数。 */
-async function teamBonusOf(db, storeId, month) {
-  const storeWon = await wonPerformanceOf(db, storeId, month);
-  const memberCount = await teamMemberCountOf(db, storeId);
-  const pool = round2(storeWon.net * TEAM_BONUS_RATE);
+/** 读取门店当月提成规则，缺失时使用系统默认比例。 */
+async function commissionRatesOf(db, storeId, month) {
+  const rule = await commissionService.ruleFor(db, storeId, month);
+  const personalRate = Number(rule.commission_rate);
+  const teamRate = Number(rule.team_commission_rate ?? DEFAULT_TEAM_RATE);
   return {
-    store_deal_amount: storeWon.net,
-    team_pool: pool,
-    team_member_count: memberCount,
-    team_bonus_each: memberCount ? round2(pool / memberCount) : 0,
+    personal_rate: Number.isFinite(personalRate) ? personalRate : DEFAULT_PERSONAL_RATE,
+    team_rate: Number.isFinite(teamRate) ? teamRate : DEFAULT_TEAM_RATE,
+    provider_share_pct: Number(rule.provider_share_pct) || 0,
   };
 }
 
-/** 个人提成 = 个人净成交额 × 2%，团队奖金 = 门店团队奖金池 ÷ 在职销售店员人数。 */
-function commissionOf(ownWon, teamBonus) {
-  const personal = round2(ownWon.net * PERSONAL_COMMISSION_RATE);
-  const team = round2(teamBonus || 0);
+/** 门店团队提成池与人均金额：整店订单营收 × 团队比例 ÷ 在职销售店员人数，月度达标才发放。 */
+async function teamBonusOf(db, storeId, month, { teamRate, dealAmount, achieved }) {
+  const memberCount = await teamMemberCountOf(db, storeId);
+  const base = round2(dealAmount);
+  const pool = round2(base * Number(teamRate || 0) / 100);
   return {
-    personal_rate: PERSONAL_COMMISSION_RATE,
-    team_rate: TEAM_BONUS_RATE,
-    deal_amount: ownWon.net,
-    deal_count: ownWon.deal_count,
-    personal_commission: personal,
+    store_deal_amount: base,
+    team_pool: pool,
+    team_payable: achieved ? pool : 0,
+    team_achieved: Boolean(achieved),
+    team_member_count: memberCount,
+    team_bonus_each: achieved && memberCount ? round2(pool / memberCount) : 0,
+  };
+}
+
+/** 个人提成取订单级明细汇总（含线索提供人分润），团队提成达标后按在职店员平分。 */
+function commissionOf(personal, teamBonusEach, rates) {
+  const amount = personal ? Number(personal.amount) : 0;
+  const team = round2(teamBonusEach || 0);
+  return {
+    personal_rate: rates.personal_rate,
+    team_rate: rates.team_rate,
+    provider_share_pct: rates.provider_share_pct,
+    deal_amount: personal ? Number(personal.basis) : 0,
+    deal_count: personal ? Number(personal.deal_count) : 0,
+    personal_commission: round2(amount),
+    credit: personal ? Number(personal.credit) : 0,
     team_bonus: team,
-    total: round2(personal + team),
+    total: round2(amount + team),
   };
 }
 
 async function buildSummary(db, store, month, target) {
   const mode = target ? (target.equivalent_mode || 'capacity') : 'capacity';
   const actuals = await actualsOf(db, store.id, month, null, mode);
-  const teamBonus = await teamBonusOf(db, store.id, month);
+  const rates = await commissionRatesOf(db, store.id, month);
   const coefficient = target ? Number(target.season_coefficient) : 0;
   const effective = target ? {
     converted_deal: round2(Number(target.converted_deal_target) * coefficient),
@@ -354,6 +337,12 @@ async function buildSummary(db, store, month, target) {
     converted_deal: 0, new_customer: 0, valid_lead: 0,
     new_lead: 0, lead_to_prospect: 0, prospect_deal: 0, deal_amount: 0,
   };
+  // 团队提成发放门槛：门店当月成交金额达成目标（未设目标视为未达成）
+  const teamAchieved = Boolean(target) && effective.deal_amount > 0
+    && actuals.deal_amount >= effective.deal_amount;
+  const teamBonus = await teamBonusOf(db, store.id, month, {
+    teamRate: rates.team_rate, dealAmount: actuals.deal_amount, achieved: teamAchieved,
+  });
 
   return {
     store_id: Number(store.id),
@@ -393,8 +382,9 @@ async function buildSummary(db, store, month, target) {
       conversion_rate: actuals.conversion_rate,
     },
     commission: {
-      personal_rate: PERSONAL_COMMISSION_RATE,
-      team_rate: TEAM_BONUS_RATE,
+      personal_rate: rates.personal_rate,
+      team_rate: rates.team_rate,
+      provider_share_pct: rates.provider_share_pct,
       ...teamBonus,
     },
     achievement: {
@@ -440,11 +430,13 @@ function buildStaffSummary(user, month, target, actuals, mode = 'capacity', comm
       conversion_rate: actuals.conversion_rate,
     },
     commission: commission || {
-      personal_rate: PERSONAL_COMMISSION_RATE,
-      team_rate: TEAM_BONUS_RATE,
+      personal_rate: DEFAULT_PERSONAL_RATE,
+      team_rate: DEFAULT_TEAM_RATE,
+      provider_share_pct: 16,
       deal_amount: 0,
       deal_count: 0,
       personal_commission: 0,
+      credit: 0,
       team_bonus: 0,
       total: 0,
     },
@@ -467,19 +459,29 @@ async function staffSummaries(db, storeId, month) {
     [storeId, month]
   );
   const [storeTargets] = await db.query(
-    'SELECT equivalent_mode FROM store_monthly_targets WHERE store_id = ? AND target_month = ? LIMIT 1',
+    'SELECT * FROM store_monthly_targets WHERE store_id = ? AND target_month = ? LIMIT 1',
     [storeId, month]
   );
-  const mode = storeTargets[0]?.equivalent_mode || 'capacity';
-  const teamBonus = await teamBonusOf(db, storeId, month);
+  const storeTarget = storeTargets[0] || null;
+  const mode = storeTarget?.equivalent_mode || 'capacity';
+  const rates = await commissionRatesOf(db, storeId, month);
+  const storeActuals = await actualsOf(db, storeId, month, null, mode);
+  const effectiveDeal = storeTarget
+    ? round2(Number(storeTarget.deal_amount_target) * Number(storeTarget.season_coefficient))
+    : 0;
+  const teamAchieved = Boolean(storeTarget) && effectiveDeal > 0
+    && storeActuals.deal_amount >= effectiveDeal;
+  const teamBonus = await teamBonusOf(db, storeId, month, {
+    teamRate: rates.team_rate, dealAmount: storeActuals.deal_amount, achieved: teamAchieved,
+  });
+  const personalMap = await commissionService.personalCommissionsOf(db, storeId, month);
   const targetMap = new Map(targets.map((row) => [Number(row.user_id), row]));
   const members = [];
   for (const staff of users) {
     const actuals = await actualsOf(db, storeId, month, staff.id, mode);
-    const ownWon = await wonPerformanceOf(db, storeId, month, staff.id);
     members.push(buildStaffSummary(
       staff, month, targetMap.get(Number(staff.id)) || null, actuals, mode,
-      commissionOf(ownWon, teamBonus.team_bonus_each)
+      commissionOf(personalMap.get(String(staff.id)) || null, teamBonus.team_bonus_each, rates)
     ));
   }
   return members;
@@ -498,20 +500,30 @@ async function selfTargetSummary(db, user, month) {
     [storeId, user.id, month]
   );
   const [storeTargets] = await db.query(
-    'SELECT equivalent_mode FROM store_monthly_targets WHERE store_id = ? AND target_month = ? LIMIT 1',
+    'SELECT * FROM store_monthly_targets WHERE store_id = ? AND target_month = ? LIMIT 1',
     [storeId, month]
   );
-  const mode = storeTargets[0]?.equivalent_mode || 'capacity';
+  const storeTarget = storeTargets[0] || null;
+  const mode = storeTarget?.equivalent_mode || 'capacity';
   const actuals = await actualsOf(db, storeId, month, user.id, mode);
-  const ownWon = await wonPerformanceOf(db, storeId, month, user.id);
-  const teamBonus = await teamBonusOf(db, storeId, month);
+  const rates = await commissionRatesOf(db, storeId, month);
+  const storeActuals = await actualsOf(db, storeId, month, null, mode);
+  const effectiveDeal = storeTarget
+    ? round2(Number(storeTarget.deal_amount_target) * Number(storeTarget.season_coefficient))
+    : 0;
+  const teamAchieved = Boolean(storeTarget) && effectiveDeal > 0
+    && storeActuals.deal_amount >= effectiveDeal;
+  const teamBonus = await teamBonusOf(db, storeId, month, {
+    teamRate: rates.team_rate, dealAmount: storeActuals.deal_amount, achieved: teamAchieved,
+  });
+  const personalMap = await commissionService.personalCommissionsOf(db, storeId, month);
   return {
     scope: 'self',
     store_id: Number(store.id),
     store_name: store.name,
     ...buildStaffSummary(
       { id: user.id, name: user.name }, month, rows[0] || null, actuals, mode,
-      commissionOf(ownWon, teamBonus.team_bonus_each)
+      commissionOf(personalMap.get(String(user.id)) || null, teamBonus.team_bonus_each, rates)
     ),
   };
 }
@@ -604,11 +616,13 @@ function emptySummary(month) {
       lead_to_prospect: 0, prospect_deal: 0, deal_amount: 0, conversion_rate: 0,
     },
     commission: {
-      personal_rate: PERSONAL_COMMISSION_RATE,
-      team_rate: TEAM_BONUS_RATE,
+      personal_rate: DEFAULT_PERSONAL_RATE,
+      team_rate: DEFAULT_TEAM_RATE,
+      provider_share_pct: 16,
       deal_amount: 0, deal_count: 0,
-      store_deal_amount: 0, team_pool: 0, team_member_count: 0,
-      team_bonus_each: 0, personal_commission: 0, team_bonus: 0, total: 0,
+      store_deal_amount: 0, team_pool: 0, team_payable: 0,
+      team_achieved: false, team_member_count: 0,
+      team_bonus_each: 0, personal_commission: 0, credit: 0, team_bonus: 0, total: 0,
     },
     achievement: {
       converted_deal: 0, new_customer: 0, valid_lead: 0,

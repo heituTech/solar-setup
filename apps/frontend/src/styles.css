@@ -260,3 +260,13 @@ body {
   }
   .el-form-item--label-right .el-form-item__content { margin-left: 0 !important; }
 }
+
+/* 全局标签不换行：溢出省略，悬浮时由 tag-marquee 滚动显示完整内容 */
+.el-tag { max-width: 100%; white-space: nowrap; }
+.el-tag .el-tag__content { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.el-tabs__item { white-space: nowrap; }
+.el-check-tag { white-space: nowrap; }
+.el-radio-button__inner { white-space: nowrap; }
+.el-button > span { white-space: nowrap; }
+.el-descriptions__label { white-space: nowrap; }
+.el-form-item__label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

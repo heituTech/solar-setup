@@ -46,7 +46,7 @@
             </div>
           </div>
 
-          <!-- 销售提成：个人按成交额 2%，团队奖金按门店成交额 1.5% 由销售店员平分 -->
+          <!-- 销售提成：个人按订单营收拆分（提供人 + 跟进人），团队提成月度达标后由在职店员平分 -->
           <div class="commission-block">
             <div class="block-title">{{ $t('销售提成') }}</div>
             <div v-if="isClerk" class="summary-grid">
@@ -55,12 +55,15 @@
                 <div class="card-value">{{ fmt(summary.commission?.deal_amount) }}</div>
               </div>
               <div class="summary-card">
-                <div class="summary-label">{{ $t('个人提成（2%）') }}</div>
+                <div class="summary-label">{{ $t('个人提成（{rate}%）', { rate: fmtRate(summary.commission?.personal_rate) }) }}</div>
                 <div class="card-value">{{ fmt(summary.commission?.personal_commission) }}</div>
               </div>
               <div class="summary-card">
-                <div class="summary-label">{{ $t('团队奖金（1.5% 平分）') }}</div>
+                <div class="summary-label">{{ $t('团队提成（{rate}% 平分）', { rate: fmtRate(summary.commission?.team_rate) }) }}</div>
                 <div class="card-value">{{ fmt(summary.commission?.team_bonus) }}</div>
+                <el-tag size="small" :type="summary.commission?.team_achieved ? 'success' : 'info'">
+                  {{ $t(summary.commission?.team_achieved ? '已达标发放' : '未达标不发放') }}
+                </el-tag>
               </div>
               <div class="summary-card">
                 <div class="summary-label">{{ $t('提成合计') }}</div>
@@ -73,20 +76,27 @@
                 <div class="card-value">{{ fmt(summary.commission?.store_deal_amount) }}</div>
               </div>
               <div class="summary-card">
-                <div class="summary-label">{{ $t('团队奖金池（1.5%）') }}</div>
+                <div class="summary-label">{{ $t('团队提成池（{rate}%）', { rate: fmtRate(summary.commission?.team_rate) }) }}</div>
                 <div class="card-value">{{ fmt(summary.commission?.team_pool) }}</div>
+              </div>
+              <div class="summary-card">
+                <div class="summary-label">{{ $t('达标状态') }}</div>
+                <div class="card-value">{{ fmt(summary.commission?.team_payable) }}</div>
+                <el-tag size="small" :type="summary.commission?.team_achieved ? 'success' : 'info'">
+                  {{ $t(summary.commission?.team_achieved ? '已达标发放' : '未达标不发放') }}
+                </el-tag>
               </div>
               <div class="summary-card">
                 <div class="summary-label">{{ $t('参与平分销售') }}</div>
                 <div class="card-value">{{ summary.commission?.team_member_count || 0 }}</div>
               </div>
               <div class="summary-card">
-                <div class="summary-label">{{ $t('每人团队奖金') }}</div>
+                <div class="summary-label">{{ $t('每人团队提成') }}</div>
                 <div class="card-value">{{ fmt(summary.commission?.team_bonus_each) }}</div>
               </div>
             </div>
             <div class="muted">
-              {{ $t('个人提成 = 个人当月成交额 × 2%；团队奖金 = 门店当月成交额 × 1.5% ÷ 在职销售店员人数；退款完成同步冲减。') }}
+              {{ $t('个人提成总额按订单营收 {personal}% 计提：线索提供人 {provider}% + 跟进成交人 {owner}%，同一人成交全额领取；门店团队提成 {team}% 需当月成交金额达成目标后由在职销售店员平分；线索移交、分润、退单扣减与抢单仲裁规则统一适用。', { personal: fmtRate(summary.commission?.personal_rate), provider: providerShareOf(summary.commission), owner: ownerShareOf(summary.commission), team: fmtRate(summary.commission?.team_rate) }) }}
             </div>
           </div>
 
@@ -112,7 +122,7 @@
               <el-table-column :label="$t('个人提成')" width="110" align="right">
                 <template #default="{ row }">{{ fmt(row.commission?.personal_commission) }}</template>
               </el-table-column>
-              <el-table-column :label="$t('团队奖金')" width="110" align="right">
+              <el-table-column :label="$t('团队提成')" width="110" align="right">
                 <template #default="{ row }">{{ fmt(row.commission?.team_bonus) }}</template>
               </el-table-column>
               <el-table-column :label="$t('提成合计')" width="110" align="right">
@@ -471,6 +481,16 @@ const FUNNEL_METRICS = [
 const STORE_SUMMARY_METRICS = [...SUMMARY_METRICS, ...FUNNEL_METRICS];
 
 const fmt = (value) => (value === null || value === undefined ? '-' : Number(value).toFixed(2));
+const fmtRate = (value) => Number(Number(value ?? 0).toFixed(2));
+// 个人提成拆分：提供人 = 总额 × 提供人占比，跟进人拿剩余；同一人时全额领取
+function splitShare(commission, which) {
+  const total = Number(commission?.personal_rate) || 0;
+  const pct = Math.min(100, Math.max(0, Number(commission?.provider_share_pct) || 0));
+  const provider = Math.round(total * pct) / 100;
+  return fmtRate(which === 'provider' ? provider : total - provider);
+}
+const providerShareOf = (commission) => splitShare(commission, 'provider');
+const ownerShareOf = (commission) => splitShare(commission, 'owner');
 const INT_METRICS = new Set(['valid_lead', 'new_lead', 'lead_to_prospect', 'prospect_deal']);
 const fmtMetric = (value, key) => {
   if (value === null || value === undefined) return '-';

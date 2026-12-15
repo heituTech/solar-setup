@@ -52,10 +52,20 @@ const ruleForm = reactive({
   store_id: null,
   rule_month: currentMonth,
   mode: 'split',
-  commission_rate: 10,
-  provider_share_pct: 30,
+  commission_rate: 2.5,
+  provider_share_pct: 16,
   fixed_reward: 0,
+  team_commission_rate: 1,
   can_edit: false,
+});
+
+// 拆分预览：个人提成总额按提供人占比拆分，跟进人拿剩余；同一人时全额领取
+const rulePreview = computed(() => {
+  const total = Number(ruleForm.commission_rate) || 0;
+  const pct = Math.min(100, Math.max(0, Number(ruleForm.provider_share_pct) || 0));
+  const provider = Math.round(total * pct) / 100;
+  const owner = Math.round((total - provider) * 100) / 100;
+  return { provider, owner, team: Number(ruleForm.team_commission_rate) || 0 };
 });
 
 async function loadRule() {
@@ -70,9 +80,10 @@ async function loadRule() {
     rule.value = data;
     Object.assign(ruleForm, {
       mode: data.mode || 'split',
-      commission_rate: Number(data.commission_rate ?? 10),
-      provider_share_pct: Number(data.provider_share_pct ?? 30),
+      commission_rate: Number(data.commission_rate ?? 2.5),
+      provider_share_pct: Number(data.provider_share_pct ?? 16),
       fixed_reward: Number(data.fixed_reward ?? 0),
+      team_commission_rate: Number(data.team_commission_rate ?? 1),
       can_edit: Boolean(data.can_edit),
     });
   } catch (error) {
@@ -101,6 +112,7 @@ async function saveRule() {
       commission_rate: ruleForm.commission_rate,
       provider_share_pct: ruleForm.provider_share_pct,
       fixed_reward: ruleForm.fixed_reward,
+      team_commission_rate: ruleForm.team_commission_rate,
     });
     ElMessage.success(t('已保存'));
     ruleDialog.value = false;
@@ -191,7 +203,7 @@ onMounted(async () => {
 <template>
   <div class="page">
     <div class="page-header">
-      <div class="page-title">{{ $t('提成与成交当量') }}</div>
+      <div class="page-title">{{ $t('提成与成交量') }}</div>
       <el-button type="primary" @click="openRule">{{ $t('月度规则') }}</el-button>
     </div>
 
@@ -311,22 +323,32 @@ onMounted(async () => {
             </el-radio-group>
           </el-form-item>
           <div class="form-row">
-            <el-form-item :label="$t('提成比例（%）')">
+            <el-form-item :label="$t('个人提成总额（%）')">
               <el-input-number v-model="ruleForm.commission_rate" :min="0" :max="100" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
             </el-form-item>
-            <el-form-item v-if="ruleForm.mode === 'split'" :label="$t('线索提供人比例（%）')">
+            <el-form-item v-if="ruleForm.mode === 'split'" :label="$t('线索提供人占比（%）')">
               <el-input-number v-model="ruleForm.provider_share_pct" :min="0" :max="100" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
             </el-form-item>
             <el-form-item v-else :label="$t('固定线索奖励（USD）')">
               <el-input-number v-model="ruleForm.fixed_reward" :min="0" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
             </el-form-item>
+            <el-form-item :label="$t('门店团队提成比例（%）')">
+              <el-input-number v-model="ruleForm.team_commission_rate" :min="0" :max="100" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
+            </el-form-item>
           </div>
           <el-alert
-            :title="$t(ruleForm.mode === 'split'
-              ? '固定比例拆分：提供人与跟进人按比例分配提成和成交当量。'
-              : '固定线索奖励：提供人获得额外固定奖励，跟进人获得全部提成与成交当量。')"
+            v-if="ruleForm.mode === 'split'"
             type="success" :closable="false"
+            :title="$t('拆分预览：线索提供人 {provider}%，跟进成交人 {owner}%；线索提供人与跟进人为同一人时全额领取 {total}%。团队提成 {team}% 需门店月度达成目标后由在职销售店员平分，店长成交不额外增加管理提成。', { provider: rulePreview.provider, owner: rulePreview.owner, total: Number(ruleForm.commission_rate).toFixed(2), team: rulePreview.team })"
           />
+          <el-alert
+            v-else
+            type="success" :closable="false"
+            :title="$t('固定线索奖励：提供人获得额外固定奖励，跟进人获得全部个人提成；团队提成需门店月度达成目标后由在职销售店员平分。')"
+          />
+          <div class="muted rule-hint">
+            {{ $t('个人提成在下单确认时按订单营收计提，线索移交、分润、退单扣减与抢单仲裁规则统一适用；历史月份规则只读。') }}
+          </div>
         </el-form>
       </div>
       <template #footer>
@@ -399,6 +421,7 @@ onMounted(async () => {
 .records-title { margin-top: 12px; }
 .form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
 .row-actions { display: flex; align-items: center; gap: 8px; }
+.rule-hint { margin-top: 10px; font-size: 12px; line-height: 1.6; }
 .history-order { margin-bottom: 10px; }
 .empty-history { padding: 24px; color: var(--el-text-color-secondary); text-align: center; }
 @media (max-width: 768px) {

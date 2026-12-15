@@ -19,6 +19,7 @@ function roleValues() {
 }
 
 // 页面默认权限：null=所有登录用户；[] = 仅管理员
+// 角色范围：店长/店员限本店；finance（公司财务）、warehouse（公司仓库）跨门店；admin 不受限
 const PAGE_CATALOG = [
   { code: 'page:dashboard', module: 'dashboard', name: '概览', roles: null },
   { code: 'page:customers', module: 'customers', name: '客户档案', roles: ['store_manager', 'store_clerk'] },
@@ -29,8 +30,8 @@ const PAGE_CATALOG = [
   { code: 'page:commissions', module: 'sales', name: '提成与成交当量', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:projects', module: 'projects', name: '项目工单', roles: null },
   { code: 'page:aftersales', module: 'aftersales', name: '售后服务', roles: null },
-  { code: 'page:inventory', module: 'inventory', name: '库存领料', roles: null },
-  { code: 'page:finance', module: 'finance', name: '财务应收', roles: ['store_manager'] },
+  { code: 'page:inventory', module: 'inventory', name: '库存领料', roles: ['store_manager', 'store_clerk', 'warehouse'] },
+  { code: 'page:finance', module: 'finance', name: '财务应收', roles: ['store_manager', 'finance'] },
   { code: 'page:targets', module: 'targets', name: '门店目标', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:approvals', module: 'approvals', name: '审批管理', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:master', module: 'master', name: '主数据', roles: [] },

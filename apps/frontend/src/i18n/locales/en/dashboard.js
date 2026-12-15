@@ -17,6 +17,15 @@ export default {
   暂无待收款项: 'No outstanding receivables',
   去处理收款: 'Process Receipts',
   库存预警明细: 'Stock Alert Details',
+  在建项目: 'Active Projects',
+  我负责且未结清: 'Assigned to me, not settled',
+  待处理售后工单: 'Pending Service Orders',
+  '已派工 / 上门中': 'Dispatched / On site',
+  已完成项目: 'Completed Projects',
+  '已结清 / 已闭环': 'Settled / Closed',
+  我的在建项目: 'My Active Projects',
+  暂无在建项目: 'No active projects',
+  暂无待处理工单: 'No pending service orders',
   '{product}（{store}）库存 {qty}{unit} / 安全库存 {safety}':
     '{product} ({store}) stock {qty}{unit} / safety stock {safety}',
 };

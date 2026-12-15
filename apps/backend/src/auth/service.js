@@ -7,8 +7,14 @@ const {
 } = require('../common/http');
 const { sendMail } = require('../common/mailer');
 
-const ROLES = ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain'];
+// 角色分层：门店角色只看本店；公司职能角色（财务、仓库）跨门店；工程角色按指派项目
+const ROLES = [
+  'admin', 'store_manager', 'store_clerk', 'finance', 'warehouse',
+  'electrical_engineer', 'structural_engineer', 'construction_captain',
+];
 const STORE_ROLES = ['store_manager', 'store_clerk'];
+// 公司职能角色：不属于任何单店，可处理全部门店业务
+const COMPANY_ROLES = ['finance', 'warehouse'];
 // 跨门店资源池角色：可关联多个服务门店
 const ENGINEER_ROLES = ['electrical_engineer', 'structural_engineer'];
 // 自助注册账号的占位角色：待管理员分配真实角色后方可启用
@@ -511,7 +517,7 @@ async function hardDelete(db, id, code, actor) {
 }
 
 module.exports = {
-  ROLES, STORE_ROLES, PENDING_ROLE, publicUser, findByUsername, findByAccount, list, create, update, disable,
+  ROLES, STORE_ROLES, COMPANY_ROLES, PENDING_ROLE, publicUser, findByUsername, findByAccount, list, create, update, disable,
   changePassword, requestLoginCode, verifyLoginCode, requestRegisterCode, register,
   requestDeleteCode, hardDelete,
 };

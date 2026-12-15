@@ -144,23 +144,45 @@ async function createRequest(db, payload, user) {
     if (!storeId) badRequest('store_required');
 
     const requestNo = await nextCode(conn, 'service_request', 'SR', { period: dayPeriod(), separator: '-', width: 4 });
+    // 判定质保内/外并明确响应时限：质保内 24h 响应 / 48h 到场，质保外 48h / 72h
+    let warrantyStatus = 'unknown';
+    if (project) {
+      const [warranties] = await conn.query(
+        "SELECT * FROM warranties WHERE project_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
+        [project.id]
+      );
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+      const end = warranties.length && warranties[0].end_date ? new Date(warranties[0].end_date) : null;
+      warrantyStatus = end && end >= todayStart ? 'in_warranty' : 'out_of_warranty';
+    }
+    const inWarranty = warrantyStatus === 'in_warranty';
+    const responseHours = inWarranty ? 24 : 48;
+    const onsiteHours = inWarranty ? 48 : 72;
+    const quoteRequired = warrantyStatus === 'out_of_warranty' ? 1 : 0;
     const [res] = await conn.query(
       `INSERT INTO service_requests
-       (request_no, store_id, customer_id, customer_name, customer_phone, project_id,
-        source, category, priority, title, description, status, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       (request_no, store_id, customer_id, customer_name, customer_phone, project_id, warranty_status,
+        source, category, priority, response_due_at, onsite_due_at, quote_required, title, description,
+        status, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?,?,?,DATE_ADD(NOW(), INTERVAL ? HOUR),DATE_ADD(NOW(), INTERVAL ? HOUR),?,?,?,?,?,?)`,
       [
         requestNo, storeId, customer.id, customer.name, customer.phone || null,
-        project ? project.id : null,
+        project ? project.id : null, warrantyStatus,
         str(payload.source, { max: 20 }) || 'phone',
         str(payload.category, { max: 20 }) || 'repair',
         str(payload.priority, { max: 10 }) || 'normal',
+        responseHours, onsiteHours, quoteRequired,
         str(payload.title, { max: 120 }),
         str(payload.description, { max: 2000 }),
         'pending', actor.id, actor.name,
       ]
     );
-    const after = { request_no: requestNo, customer_id: customer.id, customer_name: customer.name, category: payload.category || 'repair', status: 'pending' };
+    const after = {
+      request_no: requestNo, customer_id: customer.id, customer_name: customer.name,
+      category: payload.category || 'repair', status: 'pending',
+      warranty_status: warrantyStatus, response_due_at: `${responseHours}h`, onsite_due_at: `${onsiteHours}h`,
+    };
     await record(conn, { module: MODULE, entity: 'service_request', entityId: res.insertId, action: 'create', actor, after });
     return { id: res.insertId, request_no: requestNo };
   });
@@ -267,7 +289,8 @@ async function assignRequest(db, id, payload, user) {
       ]
     );
     await conn.query(
-      'UPDATE service_requests SET status = ?, assigned_to = ?, assigned_to_name = ?, assigned_at = NOW() WHERE id = ?',
+      `UPDATE service_requests SET status = ?, assigned_to = ?, assigned_to_name = ?, assigned_at = NOW(),
+         first_response_at = COALESCE(first_response_at, NOW()) WHERE id = ?`,
       ['assigned', engineer.id, engineer.name, request.id]
     );
     await record(conn, {
@@ -348,6 +371,15 @@ async function completeOrder(db, id, payload, user) {
     const order = await findOrder(conn, id);
     if (!canAccessOrder(user, order)) fail('order_forbidden', 403);
     if (order.status === 'completed' || order.status === 'closed') badRequest('invalid_status');
+    if (order.request_id) {
+      const [requests] = await conn.query(
+        'SELECT quote_required, quote_confirmed_at FROM service_requests WHERE id = ? LIMIT 1', [order.request_id]
+      );
+      // 质保外维修须事前报价并经客户确认
+      if (requests.length && requests[0].quote_required && !requests[0].quote_confirmed_at) {
+        fail('service_quote_confirmation_required', 409);
+      }
+    }
 
     const labor = money(payload.labor_cost);
     const material = money(payload.material_cost);
@@ -400,6 +432,27 @@ async function addVisit(db, id, payload, user) {
 }
 
 /* ============================ 质保索赔 ============================ */
+
+/** 质保外维修报价：事前告知客户并确认后方可施工。 */
+async function confirmQuote(db, id, payload, user) {
+  const actor = actorOfUser(user);
+  return withTransaction(db, async (conn) => {
+    const request = await findRequest(conn, id);
+    assertStore(user, request.store_id);
+    const amount = money(payload.quote_amount, 0);
+    if (amount <= 0) badRequest('quote_amount_required');
+    await conn.query(
+      `UPDATE service_requests SET quote_required = 1, quote_amount = ?, quote_confirmed_at = NOW(),
+         quote_confirmed_by_name = ? WHERE id = ?`,
+      [amount, actor.name, id]
+    );
+    await record(conn, {
+      module: MODULE, entity: 'service_request', entityId: id, action: 'quote_confirm', actor,
+      after: { quote_amount: amount, quote_confirmed: true },
+    });
+    return { id: Number(id), quote_amount: amount, quote_confirmed: true };
+  });
+}
 
 async function listClaims(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
@@ -565,8 +618,29 @@ async function listEngineers(db) {
   return rows;
 }
 
-async function summary(db, user) {
-  const reqFilter = requestScope(user, 'service_requests');
+/** 现场角色待处理工单：指派给自己且未完成的工单，供概览页展示。 */
+async function pendingOrders(db, user, limit = 5) {
+  const filter = orderScope(user, 'o');
+  const where = [filter.sql, "o.status IN ('created','dispatched','on_site')"].filter(Boolean);
+  const params = [...filter.params];
+  const clause = `WHERE ${where.join(' AND ')}`;
+  const [[{ total }]] = await db.query(
+    `SELECT COUNT(*) AS total FROM service_orders o ${clause}`, params
+  );
+  const [items] = await db.query(
+    `SELECT o.id, o.order_no, o.type, o.status, o.scheduled_at, o.engineer_name,
+            r.customer_name, r.customer_phone, p.project_no
+     FROM service_orders o
+     LEFT JOIN service_requests r ON r.id = o.request_id
+     LEFT JOIN projects p ON p.id = o.project_id
+     ${clause}
+     ORDER BY o.scheduled_at IS NULL, o.scheduled_at, o.id DESC LIMIT ?`,
+    [...params, Number(limit)]
+  );
+  return { total: Number(total), items };
+}
+
+async function summary(db, user) {  const reqFilter = requestScope(user, 'service_requests');
   const reqWhere = reqFilter.sql ? `WHERE ${reqFilter.sql}` : '';
   const [reqStatus] = await db.query(
     `SELECT status, COUNT(*) AS cnt FROM service_requests ${reqWhere} GROUP BY status`, reqFilter.params
@@ -599,9 +673,10 @@ async function summary(db, user) {
 }
 
 module.exports = {
-  listRequests, getRequest, createRequest, assignRequest,
+  listRequests, getRequest, createRequest, assignRequest, confirmQuote,
   listCustomerOptions, customerWarranty,
   listOrders, getOrder, startOrder, completeOrder, addVisit,
+  pendingOrders,
   listClaims, createClaim, reviewClaim,
   listFeedback, createFeedback,
   listEngineers,

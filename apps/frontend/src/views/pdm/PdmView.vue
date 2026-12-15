@@ -541,7 +541,7 @@ onMounted(loadOptions);
 <template>
   <div class="page">
     <div class="page-header">
-      <div class="page-title">{{ $t('产品数据（PDM）') }}</div>
+      <div class="page-title">{{ $t('产品主数据（PDM）') }}</div>
       <el-button v-if="active === 'products'" type="primary" @click="openProductCreate('material')">+ {{ $t('新增产品') }}</el-button>
       <el-button v-else-if="active === 'services'" type="primary" @click="openProductCreate('service')">+ {{ $t('新增服务') }}</el-button>
       <el-button v-else-if="active === 'packages'" type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>

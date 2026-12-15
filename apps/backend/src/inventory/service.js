@@ -222,6 +222,15 @@ async function createIssue(db, payload, user) {
   }
   const items = Array.isArray(payload.items) ? payload.items : [];
   if (!items.length) badRequest('issue_items_required');
+  // 预付款确认到账后才允许申领物料，禁止“先领料、后收款”
+  const paymentGate = await projectService.getPaymentGate(db, project.id);
+  if (!paymentGate.plans.length) fail('payment_plan_required', 409);
+  if (!paymentGate.deposit_paid) {
+    fail('deposit_payment_required', 409, {
+      payment_plan_id: paymentGate.deposit ? Number(paymentGate.deposit.id) : null,
+      amount: paymentGate.deposit ? Number(paymentGate.deposit.amount) : 0,
+    });
+  }
 
   return withTransaction(db, async (conn) => {
     const issueNo = await nextCode(conn, 'issue', 'MI', { period: dayPeriod(), separator: '-', width: 4 });
@@ -295,6 +304,14 @@ async function issueOut(db, id, user) {
     if (!rows.length) notFound('issue_not_found');
     const issue = rows[0];
     if (issue.status !== 'approved') fail('issue_not_approved', 409);
+    // 二期款到账后才安排物料运至客户现场
+    const paymentGate = await projectService.getPaymentGate(db, issue.project_id);
+    if (!paymentGate.progress_paid) {
+      fail('progress_payment_required', 409, {
+        payment_plan_id: paymentGate.progress ? Number(paymentGate.progress.id) : null,
+        amount: paymentGate.progress ? Number(paymentGate.progress.amount) : 0,
+      });
+    }
     const [items] = await conn.query('SELECT * FROM material_issue_items WHERE issue_id = ?', [id]);
     let totalCost = 0;
 

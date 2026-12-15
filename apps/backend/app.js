@@ -41,4 +41,21 @@ module.exports = (app) => {
     await fs.mkdir(config.erp.uploadDir, { recursive: true });
     await permissions.syncCatalog(app);
   });
+
+  app.ready(() => {
+    const projectService = require('./src/project/service');
+    const runReminders = async () => {
+      try {
+        await projectService.sendSurveyAppointmentReminders(app);
+      } catch (error) {
+        app.logger.warn('survey appointment reminder failed: %s', error.message);
+      }
+    };
+    runReminders();
+    app.surveyAppointmentReminderTimer = setInterval(runReminders, 60 * 60 * 1000);
+  });
+
+  app.beforeClose(async () => {
+    if (app.surveyAppointmentReminderTimer) clearInterval(app.surveyAppointmentReminderTimer);
+  });
 };

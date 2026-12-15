@@ -7,8 +7,11 @@ const {
 } = require('../common/http');
 const { isAdmin, storeFilter } = require('../common/scope');
 
+// 默认规则：个人提成总额 2.5%，其中线索提供人 16%（=0.4%），跟进成交人 84%（=2.1%）；
+// 门店团队提成 1%，需月度成交金额达成目标后发放。占位与比例均支持管理员按月维护。
 const DEFAULT_RULE = {
-  mode: 'split', commission_rate: 10, provider_share_pct: 30, fixed_reward: 0,
+  mode: 'split', commission_rate: 2.5, provider_share_pct: 16, fixed_reward: 0,
+  team_commission_rate: 1,
 };
 const MODES = ['split', 'fixed'];
 
@@ -178,6 +181,44 @@ async function refundForOrder(conn, {
   };
 }
 
+/**
+ * 月度个人提成汇总（供目标达成页展示）：
+ * 按线索提供人 / 跟进成交人分别累计有效记录，订单金额按订单去重。
+ * 退单冲正记录状态为 reversed，不计入；部分退款已按比例扣减金额。
+ */
+async function personalCommissionsOf(db, storeId, month) {
+  const [rows] = await db.query(
+    `SELECT uid, name,
+            SUM(amount) AS amount, SUM(credit) AS credit,
+            SUM(basis) AS basis, COUNT(DISTINCT order_id) AS deal_count
+     FROM (
+       SELECT order_id, provider_user_id AS uid, provider_user_name AS name,
+              provider_amount AS amount, provider_credit AS credit, amount_basis AS basis
+       FROM commission_records
+       WHERE store_id = ? AND rule_month = ? AND status = 'active' AND provider_user_id IS NOT NULL
+       UNION ALL
+       SELECT order_id, owner_user_id, owner_user_name,
+              owner_amount, owner_credit, amount_basis
+       FROM commission_records
+       WHERE store_id = ? AND rule_month = ? AND status = 'active' AND owner_user_id IS NOT NULL
+     ) t
+     GROUP BY uid, name`,
+    [storeId, month, storeId, month]
+  );
+  const map = new Map();
+  for (const row of rows) {
+    map.set(String(row.uid), {
+      user_id: Number(row.uid),
+      name: row.name,
+      amount: round2(row.amount),
+      credit: Math.round(Number(row.credit || 0) * 1000) / 1000,
+      basis: round2(row.basis),
+      deal_count: Number(row.deal_count) || 0,
+    });
+  }
+  return map;
+}
+
 async function listRecords(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
   const baseWhere = [];
@@ -246,6 +287,10 @@ async function getRule(db, query, user) {
   const rule = await ruleFor(db, storeId, ruleMonth);
   return {
     ...rule,
+    commission_rate: Number(rule.commission_rate) || 0,
+    provider_share_pct: Number(rule.provider_share_pct) || 0,
+    fixed_reward: Number(rule.fixed_reward) || 0,
+    team_commission_rate: Number(rule.team_commission_rate ?? DEFAULT_RULE.team_commission_rate) || 0,
     read_only: isAdmin(user) && ruleMonth < currentMonth(),
     can_edit: isAdmin(user) && ruleMonth >= currentMonth(),
   };
@@ -263,17 +308,21 @@ async function putRule(db, payload, user) {
   const rate = Number(payload.commission_rate);
   const pct = Number(payload.provider_share_pct);
   const fixed = Number(payload.fixed_reward || 0);
+  const teamRate = Number(payload.team_commission_rate ?? DEFAULT_RULE.team_commission_rate);
   if (!Number.isFinite(rate) || rate < 0 || rate > 100) badRequest('invalid_commission_rate');
   if (!Number.isFinite(pct) || pct < 0 || pct > 100) badRequest('invalid_provider_share');
   if (!Number.isFinite(fixed) || fixed < 0) badRequest('invalid_fixed_reward');
+  if (!Number.isFinite(teamRate) || teamRate < 0 || teamRate > 100) badRequest('invalid_team_commission_rate');
   await db.query(
     `INSERT INTO commission_rules
-     (store_id, rule_month, mode, commission_rate, provider_share_pct, fixed_reward, updated_by, updated_by_name)
-     VALUES (?,?,?,?,?,?,?,?)
+     (store_id, rule_month, mode, commission_rate, provider_share_pct, fixed_reward,
+      team_commission_rate, updated_by, updated_by_name)
+     VALUES (?,?,?,?,?,?,?,?,?)
      ON DUPLICATE KEY UPDATE mode = VALUES(mode), commission_rate = VALUES(commission_rate),
        provider_share_pct = VALUES(provider_share_pct), fixed_reward = VALUES(fixed_reward),
+       team_commission_rate = VALUES(team_commission_rate),
        updated_by = VALUES(updated_by), updated_by_name = VALUES(updated_by_name)`,
-    [storeId, ruleMonth, payload.mode, rate, pct, round2(fixed), user.id, user.name]
+    [storeId, ruleMonth, payload.mode, rate, pct, round2(fixed), teamRate, user.id, user.name]
   );
   return ruleFor(db, storeId, ruleMonth);
 }
@@ -343,6 +392,7 @@ async function listAdjustments(db, id, user) {
 }
 
 module.exports = {
-  DEFAULT_RULE, currentMonth, allocateForOrder, reverseForOrder, refundForOrder,
+  DEFAULT_RULE, currentMonth, ruleFor, allocateForOrder, reverseForOrder, refundForOrder,
+  personalCommissionsOf,
   listRecords, getRule, putRule, adjust, listAdjustments,
 };

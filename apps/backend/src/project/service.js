@@ -11,6 +11,7 @@ const {
   leadFilter, assertLead, assertLeadWritable,
 } = require('../common/scope');
 const pdmService = require('../pdm/service');
+const stages = require('./stages');
 
 /** 项目工单状态机（顺序即主链路） */
 const STATUS = {
@@ -2265,20 +2266,89 @@ async function getProjectBundle(db, id, user) {
   const [logs] = await db.query('SELECT * FROM construction_logs WHERE project_id = ? ORDER BY id DESC', [id]);
   const [acceptances] = await db.query('SELECT * FROM acceptances WHERE project_id = ? LIMIT 1', [id]);
   const [warranties] = await db.query('SELECT * FROM warranties WHERE project_id = ? LIMIT 1', [id]);
-  return {
+  const [appointments] = await db.query(
+    'SELECT * FROM project_survey_appointments WHERE project_id = ? LIMIT 1', [id]
+  );
+  const [solutions] = await db.query(
+    'SELECT * FROM project_solution_confirmations WHERE project_id = ? ORDER BY id DESC LIMIT 1', [id]
+  );
+  const [electricalRows] = await db.query('SELECT * FROM electrical_quotes WHERE project_id = ? LIMIT 1', [id]);
+  let electricalQuote = null;
+  if (electricalRows.length) {
+    const [electricalItems] = await db.query(
+      'SELECT * FROM electrical_quote_items WHERE electrical_quote_id = ? ORDER BY sort, id',
+      [electricalRows[0].id]
+    );
+    electricalQuote = { ...electricalRows[0], items: electricalItems };
+  }
+  const [preparations] = await db.query(
+    'SELECT * FROM project_construction_preparations WHERE project_id = ? LIMIT 1', [id]
+  );
+  const [assemblies] = await db.query(
+    'SELECT * FROM project_assembly_tasks WHERE project_id = ? ORDER BY id', [id]
+  );
+  const [commissioning] = await db.query(
+    `SELECT * FROM project_commissioning_checks WHERE project_id = ?
+     ORDER BY FIELD(check_type, 'wiring', 'inverter', 'battery')`, [id]
+  );
+  const [toolLoans] = await db.query(
+    `SELECT l.*, t.code AS tool_code, t.name AS tool_name, t.spec AS tool_spec, t.serial_no
+     FROM tool_loans l JOIN tools t ON t.id = l.tool_id
+     WHERE l.project_id = ? ORDER BY l.id DESC`, [id]
+  );
+  const [tools] = await db.query(
+    "SELECT * FROM tools WHERE store_id = ? AND status <> 'maintenance' ORDER BY name, id", [project.store_id]
+  );
+  const [trainings] = await db.query('SELECT * FROM project_customer_trainings WHERE project_id = ? LIMIT 1', [id]);
+  const [requirementSheets] = await db.query(
+    'SELECT * FROM project_requirement_sheets WHERE project_id = ? LIMIT 1', [id]
+  );
+  const [compliances] = await db.query(
+    'SELECT * FROM project_compliance_checks WHERE project_id = ? LIMIT 1', [id]
+  );
+  const [safetyBriefings] = await db.query(
+    'SELECT * FROM project_safety_briefings WHERE project_id = ? LIMIT 1', [id]
+  );
+  const [changeOrders] = await db.query(
+    'SELECT * FROM project_change_orders WHERE project_id = ? ORDER BY id DESC', [id]
+  );
+  const [followups] = await db.query(
+    'SELECT * FROM project_followups WHERE project_id = ? ORDER BY due_date, id', [id]
+  );
+  const [stageRows] = await db.query(
+    'SELECT * FROM project_stage_controls WHERE project_id = ? ORDER BY id', [id]
+  );
+  const bundle = {
     project,
     customer: customers[0] || null,
     survey: surveys[0] || null,
+    survey_appointment: appointments[0] || null,
+    requirement_sheet: requirementSheets[0] || null,
+    compliance_check: compliances[0] || null,
     engineers: project.engineers || [],
+    solution_confirmation: solutions[0] || null,
     structural_quote: structuralQuote,
+    electrical_quote: electricalQuote,
     quotes,
     contract: contracts[0] || null,
     payment_plans: plans,
     construction: constructions[0] || null,
+    construction_preparation: preparations[0] || null,
+    assembly_task: assemblies[0] || null,
+    assembly_tasks: assemblies,
+    safety_briefing: safetyBriefings[0] || null,
+    change_orders: changeOrders,
+    commissioning_checks: commissioning,
     construction_logs: logs,
+    tools,
+    tool_loans: toolLoans,
+    customer_training: trainings[0] || null,
     acceptance: acceptances[0] || null,
     warranty: warranties[0] || null,
+    followups,
   };
+  const flow = stages.computeStages(bundle, stageRows);
+  return { ...bundle, stage_flow: flow.stages, current_stage: flow.current_stage };
 }
 
 function nextProjectNo(conn) {
@@ -2418,6 +2488,407 @@ async function isAssignedEngineer(db, projectId, userId) {
   return rows.length > 0;
 }
 
+// ---------------------------------------------------------------------------
+// 需求确认单与电话初筛（阶段一控制点：无确认单不排勘测）
+// ---------------------------------------------------------------------------
+function requirementSignature(row) {
+  return JSON.stringify([
+    row.appliances || [], Number(row.daily_usage_kwh || 0), Number(row.night_usage_kwh || 0),
+    row.site_type, Number(row.has_main_power ? 1 : 0), Number(row.meter_verified ? 1 : 0),
+    row.meter_reference || '', Number(row.capacity_kw || 0), row.summary || '',
+  ]);
+}
+
+async function saveRequirementSheet(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CREATED, STATUS.SURVEYING]);
+  const siteType = ['roof', 'ground', 'other'].includes(payload.site_type) ? payload.site_type : 'roof';
+  const appliances = jsonArray(payload.appliances, 'appliances').slice(0, 100).map((item) => ({
+    name: str(item.name, { required: true, max: 160, field: 'appliance_name' }),
+    qty: money(item.qty, 1),
+    power_w: money(item.power_w, 0),
+    hours: money(item.hours, 0),
+  }));
+  const candidate = {
+    appliances: JSON.stringify(appliances),
+    daily_usage_kwh: money(payload.daily_usage_kwh, 0),
+    night_usage_kwh: money(payload.night_usage_kwh, 0),
+    site_type: siteType,
+    has_main_power: payload.has_main_power ? 1 : 0,
+    meter_verified: payload.meter_verified ? 1 : 0,
+    meter_reference: str(payload.meter_reference, { max: 160 }),
+    capacity_kw: money(payload.capacity_kw, Number(project.capacity_kw || 0)),
+    summary: str(payload.summary, { max: 2000 }),
+  };
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_requirement_sheets WHERE project_id = ? FOR UPDATE', [projectId]
+    );
+    const current = rows[0] || null;
+    if (current && current.status === 'confirmed' && requirementSignature(current) !== requirementSignature(candidate)) {
+      // 需求内容变化必须重新由客户确认，版本号递增后锁定新版本
+      await conn.query(
+        `UPDATE project_requirement_sheets SET revision = revision + 1, appliances = ?, daily_usage_kwh = ?,
+           night_usage_kwh = ?, site_type = ?, has_main_power = ?, meter_verified = ?, meter_reference = ?,
+           capacity_kw = ?, summary = ?, status = 'draft', confirm_channel = NULL, signature_file_id = NULL,
+           customer_name = NULL, confirmed_by = NULL, confirmed_by_name = NULL, confirmed_at = NULL
+         WHERE id = ?`,
+        [candidate.appliances, candidate.daily_usage_kwh, candidate.night_usage_kwh, candidate.site_type,
+          candidate.has_main_power, candidate.meter_verified, candidate.meter_reference, candidate.capacity_kw,
+          candidate.summary, current.id]
+      );
+    } else if (current) {
+      await conn.query(
+        `UPDATE project_requirement_sheets SET appliances = ?, daily_usage_kwh = ?, night_usage_kwh = ?,
+           site_type = ?, has_main_power = ?, meter_verified = ?, meter_reference = ?, capacity_kw = ?, summary = ?
+         WHERE id = ?`,
+        [candidate.appliances, candidate.daily_usage_kwh, candidate.night_usage_kwh, candidate.site_type,
+          candidate.has_main_power, candidate.meter_verified, candidate.meter_reference, candidate.capacity_kw,
+          candidate.summary, current.id]
+      );
+    } else {
+      await conn.query(
+        `INSERT INTO project_requirement_sheets
+           (project_id, appliances, daily_usage_kwh, night_usage_kwh, site_type, has_main_power, meter_verified,
+            meter_reference, capacity_kw, summary, created_by, created_by_name)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [projectId, candidate.appliances, candidate.daily_usage_kwh, candidate.night_usage_kwh, candidate.site_type,
+          candidate.has_main_power, candidate.meter_verified, candidate.meter_reference, candidate.capacity_kw,
+          candidate.summary, user.id, user.name]
+      );
+    }
+    await record(conn, {
+      module: 'project', entity: 'requirement_sheet', entityId: projectId, action: 'save',
+      actor: { id: user.id, name: user.name }, before: current, after: candidate,
+    });
+    return {
+      project_id: Number(projectId), status: 'draft',
+      revision: current ? Number(current.revision) + (current.status === 'confirmed' ? 1 : 0) : 1,
+    };
+  });
+}
+
+/** 电话初筛：场地明显不具备安装条件的线索不进入上门勘测排期。 */
+async function prescreenRequirement(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CREATED, STATUS.SURVEYING]);
+  const passed = payload.passed === true || payload.passed === 1 || payload.passed === '1';
+  const note = str(payload.note, { max: 500 });
+  if (!passed && !note) badRequest('prescreen_note_required');
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_requirement_sheets WHERE project_id = ? FOR UPDATE', [projectId]
+    );
+    if (!rows.length) badRequest('requirement_sheet_required');
+    await conn.query(
+      `UPDATE project_requirement_sheets SET prescreen_status = ?, prescreen_note = ?,
+         prescreened_by = ?, prescreened_by_name = ?, prescreened_at = NOW() WHERE id = ?`,
+      [passed ? 'passed' : 'rejected', note, user.id, user.name, rows[0].id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'requirement_sheet', entityId: rows[0].id, action: 'prescreen',
+      actor: { id: user.id, name: user.name },
+      after: { prescreen_status: passed ? 'passed' : 'rejected', note },
+    });
+    return { id: Number(rows[0].id), prescreen_status: passed ? 'passed' : 'rejected' };
+  });
+}
+
+/** 客户确认需求并锁定版本：签字附件或微信/短信文字确认均可留痕。 */
+async function confirmRequirementSheet(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CREATED, STATUS.SURVEYING]);
+  const channel = ['signature', 'wechat', 'sms', 'paper'].includes(payload.confirm_channel)
+    ? payload.confirm_channel : null;
+  if (!channel) badRequest('requirement_confirm_channel_required');
+  const signatureFileId = Number(payload.signature_file_id) || null;
+  if (channel === 'signature' && !signatureFileId) badRequest('requirement_signature_required');
+  const customerName = str(payload.customer_name, { max: 120 }) || project.customer_name;
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_requirement_sheets WHERE project_id = ? FOR UPDATE', [projectId]
+    );
+    if (!rows.length) badRequest('requirement_sheet_required');
+    if (rows[0].prescreen_status !== 'passed') fail('requirement_prescreen_required', 409);
+    await conn.query(
+      `UPDATE project_requirement_sheets SET status = 'confirmed', confirm_channel = ?, signature_file_id = ?,
+         customer_name = ?, confirmed_by = ?, confirmed_by_name = ?, confirmed_at = NOW() WHERE id = ?`,
+      [channel, signatureFileId, customerName, user.id, user.name, rows[0].id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'requirement_sheet', entityId: rows[0].id, action: 'customer_confirm',
+      actor: { id: user.id, name: user.name },
+      after: { status: 'confirmed', confirm_channel: channel, customer_name: customerName, signature_file_id: signatureFileId },
+    });
+    return { id: Number(rows[0].id), status: 'confirmed', revision: Number(rows[0].revision) };
+  });
+}
+
+async function assertRequirementConfirmed(db, projectId) {
+  const [rows] = await db.query(
+    'SELECT status, prescreen_status FROM project_requirement_sheets WHERE project_id = ? LIMIT 1', [projectId]
+  );
+  if (!rows.length || rows[0].status !== 'confirmed') {
+    fail('requirement_confirmation_required', 409);
+  }
+  if (rows[0].prescreen_status !== 'passed') fail('requirement_prescreen_required', 409);
+}
+
+// ---------------------------------------------------------------------------
+// 合规核查：产权归属与物业/业主书面许可留档
+// ---------------------------------------------------------------------------
+async function saveComplianceCheck(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CREATED, STATUS.SURVEYING, STATUS.SURVEYED]);
+  if (isEngineer(user)) assertAssignedRole(project, user, 'structural');
+  const ownershipType = ['owner', 'property', 'third_party', 'unknown'].includes(payload.ownership_type)
+    ? payload.ownership_type : 'unknown';
+  const needsPermission = payload.needs_permission ? 1 : 0;
+  const permissionStatus = ['none', 'pending', 'approved'].includes(payload.permission_status)
+    ? payload.permission_status : (needsPermission ? 'pending' : 'none');
+  const permissionFileId = Number(payload.permission_file_id) || null;
+  if (permissionStatus === 'approved' && !permissionFileId) badRequest('compliance_permission_file_required');
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_compliance_checks WHERE project_id = ? FOR UPDATE', [projectId]
+    );
+    const after = {
+      ownership_type: ownershipType, needs_permission: needsPermission,
+      permission_status: permissionStatus, permission_file_id: permissionFileId,
+      note: str(payload.note, { max: 500 }),
+    };
+    if (rows.length) {
+      await conn.query(
+        `UPDATE project_compliance_checks SET ownership_type = ?, needs_permission = ?, permission_status = ?,
+           permission_file_id = ?, note = ?, checked_by = ?, checked_by_name = ?, checked_at = NOW() WHERE id = ?`,
+        [after.ownership_type, after.needs_permission, after.permission_status, after.permission_file_id,
+          after.note, user.id, user.name, rows[0].id]
+      );
+    } else {
+      await conn.query(
+        `INSERT INTO project_compliance_checks
+           (project_id, ownership_type, needs_permission, permission_status, permission_file_id, note,
+            checked_by, checked_by_name, checked_at)
+         VALUES (?,?,?,?,?,?,?,?,NOW())`,
+        [projectId, after.ownership_type, after.needs_permission, after.permission_status,
+          after.permission_file_id, after.note, user.id, user.name]
+      );
+    }
+    await record(conn, {
+      module: 'project', entity: 'compliance_check', entityId: projectId, action: 'save',
+      actor: { id: user.id, name: user.name }, before: rows[0] || null, after,
+    });
+    return { project_id: Number(projectId), ...after };
+  });
+}
+
+async function assertComplianceChecked(db, projectId) {
+  const [rows] = await db.query(
+    'SELECT * FROM project_compliance_checks WHERE project_id = ? LIMIT 1', [projectId]
+  );
+  if (!rows.length) fail('compliance_check_required', 409);
+  const row = rows[0];
+  if (row.needs_permission && row.permission_status !== 'approved') {
+    fail('compliance_permission_required', 409, { permission_status: row.permission_status });
+  }
+}
+
+/** 勘测预约：门店代客户确认时间，工程师分别记录到场，改期后重新确认。 */
+async function saveSurveyAppointment(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CREATED, STATUS.SURVEYING]);
+  await assertRequirementConfirmed(db, projectId);
+  await stages.assertStageOpen(db, projectId, 'survey');
+  const scheduledAt = str(payload.scheduled_at, { required: true, max: 30, field: 'scheduled_at' });
+  if (Number.isNaN(Date.parse(scheduledAt))) badRequest('invalid_survey_appointment_time');
+  const remark = str(payload.remark, { max: 500 });
+  return withTransaction(db, async (conn) => {
+    const [existing] = await conn.query(
+      'SELECT * FROM project_survey_appointments WHERE project_id = ? LIMIT 1', [projectId]
+    );
+    if (existing.length) {
+      await conn.query(
+        `UPDATE project_survey_appointments SET scheduled_at = ?, status = 'scheduled', remark = ?,
+           customer_name = NULL, customer_confirmed_by = NULL, customer_confirmed_by_name = NULL,
+           customer_confirmed_at = NULL, structural_arrived_at = NULL, electrical_arrived_at = NULL,
+           reminder_sent_at = NULL WHERE id = ?`,
+        [scheduledAt, remark, existing[0].id]
+      );
+    } else {
+      await conn.query(
+        `INSERT INTO project_survey_appointments (project_id, scheduled_at, remark, created_by)
+         VALUES (?,?,?,?)`, [projectId, scheduledAt, remark, user.id]
+      );
+    }
+    await record(conn, {
+      module: 'project', entity: 'survey_appointment', entityId: projectId, action: 'schedule',
+      actor: { id: user.id, name: user.name }, before: existing[0] || null,
+      after: { scheduled_at: scheduledAt, remark },
+    });
+    return { project_id: Number(projectId), scheduled_at: scheduledAt, status: 'scheduled' };
+  });
+}
+
+async function confirmSurveyAppointment(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  const customerName = str(payload.customer_name, { max: 120 }) || project.customer_name;
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_survey_appointments WHERE project_id = ? FOR UPDATE', [projectId]
+    );
+    if (!rows.length) badRequest('survey_appointment_required');
+    await conn.query(
+      `UPDATE project_survey_appointments SET status = 'confirmed', customer_name = ?,
+         customer_confirmed_by = ?, customer_confirmed_by_name = ?, customer_confirmed_at = NOW() WHERE id = ?`,
+      [customerName, user.id, user.name, rows[0].id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'survey_appointment', entityId: rows[0].id, action: 'customer_confirm',
+      actor: { id: user.id, name: user.name }, after: { customer_name: customerName, status: 'confirmed' },
+    });
+    return { id: Number(rows[0].id), status: 'confirmed', customer_name: customerName };
+  });
+}
+
+async function arriveSurveyAppointment(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  let roleType = str(payload.role_type, { max: 20 });
+  if (isEngineer(user)) {
+    const assigned = (project.engineers || []).find((item) => Number(item.user_id) === Number(user.id));
+    const legacyRole = user.role === 'structural_engineer' ? 'structural' : 'electrical';
+    roleType = assigned ? assigned.role_type : legacyRole;
+    if (!assigned && Number(project.surveyor_id) !== Number(user.id)) fail('surveyor_forbidden', 403);
+  }
+  if (!['structural', 'electrical'].includes(roleType)) badRequest('invalid_engineer_role');
+  const column = roleType === 'structural' ? 'structural_arrived_at' : 'electrical_arrived_at';
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_survey_appointments WHERE project_id = ? FOR UPDATE', [projectId]
+    );
+    if (!rows.length) badRequest('survey_appointment_required');
+    await conn.query(
+      `UPDATE project_survey_appointments SET ${column} = NOW(), status = 'confirmed' WHERE id = ?`,
+      [rows[0].id]
+    );
+    const required = (project.engineers || []).map((item) => item.role_type);
+    const [updatedRows] = await conn.query(
+      'SELECT * FROM project_survey_appointments WHERE id = ? LIMIT 1', [rows[0].id]
+    );
+    const appointment = updatedRows[0];
+    const arrived = required.every((role) => appointment[`${role}_arrived_at`]);
+    if (required.length && arrived) {
+      await conn.query("UPDATE project_survey_appointments SET status = 'arrived' WHERE id = ?", [rows[0].id]);
+    }
+    await record(conn, {
+      module: 'project', entity: 'survey_appointment', entityId: rows[0].id, action: 'engineer_arrive',
+      actor: { id: user.id, name: user.name }, after: { role_type: roleType, status: arrived ? 'arrived' : 'confirmed' },
+    });
+    return { id: Number(rows[0].id), role_type: roleType, status: arrived ? 'arrived' : 'confirmed' };
+  });
+}
+
+/** 按装机容量从现有套餐中选择容量最接近、价格更低的套餐，生成客户确认记录。 */
+async function createSolutionRecommendation(conn, project, user) {
+  const [packages] = await conn.query(
+    "SELECT id, code, name, spec, sale_price FROM products WHERE product_type = 'package' AND status = 'active'"
+  );
+  if (!packages.length) return null;
+  const capacity = Number(project.capacity_kw || 0);
+  const ranked = packages.map((product) => {
+    const match = String(product.name || '').match(/(\d+(?:\.\d+)?)\s*kW/i)
+      || String(product.spec || '').match(/(\d+(?:\.\d+)?)\s*kW/i);
+    const packageCapacity = match ? Number(match[1]) : 0;
+    return {
+      ...product,
+      distance: packageCapacity > 0 ? Math.abs(packageCapacity - capacity) : Number.MAX_SAFE_INTEGER,
+    };
+  }).sort((a, b) => a.distance - b.distance || Number(a.sale_price) - Number(b.sale_price) || a.id - b.id);
+  const selected = ranked[0];
+  const reason = '按装机容量匹配最接近的套餐';
+  const [inserted] = await conn.query(
+    `INSERT INTO project_solution_confirmations
+       (project_id, product_id, product_code, product_name, capacity_kw, reason, created_by, created_by_name)
+     VALUES (?,?,?,?,?,?,?,?)`,
+    [project.id, selected.id, selected.code, selected.name, capacity, reason, user.id, user.name]
+  );
+  return {
+    id: Number(inserted.insertId), product_id: Number(selected.id), product_code: selected.code,
+    product_name: selected.name, status: 'pending', reason,
+  };
+}
+
+async function confirmSolution(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.SURVEYED, STATUS.QUOTED]);
+  const decision = payload.decision === 'rejected' ? 'rejected' : 'confirmed';
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_solution_confirmations WHERE project_id = ? ORDER BY id DESC LIMIT 1 FOR UPDATE',
+      [projectId]
+    );
+    if (!rows.length) badRequest('solution_recommendation_required');
+    const current = rows[0];
+    if (current.status === 'confirmed') fail('solution_already_confirmed', 409);
+    const productId = Number(payload.product_id || current.product_id);
+    if (!productId) badRequest('recommended_package_required');
+    const [products] = await conn.query(
+      "SELECT * FROM products WHERE id = ? AND product_type = 'package' AND status = 'active' LIMIT 1",
+      [productId]
+    );
+    if (!products.length) badRequest('recommended_package_not_found');
+    const product = products[0];
+    const customerName = str(payload.customer_name, { max: 120 }) || project.customer_name;
+    const remark = str(payload.remark, { max: 500 });
+    await conn.query(
+      `UPDATE project_solution_confirmations SET product_id = ?, product_code = ?, product_name = ?,
+         status = ?, customer_name = ?, confirmed_by = ?, confirmed_by_name = ?,
+         confirmed_at = IF(? = 'confirmed', NOW(), NULL), remark = ? WHERE id = ?`,
+      [product.id, product.code, product.name, decision, customerName, user.id, user.name,
+        decision, remark, current.id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'solution_confirmation', entityId: current.id, action: decision,
+      actor: { id: user.id, name: user.name }, before: current,
+      after: { product_id: product.id, status: decision, customer_name: customerName, remark },
+    });
+    return {
+      id: Number(current.id), status: decision, product_id: Number(product.id),
+      product_code: product.code, product_name: product.name,
+    };
+  });
+}
+
+/** 每小时由应用调度；先用提醒时间原子占位，避免多 worker 重复通知。 */
+async function sendSurveyAppointmentReminders(app) {
+  const [rows] = await app.db.query(
+    `SELECT a.*, p.project_no, p.customer_name AS project_customer_name, p.store_id
+     FROM project_survey_appointments a JOIN projects p ON p.id = a.project_id
+     WHERE DATE(a.scheduled_at) = DATE_ADD(CURDATE(), INTERVAL 1 DAY)
+       AND a.reminder_sent_at IS NULL AND a.status IN ('scheduled', 'confirmed')`
+  );
+  if (!rows.length) return { sent: 0 };
+  const notificationService = require('../notification/service');
+  let sent = 0;
+  for (const appointment of rows) {
+    const [claimed] = await app.db.query(
+      'UPDATE project_survey_appointments SET reminder_sent_at = NOW() WHERE id = ? AND reminder_sent_at IS NULL',
+      [appointment.id]
+    );
+    if (!claimed.affectedRows) continue;
+    const [engineers] = await app.db.query(
+      'SELECT user_id FROM project_engineers WHERE project_id = ?', [appointment.project_id]
+    );
+    await notificationService.dispatch(app, {
+      userIds: engineers.map((item) => item.user_id), roles: ['store_manager'], storeId: appointment.store_id,
+      title: `明日勘测提醒：${appointment.project_no}`,
+      content: `客户 ${appointment.project_customer_name} 的勘测预约时间为 ${appointment.scheduled_at}，请确认客户及电气/结构工程师到场安排。`,
+      type: 'project', bizType: 'survey_appointment', bizId: appointment.id,
+    });
+    sent += 1;
+  }
+  return { sent };
+}
+
 async function saveSurvey(db, projectId, payload, user) {
   const project = await getProject(db, projectId, user);
   assertStatus(project, [STATUS.CREATED, STATUS.SURVEYING]);
@@ -2500,11 +2971,20 @@ async function saveSurvey(db, projectId, payload, user) {
 
     const [existing] = await conn.query('SELECT * FROM surveys WHERE project_id = ? LIMIT 1', [projectId]);
     const photoIds = JSON.stringify(Array.isArray(payload.photo_ids) ? payload.photo_ids : []);
+    // 场地类型：屋顶电站沿用屋顶字段，地面电站填写土地性质、基础形式与并网点距离
+    const siteType = ['roof', 'ground', 'other'].includes(payload.site_type)
+      ? payload.site_type : (existing[0]?.site_type || 'roof');
+    const gridDistance = payload.grid_distance === null || payload.grid_distance === undefined
+      || payload.grid_distance === '' ? null : money(payload.grid_distance, 0);
     const common = [
+      ['site_type', siteType],
       ['survey_date', str(payload.survey_date, { max: 20 })],
       ['roof_type', str(payload.roof_type, { max: 40 })],
       ['roof_area', money(payload.roof_area, 0)],
       ['roof_condition', str(payload.roof_condition, { max: 255 })],
+      ['land_type', str(payload.land_type, { max: 80 })],
+      ['foundation_type', str(payload.foundation_type, { max: 80 })],
+      ['grid_distance', gridDistance],
       ['grid_phase', str(payload.grid_phase, { max: 20 })],
       ['meter_no', str(payload.meter_no, { max: 80 })],
       ['remarks', str(payload.remarks, { max: 1000 })],
@@ -2566,21 +3046,26 @@ async function saveSurvey(db, projectId, payload, user) {
 async function submitSurvey(db, projectId, user) {
   const project = await getProject(db, projectId, user);
   assertStatus(project, [STATUS.SURVEYING]);
+  await stages.assertStageOpen(db, projectId, 'survey');
   if (isEngineer(user)) {
     const assigned = await isAssignedEngineer(db, projectId, user.id)
       || Number(project.surveyor_id) === Number(user.id);
     if (!assigned) fail('surveyor_forbidden', 403);
   }
+  // 勘测提交前必须完成产权/物业许可合规留档
+  await assertComplianceChecked(db, projectId);
   return withTransaction(db, async (conn) => {
     const [rows] = await conn.query('SELECT * FROM surveys WHERE project_id = ? LIMIT 1', [projectId]);
     if (!rows.length) badRequest('survey_required');
     await conn.query("UPDATE surveys SET status = 'submitted', submitted_at = NOW() WHERE id = ?", [rows[0].id]);
     await conn.query('UPDATE projects SET status = ? WHERE id = ?', [STATUS.SURVEYED, projectId]);
+    const solution = await createSolutionRecommendation(conn, project, user);
     await record(conn, {
       module: 'project', entity: 'survey', entityId: rows[0].id, action: 'submit',
-      actor: { id: user.id, name: user.name }, after: { status: 'submitted' },
+      actor: { id: user.id, name: user.name },
+      after: { status: 'submitted', solution_confirmation_id: solution ? solution.id : null },
     });
-    return { project_status: STATUS.SURVEYED };
+    return { project_status: STATUS.SURVEYED, solution_confirmation: solution };
   });
 }
 
@@ -2602,6 +3087,7 @@ function normalizePaymentTerms(value, finalAmount) {
 async function createQuote(db, projectId, payload, user) {
   const project = await getProject(db, projectId, user);
   assertStatus(project, [STATUS.SURVEYED, STATUS.QUOTED]);
+  await stages.assertStageOpen(db, projectId, 'quote_contract');
   const items = Array.isArray(payload.items) ? payload.items : [];
   if (!items.length) badRequest('quote_items_required');
   for (const item of items) {
@@ -2778,22 +3264,42 @@ async function approvedStructuralQuoteItems(db, projectId) {
   }));
 }
 
-/** 电气工程师录入的交/直流线缆长度，按产品主数据单价生成方案报价明细。 */
+/** 已审批电气 BOM/人天与勘测线缆统一并入方案报价；同产品以完整 BOM 为准。 */
 async function electricalQuoteItems(db, projectId) {
+  const [bomItems] = await db.query(
+    `SELECT qi.* FROM electrical_quote_items qi
+     JOIN electrical_quotes eq ON eq.id = qi.electrical_quote_id
+     WHERE eq.project_id = ? AND eq.status = 'approved' ORDER BY qi.sort, qi.id`, [projectId]
+  );
+  const bomProductIds = new Set(bomItems.map((item) => Number(item.product_id)).filter(Boolean));
+  const approvedItems = bomItems.map((item) => ({
+    product_id: item.product_id ? Number(item.product_id) : null,
+    item_type: `electrical_${item.item_type}`,
+    product_code: '',
+    product_name: item.name,
+    spec: item.spec || item.name,
+    unit: item.unit || '',
+    qty: Number(item.qty),
+    unit_price: Number(item.unit_price),
+    amount: Number(item.amount),
+    electrical: true,
+    electrical_quote_id: Number(item.electrical_quote_id),
+  }));
+
   const [surveys] = await db.query('SELECT * FROM surveys WHERE project_id = ? LIMIT 1', [projectId]);
-  if (!surveys.length) return [];
+  if (!surveys.length) return approvedItems;
   const survey = surveys[0];
   const lines = [
-    { key: 'dc', label: '直流线缆', productId: survey.dc_cable_product_id, length: survey.dc_cable_length },
-    { key: 'ac', label: '交流线缆', productId: survey.ac_cable_product_id, length: survey.ac_cable_length },
-  ].filter((line) => line.productId && Number(line.length) > 0);
-  if (!lines.length) return [];
+    { key: 'dc', productId: survey.dc_cable_product_id, length: survey.dc_cable_length },
+    { key: 'ac', productId: survey.ac_cable_product_id, length: survey.ac_cable_length },
+  ].filter((line) => line.productId && Number(line.length) > 0 && !bomProductIds.has(Number(line.productId)));
+  if (!lines.length) return approvedItems;
   const ids = [...new Set(lines.map((line) => Number(line.productId)))];
   const [products] = await db.query(
     `SELECT * FROM products WHERE id IN (${ids.map(() => '?').join(',')}) AND status = 'active'`, ids
   );
   const productMap = new Map(products.map((product) => [Number(product.id), product]));
-  return lines.filter((line) => productMap.has(Number(line.productId))).map((line) => {
+  const cableItems = lines.filter((line) => productMap.has(Number(line.productId))).map((line) => {
     const product = productMap.get(Number(line.productId));
     const qtyValue = Number(line.length);
     const unitPrice = Number(product.sale_price);
@@ -2810,6 +3316,7 @@ async function electricalQuoteItems(db, projectId) {
       electrical: true,
     };
   });
+  return approvedItems.concat(cableItems);
 }
 
 async function getStructuralQuote(db, projectId, user) {
@@ -2997,11 +3504,196 @@ async function reviewStructuralQuote(db, projectId, approve, payload, user) {
 }
 
 // ---------------------------------------------------------------------------
+// 电气工程报价（完整 BOM + 人天）
+// ---------------------------------------------------------------------------
+function assertElectricalEditor(project, user) {
+  if (user.role === 'admin') return;
+  const assigned = (project.engineers || []).some(
+    (item) => Number(item.user_id) === Number(user.id) && item.role_type === 'electrical'
+  );
+  if (user.role !== 'electrical_engineer' || !assigned) fail('electrical_quote_edit_forbidden', 403);
+}
+
+async function getElectricalQuote(db, projectId, user) {
+  await getProject(db, projectId, user);
+  const [rows] = await db.query('SELECT * FROM electrical_quotes WHERE project_id = ? LIMIT 1', [projectId]);
+  if (!rows.length) return { project_id: Number(projectId), status: 'draft', version: 0, total_amount: 0, items: [] };
+  const [items] = await db.query(
+    'SELECT * FROM electrical_quote_items WHERE electrical_quote_id = ? ORDER BY sort, id', [rows[0].id]
+  );
+  return { ...rows[0], items };
+}
+
+async function saveElectricalQuote(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertElectricalEditor(project, user);
+  assertStatus(project, STRUCTURAL_EDIT_STATUS);
+  await stages.assertStageOpen(db, projectId, 'quote_contract');
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  const normalized = items.map(normalizeStructuralItem);
+  const total = Math.round(normalized.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
+  const remark = str(payload.remark, { max: 500 });
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM electrical_quotes WHERE project_id = ? FOR UPDATE', [projectId]);
+    let quoteId;
+    if (rows.length) {
+      quoteId = rows[0].id;
+      await conn.query(
+        `UPDATE electrical_quotes SET status = 'draft', version = version + 1, total_amount = ?, remark = ?,
+           merged_quote_id = NULL, submitted_by = NULL, submitted_by_name = NULL, submitted_at = NULL,
+           reviewed_by = NULL, reviewed_by_name = NULL, reviewed_at = NULL, review_remark = NULL, updated_by = ?
+         WHERE id = ?`, [total, remark, user.id, quoteId]
+      );
+      await conn.query('DELETE FROM electrical_quote_items WHERE electrical_quote_id = ?', [quoteId]);
+    } else {
+      const [inserted] = await conn.query(
+        `INSERT INTO electrical_quotes (project_id, status, version, total_amount, remark, created_by, updated_by)
+         VALUES (?, 'draft', 1, ?, ?, ?, ?)`, [projectId, total, remark, user.id, user.id]
+      );
+      quoteId = inserted.insertId;
+    }
+    for (const item of normalized) {
+      await conn.query(
+        `INSERT INTO electrical_quote_items
+           (electrical_quote_id, item_type, name, spec, unit, qty, unit_price, amount, product_id, remark, sort)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        [quoteId, item.item_type, item.name, item.spec, item.unit, item.qty, item.unit_price,
+          item.amount, item.product_id, item.remark, item.sort]
+      );
+    }
+    await record(conn, {
+      module: 'project', entity: 'electrical_quote', entityId: quoteId, action: 'save',
+      actor: { id: user.id, name: user.name },
+      after: { project_id: Number(projectId), total_amount: total, item_count: normalized.length, status: 'draft' },
+    });
+    return getElectricalQuote(conn, projectId, user);
+  });
+}
+
+async function submitElectricalQuote(db, projectId, user) {
+  const project = await getProject(db, projectId, user);
+  assertElectricalEditor(project, user);
+  assertStatus(project, STRUCTURAL_EDIT_STATUS);
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM electrical_quotes WHERE project_id = ? FOR UPDATE', [projectId]);
+    if (!rows.length) badRequest('electrical_quote_required');
+    if (!['draft', 'rejected'].includes(rows[0].status)) fail('electrical_quote_not_submittable', 409);
+    const [[{ total }]] = await conn.query(
+      'SELECT COUNT(*) AS total FROM electrical_quote_items WHERE electrical_quote_id = ?', [rows[0].id]
+    );
+    if (!Number(total)) badRequest('electrical_quote_items_required');
+    await conn.query(
+      `UPDATE electrical_quotes SET status = 'pending', submitted_by = ?, submitted_by_name = ?,
+         submitted_at = NOW(), reviewed_by = NULL, reviewed_by_name = NULL, reviewed_at = NULL, review_remark = NULL
+       WHERE id = ?`, [user.id, user.name, rows[0].id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'electrical_quote', entityId: rows[0].id, action: 'submit',
+      actor: { id: user.id, name: user.name }, after: { status: 'pending' },
+    });
+    return { id: Number(rows[0].id), status: 'pending' };
+  });
+}
+
+async function reviewElectricalQuote(db, projectId, approve, payload, user) {
+  const project = await getProject(db, projectId, user);
+  const remark = str(payload.remark, { max: 500 });
+  if (approve) assertStatus(project, [STATUS.SURVEYED, STATUS.QUOTED]);
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM electrical_quotes WHERE project_id = ? FOR UPDATE', [projectId]);
+    if (!rows.length) notFound('electrical_quote_not_found');
+    const quote = rows[0];
+    if (quote.status !== 'pending') fail('electrical_quote_not_pending', 409);
+    if (!approve) {
+      await conn.query(
+        `UPDATE electrical_quotes SET status = 'rejected', reviewed_by = ?, reviewed_by_name = ?,
+           reviewed_at = NOW(), review_remark = ? WHERE id = ?`,
+        [user.id, user.name, remark || null, quote.id]
+      );
+      await record(conn, {
+        module: 'project', entity: 'electrical_quote', entityId: quote.id, action: 'reject',
+        actor: { id: user.id, name: user.name }, before: { status: 'pending' },
+        after: { status: 'rejected', remark: remark || null },
+      });
+      return { id: Number(quote.id), status: 'rejected' };
+    }
+
+    const [latestRows] = await conn.query(
+      'SELECT * FROM quotes WHERE project_id = ? ORDER BY version DESC, id DESC LIMIT 1', [projectId]
+    );
+    const latest = latestRows[0] || null;
+    let baseItems = [];
+    if (latest) {
+      if (Array.isArray(latest.items)) baseItems = latest.items;
+      else {
+        try { baseItems = JSON.parse(latest.items || '[]'); } catch { baseItems = []; }
+      }
+    }
+    await conn.query(
+      `UPDATE electrical_quotes SET status = 'approved', reviewed_by = ?, reviewed_by_name = ?,
+         reviewed_at = NOW(), review_remark = ? WHERE id = ?`,
+      [user.id, user.name, remark || null, quote.id]
+    );
+    const structuralItems = await approvedStructuralQuoteItems(conn, projectId);
+    const electricalItems = await electricalQuoteItems(conn, projectId);
+    const merged = baseItems.filter((item) => !item.structural && !item.electrical)
+      .concat(structuralItems, electricalItems);
+    const total = Math.round(merged.reduce((sum, item) => sum + Number(item.amount || 0), 0) * 100) / 100;
+    const discount = latest ? Number(latest.discount_amount || 0) : 0;
+    const finalAmount = Math.max(0, Math.round((total - discount) * 100) / 100);
+    const [[{ version }]] = await conn.query(
+      'SELECT COALESCE(MAX(version), 0) AS version FROM quotes WHERE project_id = ?', [projectId]
+    );
+    const quoteNo = await nextCode(conn, 'quote', 'QT', { period: monthPeriod(), separator: '-', width: 4 });
+    await conn.query("UPDATE quotes SET status = 'rejected' WHERE project_id = ? AND status = 'pending'", [projectId]);
+    const [inserted] = await conn.query(
+      `INSERT INTO quotes (project_id, quote_no, version, items, total_amount, discount_amount, final_amount,
+         status, remark, payment_terms, created_by)
+       VALUES (?,?,?,?,?,?,?,'pending',?,?,?)`,
+      [projectId, quoteNo, Number(version) + 1, JSON.stringify(merged), total, discount, finalAmount,
+        remark || '含电气工程报价', latest ? latest.payment_terms : null, user.id]
+    );
+    await conn.query('UPDATE projects SET status = ? WHERE id = ?', [STATUS.QUOTED, projectId]);
+    await conn.query('UPDATE electrical_quotes SET merged_quote_id = ? WHERE id = ?', [inserted.insertId, quote.id]);
+    await record(conn, {
+      module: 'project', entity: 'electrical_quote', entityId: quote.id, action: 'approve',
+      actor: { id: user.id, name: user.name }, before: { status: 'pending' },
+      after: { status: 'approved', merged_quote_id: inserted.insertId, quote_no: quoteNo, final_amount: finalAmount },
+    });
+    return {
+      id: Number(quote.id), status: 'approved', merged_quote_id: Number(inserted.insertId),
+      quote_no: quoteNo, version: Number(version) + 1, final_amount: finalAmount,
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
 // 合同 + 收款计划
 // ---------------------------------------------------------------------------
+async function createContractPaymentPlans(conn, projectId, contractId, amount, depositRatio) {
+  const ratios = [
+    { name: '定金', ratio: depositRatio },
+    { name: '进度款', ratio: Math.round((100 - depositRatio) * 0.7 * 100) / 100 },
+    { name: '尾款', ratio: Math.round((100 - depositRatio) * 0.3 * 100) / 100 },
+  ];
+  const planRows = [];
+  for (let index = 0; index < ratios.length; index += 1) {
+    const planAmount = Math.round(amount * ratios[index].ratio) / 100;
+    const [plan] = await conn.query(
+      `INSERT INTO payment_plans (project_id, contract_id, seq, name, ratio, amount, due_date, status)
+       VALUES (?,?,?,?,?,?,DATE_ADD(CURDATE(), INTERVAL ? DAY),'pending')`,
+      [projectId, contractId, index + 1, ratios[index].name, ratios[index].ratio, planAmount, (index + 1) * 15]
+    );
+    planRows.push({ id: plan.insertId, name: ratios[index].name, ratio: ratios[index].ratio, amount: planAmount });
+  }
+  return planRows;
+}
+
+/** 创建合同草稿；客户签字与公司盖章完成后才生效并生成收款计划。 */
 async function signContract(db, projectId, payload, user) {
   const project = await getProject(db, projectId, user);
   assertStatus(project, [STATUS.QUOTED]);
+  await stages.assertStageOpen(db, projectId, 'quote_contract');
   const [approved] = await db.query(
     "SELECT * FROM quotes WHERE project_id = ? AND status = 'approved' ORDER BY id DESC LIMIT 1", [projectId]
   );
@@ -3009,87 +3701,328 @@ async function signContract(db, projectId, payload, user) {
   if (amount <= 0) badRequest('contract_amount_required');
   const depositRatio = money(payload.deposit_ratio, 30);
   if (depositRatio <= 0 || depositRatio >= 100) badRequest('invalid_deposit_ratio');
+  const changeClause = str(payload.change_clause, { required: true, max: 2000, field: 'change_clause' });
+  const [solutions] = await db.query(
+    'SELECT status FROM project_solution_confirmations WHERE project_id = ? ORDER BY id DESC LIMIT 1', [projectId]
+  );
+  if (solutions.length && solutions[0].status !== 'confirmed') fail('solution_confirmation_required', 409);
+  // 对外承诺工期前，必须由施工组长确认班组排期可用
+  const [preparations] = await db.query(
+    'SELECT schedule_confirmed_at FROM project_construction_preparations WHERE project_id = ? LIMIT 1', [projectId]
+  );
+  if (!preparations.length || !preparations[0].schedule_confirmed_at) {
+    fail('construction_schedule_confirmation_required', 409);
+  }
 
   return withTransaction(db, async (conn) => {
     const [existing] = await conn.query('SELECT id FROM contracts WHERE project_id = ? LIMIT 1', [projectId]);
     if (existing.length) fail('contract_exists', 409);
     const contractNo = await nextCode(conn, 'contract', 'CT', { period: monthPeriod(), separator: '-', width: 4 });
     const [inserted] = await conn.query(
-      `INSERT INTO contracts (project_id, contract_no, amount, deposit_ratio, signed_at, file_id, status, created_by)
-       VALUES (?,?,?,?,?,?,?,?)`,
-      [projectId, contractNo, amount, depositRatio, str(payload.signed_at, { max: 20 }) || today(),
-        payload.file_id || null, 'signed', user.id]
+      `INSERT INTO contracts (project_id, contract_no, amount, deposit_ratio, file_id, status, change_clause, created_by)
+       VALUES (?,?,?,?,?,'pending_customer',?,?)`,
+      [projectId, contractNo, amount, depositRatio, payload.file_id || null, changeClause, user.id]
     );
-    const ratios = [
-      { name: '定金', ratio: depositRatio },
-      { name: '进度款', ratio: Math.round((100 - depositRatio) * 0.7 * 100) / 100 },
-      { name: '尾款', ratio: Math.round((100 - depositRatio) * 0.3 * 100) / 100 },
-    ];
-    const planRows = [];
-    for (let index = 0; index < ratios.length; index += 1) {
-      const planAmount = Math.round(amount * ratios[index].ratio) / 100;
-      const [plan] = await conn.query(
-        `INSERT INTO payment_plans (project_id, contract_id, seq, name, ratio, amount, due_date, status)
-         VALUES (?,?,?,?,?,?,DATE_ADD(CURDATE(), INTERVAL ? DAY),'pending')`,
-        [projectId, inserted.insertId, index + 1, ratios[index].name, ratios[index].ratio, planAmount, (index + 1) * 15]
-      );
-      planRows.push({ id: plan.insertId, name: ratios[index].name, ratio: ratios[index].ratio, amount: planAmount });
-    }
-    await conn.query('UPDATE projects SET contract_amount = ?, status = ? WHERE id = ?', [amount, STATUS.CONTRACTED, projectId]);
     await record(conn, {
-      module: 'project', entity: 'contract', entityId: inserted.insertId, action: 'sign',
-      actor: { id: user.id, name: user.name }, after: { contract_no: contractNo, amount, deposit_ratio: depositRatio },
+      module: 'project', entity: 'contract', entityId: inserted.insertId, action: 'create_draft',
+      actor: { id: user.id, name: user.name },
+      after: {
+        contract_no: contractNo, amount, deposit_ratio: depositRatio,
+        status: 'pending_customer', change_clause: changeClause,
+      },
     });
-    return { id: inserted.insertId, contract_no: contractNo, amount, plans: planRows, project_status: STATUS.CONTRACTED };
+    return {
+      id: inserted.insertId, contract_no: contractNo, amount,
+      status: 'pending_customer', project_status: STATUS.QUOTED,
+    };
+  });
+}
+
+async function confirmContract(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.QUOTED]);
+  const signatureFileId = Number(payload.customer_signature_file_id);
+  if (!signatureFileId) badRequest('customer_signature_required');
+  const customerName = str(payload.customer_name, { max: 120 }) || project.customer_name;
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM contracts WHERE project_id = ? FOR UPDATE', [projectId]);
+    if (!rows.length) badRequest('contract_required');
+    if (rows[0].status !== 'pending_customer') fail('contract_not_pending_customer', 409);
+    await conn.query(
+      `UPDATE contracts SET status = 'pending_stamp', customer_confirmed_by = ?, customer_confirmed_by_name = ?,
+         customer_confirmed_at = NOW(), customer_signature_file_id = ? WHERE id = ?`,
+      [user.id, user.name, signatureFileId, rows[0].id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'contract', entityId: rows[0].id, action: 'customer_sign',
+      actor: { id: user.id, name: user.name }, before: rows[0],
+      after: { status: 'pending_stamp', customer_name: customerName, customer_signature_file_id: signatureFileId },
+    });
+    return { id: Number(rows[0].id), status: 'pending_stamp', customer_name: customerName };
+  });
+}
+
+async function stampContract(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.QUOTED]);
+  const stampFileId = Number(payload.company_stamp_file_id);
+  if (!stampFileId) badRequest('company_stamp_required');
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM contracts WHERE project_id = ? FOR UPDATE', [projectId]);
+    if (!rows.length) badRequest('contract_required');
+    const contract = rows[0];
+    if (contract.status !== 'pending_stamp') fail('contract_not_pending_stamp', 409);
+    if (!contract.customer_signature_file_id) badRequest('customer_signature_required');
+    const signedAt = str(payload.signed_at, { max: 20 }) || today();
+    await conn.query(
+      `UPDATE contracts SET status = 'signed', signed_at = ?, company_stamped_by = ?, company_stamped_by_name = ?,
+         company_stamped_at = NOW(), company_stamp_file_id = ? WHERE id = ?`,
+      [signedAt, user.id, user.name, stampFileId, contract.id]
+    );
+    const plans = await createContractPaymentPlans(
+      conn, projectId, contract.id, Number(contract.amount), Number(contract.deposit_ratio)
+    );
+    await conn.query(
+      'UPDATE projects SET contract_amount = ?, status = ? WHERE id = ?',
+      [contract.amount, STATUS.CONTRACTED, projectId]
+    );
+    await record(conn, {
+      module: 'project', entity: 'contract', entityId: contract.id, action: 'company_stamp',
+      actor: { id: user.id, name: user.name }, before: contract,
+      after: { status: 'signed', signed_at: signedAt, company_stamp_file_id: stampFileId },
+    });
+    return {
+      id: Number(contract.id), contract_no: contract.contract_no, amount: Number(contract.amount),
+      status: 'signed', plans, project_status: STATUS.CONTRACTED,
+    };
   });
 }
 
 // ---------------------------------------------------------------------------
 // 施工
 // ---------------------------------------------------------------------------
-async function startConstruction(db, projectId, payload, user) {
-  const project = await getProject(db, projectId, user);
-  assertStatus(project, [STATUS.CONTRACTED, STATUS.MATERIAL_ISSUED]);
-
-  let captainId = payload.captain_user_id ? Number(payload.captain_user_id) : null;
+async function resolveConstructionCaptain(db, payload, project) {
+  let captainId = Number(payload.captain_user_id || project.captain_user_id) || null;
   let captainName = null;
-  const crewId = payload.crew_id ? Number(payload.crew_id) : null;
-  if (crewId) {
+  const crewId = Number(payload.crew_id || project.crew_id) || null;
+  if (crewId && Number(payload.crew_id || 0) !== Number(project.crew_id || 0)) {
     const [crews] = await db.query('SELECT * FROM crews WHERE id = ? LIMIT 1', [crewId]);
     if (!crews.length) badRequest('crew_not_found');
-    if (!captainId) captainId = crews[0].captain_user_id;
+    if (!payload.captain_user_id) captainId = crews[0].captain_user_id;
     captainName = crews[0].leader_name;
   }
-  if (captainId) {
-    const [users] = await db.query("SELECT * FROM users WHERE id = ? AND role = 'construction_captain' LIMIT 1", [captainId]);
-    if (!users.length) badRequest('captain_not_found');
-    captainName = users[0].name;
-  } else {
-    badRequest('captain_required');
-  }
+  if (!captainId) badRequest('captain_required');
+  const [users] = await db.query(
+    "SELECT * FROM users WHERE id = ? AND role = 'construction_captain' AND status = 'active' LIMIT 1",
+    [captainId]
+  );
+  if (!users.length) badRequest('captain_not_found');
+  captainName = users[0].name;
+  return { captainId, captainName, crewId };
+}
 
+// ---------------------------------------------------------------------------
+// 收款节点确认（预付款、二期款、全款）
+// ---------------------------------------------------------------------------
+/** 读取项目三期收款计划及到账状态，供领料/出库/开工门禁复用。 */
+async function getPaymentGate(db, projectId) {
+  const [plans] = await db.query('SELECT * FROM payment_plans WHERE project_id = ? ORDER BY seq', [projectId]);
+  const pick = (seq, name) => plans.find((plan) => Number(plan.seq) === seq || plan.name === name) || null;
+  const paid = (plan) => Boolean(plan)
+    && (plan.status === 'paid' || Number(plan.received_amount || 0) + 0.001 >= Number(plan.amount || 0));
+  const deposit = pick(1, '定金');
+  const progress = pick(2, '进度款');
+  const final = pick(3, '尾款');
+  return {
+    plans, deposit, progress, final,
+    deposit_paid: paid(deposit), progress_paid: paid(progress), final_paid: paid(final),
+    all_paid: plans.length > 0 && plans.every((plan) => paid(plan)),
+  };
+}
+
+/** 管理人员确认某期款已到账：以财务应收实收金额为准，也可在确认时录入实收金额。 */
+async function confirmPaymentPlan(db, projectId, planId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [
+    STATUS.CONTRACTED, STATUS.MATERIAL_ISSUED, STATUS.CONSTRUCTING,
+    STATUS.CONSTRUCTED, STATUS.ACCEPTED, STATUS.GRID_CONNECTED,
+  ]);
   return withTransaction(db, async (conn) => {
-    const [existing] = await conn.query('SELECT id FROM constructions WHERE project_id = ? LIMIT 1', [projectId]);
+    const [rows] = await conn.query(
+      'SELECT * FROM payment_plans WHERE id = ? AND project_id = ? FOR UPDATE', [planId, projectId]
+    );
+    if (!rows.length) notFound('payment_plan_not_found');
+    const plan = rows[0];
+    const [receivables] = await conn.query(
+      "SELECT * FROM receivables WHERE source_type = 'payment_plan' AND source_id = ? LIMIT 1", [plan.id]
+    );
+    const receivableReceived = receivables.length ? Number(receivables[0].received_amount || 0) : 0;
+    const received = Math.max(
+      Number(plan.received_amount || 0), receivableReceived, money(payload.received_amount, 0)
+    );
+    if (received + 0.001 < Number(plan.amount)) {
+      fail('payment_not_received', 409, {
+        payment_plan_id: Number(plan.id), amount: Number(plan.amount), received_amount: received,
+      });
+    }
+    await conn.query(
+      `UPDATE payment_plans SET received_amount = ?, status = 'paid', paid_at = COALESCE(paid_at, NOW()),
+         confirmed_by = ?, confirmed_by_name = ?, confirmed_at = NOW() WHERE id = ?`,
+      [received, user.id, user.name, plan.id]
+    );
+    if (receivables.length && receivables[0].status !== 'paid') {
+      await conn.query(
+        "UPDATE receivables SET received_amount = ?, status = 'paid' WHERE id = ?",
+        [received, receivables[0].id]
+      );
+    }
+    await record(conn, {
+      module: 'project', entity: 'payment_plan', entityId: plan.id, action: 'confirm_paid',
+      actor: { id: user.id, name: user.name }, before: plan,
+      after: { name: plan.name, amount: Number(plan.amount), received_amount: received, status: 'paid' },
+    });
+    return { id: Number(plan.id), name: plan.name, status: 'paid', received_amount: received };
+  });
+}
+
+/** 指派队长：供工程师交底和队长确认；此操作不改变项目主状态。 */
+async function assignConstruction(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.SURVEYED, STATUS.QUOTED, STATUS.CONTRACTED, STATUS.MATERIAL_ISSUED]);
+  const { captainId, captainName, crewId } = await resolveConstructionCaptain(db, payload, project);
+  return withTransaction(db, async (conn) => {
+    const [existing] = await conn.query('SELECT * FROM constructions WHERE project_id = ? FOR UPDATE', [projectId]);
+    if (existing.length && existing[0].status !== 'pending') fail('construction_already_started', 409);
     if (existing.length) {
       await conn.query(
-        `UPDATE constructions SET captain_user_id = ?, captain_name = ?, crew_id = ?, start_date = ?, status = 'in_progress'
-         WHERE project_id = ?`,
-        [captainId, captainName, crewId, str(payload.start_date, { max: 20 }) || today(), projectId]
+        'UPDATE constructions SET captain_user_id = ?, captain_name = ?, crew_id = ? WHERE project_id = ?',
+        [captainId, captainName, crewId, projectId]
       );
     } else {
       await conn.query(
-        `INSERT INTO constructions (project_id, captain_user_id, captain_name, crew_id, start_date, progress, status)
-         VALUES (?,?,?,?,?,0,'in_progress')`,
-        [projectId, captainId, captainName, crewId, str(payload.start_date, { max: 20 }) || today()]
+        `INSERT INTO constructions (project_id, captain_user_id, captain_name, crew_id, progress, status)
+         VALUES (?,?,?,?,0,'pending')`, [projectId, captainId, captainName, crewId]
       );
     }
+    await conn.query(
+      'UPDATE projects SET captain_user_id = ?, captain_name = ?, crew_id = ? WHERE id = ?',
+      [captainId, captainName, crewId, projectId]
+    );
+    const [preparations] = await conn.query(
+      'SELECT * FROM project_construction_preparations WHERE project_id = ? LIMIT 1', [projectId]
+    );
+    if (preparations.length) {
+      const preparationStatus = preparationComplete(project, preparations[0]) ? 'ready' : 'draft';
+      const captainChanged = Number(project.captain_user_id) !== Number(captainId);
+      await conn.query(
+        `UPDATE project_construction_preparations SET captain_confirmed_by = NULL,
+           captain_confirmed_by_name = NULL, captain_confirmed_at = NULL, status = ? WHERE project_id = ?`,
+        [preparationStatus, projectId]
+      );
+      if (captainChanged) {
+        // 换队长后原排期承诺失效，需新队长重新确认工期
+        await conn.query(
+          `UPDATE project_construction_preparations SET schedule_confirmed_by = NULL,
+             schedule_confirmed_by_name = NULL, schedule_confirmed_at = NULL WHERE project_id = ?`,
+          [projectId]
+        );
+      }
+    }
+    await record(conn, {
+      module: 'project', entity: 'construction', entityId: projectId, action: 'assign',
+      actor: { id: user.id, name: user.name },
+      after: { captain_user_id: captainId, captain_name: captainName, crew_id: crewId, status: 'pending' },
+    });
+    return { captain_user_id: captainId, captain_name: captainName, status: 'pending' };
+  });
+}
+
+/** 施工组长确认班组排期：结构工程师建议工期经队长确认后才可对外承诺。 */
+async function confirmConstructionSchedule(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.SURVEYED, STATUS.QUOTED, STATUS.CONTRACTED, STATUS.MATERIAL_ISSUED]);
+  if (user.role !== 'construction_captain'
+    || Number(project.captain_user_id) !== Number(user.id)) fail('captain_forbidden', 403);
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_construction_preparations WHERE project_id = ? FOR UPDATE', [projectId]
+    );
+    const current = rows[0] || null;
+    const committedDays = Number(payload.committed_days || current?.estimated_days || 0);
+    if (!Number.isInteger(committedDays) || committedDays <= 0) badRequest('invalid_committed_days');
+    if (!current || !Number(current.estimated_days)) {
+      fail('construction_estimated_days_required', 409);
+    }
+    if (current) {
+      await conn.query(
+        `UPDATE project_construction_preparations SET committed_days = ?, schedule_confirmed_by = ?,
+           schedule_confirmed_by_name = ?, schedule_confirmed_at = NOW() WHERE id = ?`,
+        [committedDays, user.id, user.name, current.id]
+      );
+    }
+    await record(conn, {
+      module: 'project', entity: 'construction_preparation', entityId: projectId, action: 'captain_schedule_confirm',
+      actor: { id: user.id, name: user.name },
+      after: { committed_days: committedDays, estimated_days: Number(current.estimated_days) },
+    });
+    return { project_id: Number(projectId), committed_days: committedDays, schedule_confirmed: true };
+  });
+}
+
+async function startConstruction(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CONTRACTED, STATUS.MATERIAL_ISSUED]);
+  await stages.assertStageOpen(db, projectId, 'construction');
+  const [plans] = await db.query(
+    "SELECT * FROM payment_plans WHERE project_id = ? AND (seq = 2 OR name = '进度款') ORDER BY seq LIMIT 1",
+    [projectId]
+  );
+  if (!plans.length) fail('progress_payment_plan_required', 409);
+  const progressPlan = plans[0];
+  const progressPaid = progressPlan.status === 'paid'
+    || Number(progressPlan.received_amount || 0) + 0.001 >= Number(progressPlan.amount || 0);
+  if (!progressPaid) {
+    fail('progress_payment_required', 409, {
+      payment_plan_id: Number(progressPlan.id), amount: Number(progressPlan.amount),
+      received_amount: Number(progressPlan.received_amount || 0),
+    });
+  }
+  const [preparations] = await db.query(
+    'SELECT * FROM project_construction_preparations WHERE project_id = ? LIMIT 1', [projectId]
+  );
+  if (!preparations.length || preparations[0].status !== 'confirmed'
+    || Number(preparations[0].captain_confirmed_by) !== Number(project.captain_user_id)) {
+    fail('construction_preparation_confirmation_required', 409);
+  }
+  // 高空作业与用电安全交底必须留档确认后才允许正式开工
+  const [briefings] = await db.query(
+    'SELECT * FROM project_safety_briefings WHERE project_id = ? LIMIT 1', [projectId]
+  );
+  if (!briefings.length || briefings[0].status !== 'confirmed') fail('safety_briefing_required', 409);
+  const { captainId, captainName, crewId } = await resolveConstructionCaptain(db, {
+    captain_user_id: project.captain_user_id, crew_id: project.crew_id,
+  }, project);
+
+  return withTransaction(db, async (conn) => {
+    const [existing] = await conn.query('SELECT * FROM constructions WHERE project_id = ? FOR UPDATE', [projectId]);
+    if (!existing.length) badRequest('construction_assignment_required');
+    const startDate = str(payload.start_date, { max: 20 }) || today();
+    await conn.query(
+      `UPDATE constructions SET captain_user_id = ?, captain_name = ?, crew_id = ?, start_date = ?, status = 'in_progress'
+       WHERE project_id = ?`,
+      [captainId, captainName, crewId, startDate, projectId]
+    );
     await conn.query(
       'UPDATE projects SET captain_user_id = ?, captain_name = ?, crew_id = ?, status = ? WHERE id = ?',
       [captainId, captainName, crewId, STATUS.CONSTRUCTING, projectId]
     );
     await record(conn, {
-      module: 'project', entity: 'construction', entityId: projectId, action: 'assign',
-      actor: { id: user.id, name: user.name }, after: { captain_user_id: captainId, captain_name: captainName },
+      module: 'project', entity: 'construction', entityId: projectId, action: 'start',
+      actor: { id: user.id, name: user.name },
+      after: {
+        captain_user_id: captainId, captain_name: captainName, start_date: startDate,
+        progress_payment_plan_id: Number(progressPlan.id), preparation_id: Number(preparations[0].id),
+      },
     });
     return { captain_user_id: captainId, captain_name: captainName, project_status: STATUS.CONSTRUCTING };
   });
@@ -3121,6 +4054,13 @@ async function completeConstruction(db, projectId, payload, user) {
   const project = await getProject(db, projectId, user);
   assertStatus(project, [STATUS.CONSTRUCTING]);
   if (isCaptain(user) && Number(project.captain_user_id) !== Number(user.id)) fail('captain_forbidden', 403);
+  // 现场变更未取得客户书面确认前不允许报完工
+  const [pendingChanges] = await db.query(
+    "SELECT id FROM project_change_orders WHERE project_id = ? AND status = 'pending_customer'", [projectId]
+  );
+  if (pendingChanges.length) {
+    fail('change_order_confirmation_required', 409, { pending: pendingChanges.length });
+  }
   return withTransaction(db, async (conn) => {
     await conn.query(
       "UPDATE constructions SET status = 'completed', progress = 100, end_date = ? WHERE project_id = ?",
@@ -3149,14 +4089,683 @@ async function markMaterialIssued(conn, projectId, actor = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// 施工准备、实验室装配与现场调试
+// ---------------------------------------------------------------------------
+function assertAssignedRole(project, user, roleType) {
+  if (user.role === 'admin') return true;
+  const expectedRole = roleType === 'structural' ? 'structural_engineer' : 'electrical_engineer';
+  const assigned = (project.engineers || []).some(
+    (item) => Number(item.user_id) === Number(user.id) && item.role_type === roleType
+  );
+  if (user.role !== expectedRole || !assigned) fail(`${roleType}_engineer_forbidden`, 403);
+  return false;
+}
+
+function jsonArray(value, field) {
+  if (value === undefined || value === null) return [];
+  let parsed = value;
+  if (typeof parsed === 'string') {
+    try { parsed = JSON.parse(parsed); } catch { badRequest(`invalid_${field}`); }
+  }
+  if (!Array.isArray(parsed)) badRequest(`invalid_${field}`);
+  return parsed;
+}
+
+function preparationComplete(project, preparation) {
+  const roles = new Set((project.engineers || []).map((item) => item.role_type));
+  return Number(preparation.estimated_days) > 0
+    && jsonArray(preparation.milestones, 'milestones').length > 0
+    && Boolean(preparation.method_statement)
+    && (!roles.has('structural') || Boolean(preparation.structural_briefing))
+    && (!roles.has('electrical') || Boolean(preparation.electrical_briefing));
+}
+
+async function saveConstructionPreparation(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.SURVEYED, STATUS.QUOTED, STATUS.CONTRACTED, STATUS.MATERIAL_ISSUED]);
+  const canStructural = user.role === 'admin' || user.role === 'structural_engineer';
+  const canElectrical = user.role === 'admin' || user.role === 'electrical_engineer';
+  if (canStructural) assertAssignedRole(project, user, 'structural');
+  if (canElectrical) assertAssignedRole(project, user, 'electrical');
+  if (!canStructural && !canElectrical) fail('construction_preparation_forbidden', 403);
+
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_construction_preparations WHERE project_id = ? FOR UPDATE', [projectId]
+    );
+    const current = rows[0] || {};
+    let estimatedDays = current.estimated_days;
+    let milestones = jsonArray(current.milestones, 'milestones');
+    let methodStatement = current.method_statement || null;
+    let structuralBriefing = current.structural_briefing || null;
+    let electricalBriefing = current.electrical_briefing || null;
+    let structuralBriefedBy = current.structural_briefed_by || null;
+    let structuralBriefedAt = current.structural_briefed_at || null;
+    let electricalBriefedBy = current.electrical_briefed_by || null;
+    let electricalBriefedAt = current.electrical_briefed_at || null;
+
+    if (canStructural) {
+      if (payload.estimated_days !== undefined) {
+        estimatedDays = Number(payload.estimated_days);
+        if (!Number.isInteger(estimatedDays) || estimatedDays <= 0 || estimatedDays > 3650) {
+          badRequest('invalid_estimated_days');
+        }
+      }
+      if (payload.milestones !== undefined) {
+        milestones = jsonArray(payload.milestones, 'milestones').slice(0, 50).map((item) => ({
+          name: str(item.name, { required: true, max: 160, field: 'milestone_name' }),
+          planned_date: str(item.planned_date, { max: 20 }),
+          remark: str(item.remark, { max: 500 }),
+        }));
+      }
+      if (payload.method_statement !== undefined) {
+        methodStatement = str(payload.method_statement, { max: 2000 });
+      }
+      if (payload.structural_briefing !== undefined) {
+        structuralBriefing = str(payload.structural_briefing, { max: 2000 });
+        structuralBriefedBy = structuralBriefing ? user.id : null;
+        structuralBriefedAt = structuralBriefing ? new Date() : null;
+      }
+    }
+    if (canElectrical && payload.electrical_briefing !== undefined) {
+      electricalBriefing = str(payload.electrical_briefing, { max: 2000 });
+      electricalBriefedBy = electricalBriefing ? user.id : null;
+      electricalBriefedAt = electricalBriefing ? new Date() : null;
+    }
+    const candidate = {
+      estimated_days: estimatedDays, milestones, method_statement: methodStatement,
+      structural_briefing: structuralBriefing, electrical_briefing: electricalBriefing,
+    };
+    const status = preparationComplete(project, candidate) ? 'ready' : 'draft';
+    // 建议工期变化时原排期承诺失效，需队长重新确认
+    const estimateChanged = Number(estimatedDays || 0) !== Number(current.estimated_days || 0);
+    if (rows.length) {
+      await conn.query(
+        `UPDATE project_construction_preparations SET estimated_days = ?, milestones = ?, method_statement = ?,
+           structural_briefing = ?, structural_briefed_by = ?, structural_briefed_at = ?,
+           electrical_briefing = ?, electrical_briefed_by = ?, electrical_briefed_at = ?,
+           captain_confirmed_by = NULL, captain_confirmed_by_name = NULL, captain_confirmed_at = NULL, status = ?
+           ${estimateChanged ? ', schedule_confirmed_by = NULL, schedule_confirmed_by_name = NULL, schedule_confirmed_at = NULL, committed_days = NULL' : ''}
+         WHERE id = ?`,
+        [estimatedDays, JSON.stringify(milestones), methodStatement,
+          structuralBriefing, structuralBriefedBy, structuralBriefedAt,
+          electricalBriefing, electricalBriefedBy, electricalBriefedAt, status, current.id]
+      );
+    } else {
+      await conn.query(
+        `INSERT INTO project_construction_preparations
+           (project_id, estimated_days, milestones, method_statement,
+            structural_briefing, structural_briefed_by, structural_briefed_at,
+            electrical_briefing, electrical_briefed_by, electrical_briefed_at, status)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        [projectId, estimatedDays, JSON.stringify(milestones), methodStatement,
+          structuralBriefing, structuralBriefedBy, structuralBriefedAt,
+          electricalBriefing, electricalBriefedBy, electricalBriefedAt, status]
+      );
+    }
+    await record(conn, {
+      module: 'project', entity: 'construction_preparation', entityId: projectId, action: 'save',
+      actor: { id: user.id, name: user.name }, after: { status },
+    });
+    return { project_id: Number(projectId), status };
+  });
+}
+
+async function confirmConstructionPreparation(db, projectId, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CONTRACTED, STATUS.MATERIAL_ISSUED]);
+  if (user.role !== 'construction_captain'
+    || Number(project.captain_user_id) !== Number(user.id)) fail('captain_forbidden', 403);
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_construction_preparations WHERE project_id = ? FOR UPDATE', [projectId]
+    );
+    if (!rows.length || !preparationComplete(project, rows[0])) {
+      fail('construction_preparation_incomplete', 409);
+    }
+    await conn.query(
+      `UPDATE project_construction_preparations SET status = 'confirmed', captain_confirmed_by = ?,
+         captain_confirmed_by_name = ?, captain_confirmed_at = NOW() WHERE id = ?`,
+      [user.id, user.name, rows[0].id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'construction_preparation', entityId: rows[0].id, action: 'captain_confirm',
+      actor: { id: user.id, name: user.name }, after: { status: 'confirmed' },
+    });
+    return { id: Number(rows[0].id), status: 'confirmed' };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 安全交底与现场变更单
+// ---------------------------------------------------------------------------
+function normalizeTextList(value, field, max) {
+  return jsonArray(value, field).slice(0, 50)
+    .map((item) => str(typeof item === 'string' ? item : item && item.name, { required: true, max, field }))
+    .filter(Boolean);
+}
+
+async function saveSafetyBriefing(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CONTRACTED, STATUS.MATERIAL_ISSUED]);
+  if (user.role === 'construction_captain') {
+    if (Number(project.captain_user_id) !== Number(user.id)) fail('captain_forbidden', 403);
+  } else if (!['admin', 'store_manager'].includes(user.role)) {
+    fail('safety_briefing_forbidden', 403);
+  }
+  const topics = normalizeTextList(payload.topics, 'safety_topic', 160);
+  const attendees = normalizeTextList(payload.attendees, 'safety_attendee', 80);
+  if (!topics.length) badRequest('safety_topics_required');
+  if (!attendees.length) badRequest('safety_attendees_required');
+  const briefingAt = str(payload.briefing_at, { required: true, max: 30, field: 'briefing_at' });
+  if (Number.isNaN(Date.parse(briefingAt))) badRequest('invalid_briefing_time');
+  const fileIds = jsonArray(payload.file_ids, 'safety_files').slice(0, 20);
+  const remark = str(payload.remark, { max: 1000 });
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_safety_briefings WHERE project_id = ? FOR UPDATE', [projectId]
+    );
+    if (rows.length) {
+      // 内容变更需重新由队长确认
+      await conn.query(
+        `UPDATE project_safety_briefings SET topics = ?, attendees = ?, file_ids = ?, briefing_at = ?,
+           briefed_by = ?, briefed_by_name = ?, remark = ?, status = 'draft',
+           captain_confirmed_by = NULL, captain_confirmed_by_name = NULL, captain_confirmed_at = NULL
+         WHERE id = ?`,
+        [JSON.stringify(topics), JSON.stringify(attendees), JSON.stringify(fileIds), briefingAt,
+          user.id, user.name, remark, rows[0].id]
+      );
+    } else {
+      await conn.query(
+        `INSERT INTO project_safety_briefings
+           (project_id, topics, attendees, file_ids, briefing_at, briefed_by, briefed_by_name, remark)
+         VALUES (?,?,?,?,?,?,?,?)`,
+        [projectId, JSON.stringify(topics), JSON.stringify(attendees), JSON.stringify(fileIds),
+          briefingAt, user.id, user.name, remark]
+      );
+    }
+    await record(conn, {
+      module: 'project', entity: 'safety_briefing', entityId: projectId, action: 'save',
+      actor: { id: user.id, name: user.name }, after: { briefing_at: briefingAt, topics, attendees },
+    });
+    return { project_id: Number(projectId), status: 'draft', topics, attendees };
+  });
+}
+
+async function confirmSafetyBriefing(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CONTRACTED, STATUS.MATERIAL_ISSUED]);
+  if (user.role !== 'construction_captain'
+    || Number(project.captain_user_id) !== Number(user.id)) fail('captain_forbidden', 403);
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_safety_briefings WHERE project_id = ? FOR UPDATE', [projectId]
+    );
+    if (!rows.length) badRequest('safety_briefing_required');
+    await conn.query(
+      `UPDATE project_safety_briefings SET status = 'confirmed', captain_confirmed_by = ?,
+         captain_confirmed_by_name = ?, captain_confirmed_at = NOW(),
+         remark = COALESCE(NULLIF(?, ''), remark) WHERE id = ?`,
+      [user.id, user.name, str(payload.remark, { max: 1000 }) || '', rows[0].id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'safety_briefing', entityId: rows[0].id, action: 'captain_confirm',
+      actor: { id: user.id, name: user.name }, after: { status: 'confirmed' },
+    });
+    return { id: Number(rows[0].id), status: 'confirmed' };
+  });
+}
+
+async function createChangeOrder(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CONSTRUCTING]);
+  if (isEngineer(user)) {
+    assertAssignedRole(project, user, user.role === 'structural_engineer' ? 'structural' : 'electrical');
+  } else if (!['admin', 'store_manager'].includes(user.role)) {
+    fail('change_order_forbidden', 403);
+  }
+  const scope = str(payload.scope, { required: true, max: 1000, field: 'change_scope' });
+  const reason = str(payload.reason, { max: 500 });
+  const priceDelta = money(payload.price_delta, 0);
+  const daysDelta = Number(payload.days_delta || 0);
+  if (!Number.isInteger(daysDelta) || daysDelta < -365 || daysDelta > 365) badRequest('invalid_days_delta');
+  return withTransaction(db, async (conn) => {
+    const changeNo = await nextCode(conn, 'change_order', 'CO', { period: dayPeriod(), separator: '-', width: 4 });
+    const [inserted] = await conn.query(
+      `INSERT INTO project_change_orders
+         (change_no, project_id, scope, reason, price_delta, days_delta, status, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,'pending_customer',?,?)`,
+      [changeNo, projectId, scope, reason, priceDelta, daysDelta, user.id, user.name]
+    );
+    await record(conn, {
+      module: 'project', entity: 'change_order', entityId: inserted.insertId, action: 'create',
+      actor: { id: user.id, name: user.name },
+      after: { change_no: changeNo, scope, price_delta: priceDelta, days_delta: daysDelta, status: 'pending_customer' },
+    });
+    return {
+      id: Number(inserted.insertId), change_no: changeNo, status: 'pending_customer',
+      price_delta: priceDelta, days_delta: daysDelta,
+    };
+  });
+}
+
+async function confirmChangeOrder(db, projectId, changeId, payload, user) {
+  await getProject(db, projectId, user);
+  const fileId = Number(payload.customer_confirm_file_id) || null;
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_change_orders WHERE id = ? AND project_id = ? FOR UPDATE', [changeId, projectId]
+    );
+    if (!rows.length) notFound('change_order_not_found');
+    const change = rows[0];
+    if (change.status !== 'pending_customer') fail('change_order_not_pending', 409);
+    const priceDelta = Number(change.price_delta || 0);
+    await conn.query(
+      `UPDATE project_change_orders SET status = 'confirmed', customer_confirm_file_id = ?,
+         customer_confirmed_by = ?, customer_confirmed_by_name = ?, customer_confirmed_at = NOW() WHERE id = ?`,
+      [fileId, user.id, user.name, change.id]
+    );
+    if (priceDelta) {
+      // 变更确认后同步合同金额与尾款金额，保持收款计划与合同一致
+      await conn.query('UPDATE contracts SET amount = amount + ? WHERE project_id = ?', [priceDelta, projectId]);
+      await conn.query('UPDATE projects SET contract_amount = contract_amount + ? WHERE id = ?', [priceDelta, projectId]);
+      const [plans] = await conn.query(
+        "SELECT * FROM payment_plans WHERE project_id = ? AND (seq = 3 OR name = '尾款') AND status <> 'paid' LIMIT 1",
+        [projectId]
+      );
+      if (plans.length) {
+        await conn.query('UPDATE payment_plans SET amount = amount + ? WHERE id = ?', [priceDelta, plans[0].id]);
+        await conn.query(
+          "UPDATE receivables SET amount = amount + ? WHERE source_type = 'payment_plan' AND source_id = ? AND status <> 'paid'",
+          [priceDelta, plans[0].id]
+        );
+      }
+    }
+    await record(conn, {
+      module: 'project', entity: 'change_order', entityId: change.id, action: 'customer_confirm',
+      actor: { id: user.id, name: user.name }, before: change,
+      after: { status: 'confirmed', customer_confirm_file_id: fileId, price_delta: priceDelta },
+    });
+    return { id: Number(change.id), status: 'confirmed', price_delta: priceDelta };
+  });
+}
+
+async function rejectChangeOrder(db, projectId, changeId, payload, user) {
+  await getProject(db, projectId, user);
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_change_orders WHERE id = ? AND project_id = ? FOR UPDATE', [changeId, projectId]
+    );
+    if (!rows.length) notFound('change_order_not_found');
+    if (rows[0].status !== 'pending_customer') fail('change_order_not_pending', 409);
+    await conn.query(
+      "UPDATE project_change_orders SET status = 'rejected', reason = COALESCE(NULLIF(?, ''), reason) WHERE id = ?",
+      [str(payload.reason, { max: 500 }) || '', changeId]
+    );
+    await record(conn, {
+      module: 'project', entity: 'change_order', entityId: changeId, action: 'reject',
+      actor: { id: user.id, name: user.name }, after: { status: 'rejected' },
+    });
+    return { id: Number(changeId), status: 'rejected' };
+  });
+}
+
+async function saveAssemblyTask(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CONTRACTED, STATUS.MATERIAL_ISSUED, STATUS.CONSTRUCTING, STATUS.CONSTRUCTED]);
+  if (user.role === 'electrical_engineer') assertAssignedRole(project, user, 'electrical');
+  let assignedTo = user.role === 'electrical_engineer' ? user.id : Number(payload.assigned_to) || null;
+  let assignedName = user.role === 'electrical_engineer' ? user.name : null;
+  if (assignedTo) {
+    const [engineers] = await db.query(
+      "SELECT * FROM users WHERE id = ? AND role = 'electrical_engineer' AND status = 'active' LIMIT 1",
+      [assignedTo]
+    );
+    if (!engineers.length) badRequest('electrical_engineer_not_found');
+    assignedName = engineers[0].name;
+  }
+  const boxProductId = Number(payload.box_product_id) || null;
+  if (boxProductId) {
+    const [products] = await db.query(
+      "SELECT id FROM products WHERE id = ? AND category = 'distribution_box' AND status = 'active' LIMIT 1",
+      [boxProductId]
+    );
+    if (!products.length) badRequest('invalid_distribution_box_product');
+  }
+  // 电气工程师自行填写装配对象：配电箱之外还可能有汇流箱、控制柜等
+  const assemblyName = str(payload.assembly_name, { required: true, max: 120 });
+  const assemblyType = str(payload.assembly_type, { max: 40 });
+  const purpose = str(payload.purpose, { max: 200 });
+  const materialSource = ['inventory', 'purchase'].includes(payload.material_source) ? payload.material_source : null;
+  if (!materialSource) badRequest('assembly_material_source_required');
+  const purchaseSupplier = materialSource === 'purchase'
+    ? str(payload.purchase_supplier, { required: true, max: 120, field: 'purchase_supplier' }) : null;
+  const purchaseAmount = materialSource === 'purchase' ? money(payload.purchase_amount) : null;
+  const issueId = materialSource === 'inventory' ? (Number(payload.issue_id) || null) : null;
+  if (issueId) {
+    const [issueRows] = await db.query(
+      'SELECT id FROM material_issues WHERE id = ? AND project_id = ? LIMIT 1', [issueId, projectId]
+    );
+    if (!issueRows.length) badRequest('invalid_project_material_issue');
+  }
+  const status = ['pending', 'in_progress', 'completed', 'tested'].includes(payload.status)
+    ? payload.status : 'pending';
+  const components = jsonArray(payload.components, 'assembly_components');
+  const testResults = jsonArray(payload.test_results, 'assembly_test_results').slice(0, 50).map((item) => ({
+    name: str(typeof item === 'string' ? item : item && item.name, {
+      required: true, max: 160, field: 'test_item_name',
+    }),
+    passed: Boolean(item && item.passed === true),
+  }));
+  // 出厂前通电测试：逐项合格才允许出库
+  if (status === 'tested' && (!testResults.length || testResults.some((item) => !item.passed))) {
+    badRequest('factory_test_not_passed');
+  }
+  const factoryTestPassed = status === 'tested';
+  const remark = str(payload.remark, { max: 1000 });
+  return withTransaction(db, async (conn) => {
+    const assemblyId = Number(payload.id) || null;
+    let current = null;
+    if (assemblyId) {
+      const [rows] = await conn.query(
+        'SELECT * FROM project_assembly_tasks WHERE id = ? AND project_id = ? FOR UPDATE', [assemblyId, projectId]
+      );
+      if (!rows.length) notFound('assembly_not_found');
+      current = rows[0];
+    }
+    if (current && current.status === 'completed' && !['completed', 'tested'].includes(status)) {
+      fail('assembly_already_completed', 409);
+    }
+    const startedAt = ['in_progress', 'completed', 'tested'].includes(status) ? (current?.started_at || new Date()) : null;
+    const completedAt = ['completed', 'tested'].includes(status) ? (current?.completed_at || new Date()) : null;
+    let savedId = assemblyId;
+    if (current) {
+      await conn.query(
+        `UPDATE project_assembly_tasks SET assembly_name = ?, assembly_type = ?, purpose = ?, material_source = ?,
+           purchase_supplier = ?, purchase_amount = ?, issue_id = ?, box_product_id = ?, assigned_to = ?,
+           assigned_name = ?, status = ?, components = ?, test_results = ?, factory_test_passed = ?,
+           factory_tested_at = ?, factory_tested_by_name = ?, remark = ?, started_at = ?, completed_at = ?
+         WHERE id = ?`,
+        [assemblyName, assemblyType, purpose, materialSource, purchaseSupplier, purchaseAmount, issueId,
+          boxProductId, assignedTo, assignedName, status, JSON.stringify(components), JSON.stringify(testResults),
+          factoryTestPassed ? 1 : 0, factoryTestPassed ? new Date() : null,
+          factoryTestPassed ? user.name : null, remark, startedAt, completedAt, current.id]
+      );
+    } else {
+      const [inserted] = await conn.query(
+        `INSERT INTO project_assembly_tasks
+           (project_id, assembly_name, assembly_type, purpose, material_source, purchase_supplier, purchase_amount,
+            issue_id, box_product_id, assigned_to, assigned_name, status, components, test_results,
+            factory_test_passed, factory_tested_at, factory_tested_by_name, remark,
+            started_at, completed_at, created_by, created_by_name)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [projectId, assemblyName, assemblyType, purpose, materialSource, purchaseSupplier, purchaseAmount,
+          issueId, boxProductId, assignedTo, assignedName, status, JSON.stringify(components),
+          JSON.stringify(testResults), factoryTestPassed ? 1 : 0, factoryTestPassed ? new Date() : null,
+          factoryTestPassed ? user.name : null, remark, startedAt, completedAt, user.id, user.name]
+      );
+      savedId = inserted.insertId;
+    }
+    await record(conn, {
+      module: 'project', entity: 'assembly_task', entityId: projectId, action: status,
+      actor: { id: user.id, name: user.name },
+      after: {
+        assembly_id: savedId, assembly_name: assemblyName, material_source: materialSource,
+        status, box_product_id: boxProductId, factory_test_passed: factoryTestPassed,
+      },
+    });
+    return {
+      id: savedId, project_id: Number(projectId), assembly_name: assemblyName,
+      status, factory_test_passed: factoryTestPassed,
+    };
+  });
+}
+
+/** 删除装配项：已通过出厂测试的记录保留，避免出库凭证丢失。 */
+async function deleteAssemblyTask(db, projectId, assemblyId, user) {
+  const project = await getProject(db, projectId, user);
+  if (!['admin', 'store_manager'].includes(user.role)) assertAssignedRole(project, user, 'electrical');
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_assembly_tasks WHERE id = ? AND project_id = ? FOR UPDATE', [assemblyId, projectId]
+    );
+    if (!rows.length) notFound('assembly_not_found');
+    if (rows[0].factory_test_passed) fail('assembly_tested_cannot_delete', 409);
+    await conn.query('DELETE FROM project_assembly_tasks WHERE id = ?', [assemblyId]);
+    await record(conn, {
+      module: 'project', entity: 'assembly_task', entityId: projectId, action: 'delete',
+      actor: { id: user.id, name: user.name },
+      before: { assembly_id: Number(assemblyId), assembly_name: rows[0].assembly_name },
+    });
+    return { id: Number(assemblyId), deleted: true };
+  });
+}
+
+function normalizeCommissioningItems(value) {
+  return jsonArray(value, 'commissioning_checklist').slice(0, 100).map((item) => ({
+    name: str(item.name, { required: true, max: 160, field: 'check_item_name' }),
+    passed: item.passed === true || item.passed === 1,
+    remark: str(item.remark, { max: 500 }),
+  }));
+}
+
+async function saveCommissioningCheck(db, projectId, checkType, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CONSTRUCTING, STATUS.CONSTRUCTED]);
+  if (!['wiring', 'inverter', 'battery', 'anti_backflow'].includes(checkType)) badRequest('invalid_commissioning_type');
+  assertAssignedRole(project, user, 'electrical');
+  const checklist = normalizeCommissioningItems(payload.checklist);
+  const result = ['draft', 'passed', 'failed'].includes(payload.result) ? payload.result : 'draft';
+  if (result === 'passed' && (!checklist.length || checklist.some((item) => !item.passed))) {
+    badRequest('commissioning_checklist_not_passed');
+  }
+  // 默认不向电网售电；混网系统必须安装 CT 防止电流流向电网
+  const isHybrid = /混网|并离网|hybrid/i.test(project.system_type || '');
+  const ctInstalled = payload.ct_installed === true || payload.ct_installed === 1 || payload.ct_installed === '1';
+  if (checkType === 'anti_backflow' && isHybrid && result === 'passed' && !ctInstalled) {
+    fail('ct_required_for_hybrid', 409);
+  }
+  const remark = str(payload.remark, { max: 1000 });
+  return withTransaction(db, async (conn) => {
+    await conn.query(
+      `INSERT INTO project_commissioning_checks
+         (project_id, check_type, checklist, ct_installed, result, remark, checked_by, checked_by_name, checked_at)
+       VALUES (?,?,?,?,?,?,?,?,IF(? = 'draft', NULL, NOW()))
+       ON DUPLICATE KEY UPDATE checklist = VALUES(checklist), ct_installed = VALUES(ct_installed),
+         result = VALUES(result), remark = VALUES(remark),
+         checked_by = VALUES(checked_by), checked_by_name = VALUES(checked_by_name), checked_at = VALUES(checked_at)`,
+      [projectId, checkType, JSON.stringify(checklist), ctInstalled ? 1 : 0, result, remark, user.id, user.name, result]
+    );
+    await record(conn, {
+      module: 'project', entity: 'commissioning_check', entityId: projectId, action: result,
+      actor: { id: user.id, name: user.name },
+      after: { check_type: checkType, result, item_count: checklist.length, is_hybrid: isHybrid, ct_installed: ctInstalled },
+    });
+    return { project_id: Number(projectId), check_type: checkType, result, ct_installed: ctInstalled };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 工具资产流转与客户培训
+// ---------------------------------------------------------------------------
+async function createTool(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  const name = str(payload.name, { required: true, max: 160, field: 'tool_name' });
+  return withTransaction(db, async (conn) => {
+    const code = await nextCode(conn, 'tool', 'TL', { period: monthPeriod(), separator: '-', width: 4 });
+    const [inserted] = await conn.query(
+      `INSERT INTO tools (code, name, spec, serial_no, store_id, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,?)`,
+      [code, name, str(payload.spec, { max: 255 }), str(payload.serial_no, { max: 80 }),
+        project.store_id, user.id, user.name]
+    );
+    return { id: Number(inserted.insertId), code, name, store_id: Number(project.store_id), status: 'available' };
+  });
+}
+
+async function borrowTool(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CONTRACTED, STATUS.MATERIAL_ISSUED, STATUS.CONSTRUCTING]);
+  const toolId = Number(payload.tool_id);
+  if (!toolId) badRequest('tool_required');
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM tools WHERE id = ? FOR UPDATE', [toolId]);
+    if (!rows.length) notFound('tool_not_found');
+    const tool = rows[0];
+    if (Number(tool.store_id) !== Number(project.store_id)) fail('store_forbidden', 403);
+    if (tool.status !== 'available') fail('tool_not_available', 409);
+    const loanNo = await nextCode(conn, 'tool_loan', 'LN', { period: dayPeriod(), separator: '-', width: 4 });
+    const [inserted] = await conn.query(
+      `INSERT INTO tool_loans (loan_no, project_id, tool_id, status, borrowed_by, borrowed_by_name, borrowed_at, remark)
+       VALUES (?,?,?,'borrowed',?,?,NOW(),?)`,
+      [loanNo, projectId, toolId, user.id, user.name, str(payload.remark, { max: 500 })]
+    );
+    await conn.query("UPDATE tools SET status = 'borrowed' WHERE id = ?", [toolId]);
+    await record(conn, {
+      module: 'project', entity: 'tool_loan', entityId: inserted.insertId, action: 'borrow',
+      actor: { id: user.id, name: user.name }, after: { loan_no: loanNo, tool_id: toolId, status: 'borrowed' },
+    });
+    return { id: Number(inserted.insertId), loan_no: loanNo, tool_id: toolId, status: 'borrowed' };
+  });
+}
+
+async function deliverTool(db, projectId, loanId, user) {
+  const project = await getProject(db, projectId, user);
+  if (user.role === 'construction_captain'
+    && Number(project.captain_user_id) !== Number(user.id)) fail('captain_forbidden', 403);
+  // 二期款到账后方可安排工具运至客户现场，避免物料滞留
+  const gate = await getPaymentGate(db, projectId);
+  if (!gate.progress_paid) {
+    fail('progress_payment_required', 409, {
+      payment_plan_id: gate.progress ? Number(gate.progress.id) : null,
+      amount: gate.progress ? Number(gate.progress.amount) : 0,
+    });
+  }
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM tool_loans WHERE id = ? AND project_id = ? FOR UPDATE', [loanId, projectId]
+    );
+    if (!rows.length) notFound('tool_loan_not_found');
+    if (rows[0].status !== 'borrowed') fail('tool_loan_not_borrowed', 409);
+    await conn.query(
+      `UPDATE tool_loans SET status = 'delivered', delivered_by = ?, delivered_by_name = ?, delivered_at = NOW()
+       WHERE id = ?`, [user.id, user.name, loanId]
+    );
+    await conn.query("UPDATE tools SET status = 'delivered' WHERE id = ?", [rows[0].tool_id]);
+    await record(conn, {
+      module: 'project', entity: 'tool_loan', entityId: loanId, action: 'deliver',
+      actor: { id: user.id, name: user.name }, after: { status: 'delivered' },
+    });
+    return { id: Number(loanId), status: 'delivered' };
+  });
+}
+
+async function returnTool(db, projectId, loanId, payload, user) {
+  await getProject(db, projectId, user);
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM tool_loans WHERE id = ? AND project_id = ? FOR UPDATE', [loanId, projectId]
+    );
+    if (!rows.length) notFound('tool_loan_not_found');
+    if (!['borrowed', 'delivered'].includes(rows[0].status)) fail('tool_loan_already_returned', 409);
+    await conn.query(
+      `UPDATE tool_loans SET status = 'returned', returned_by = ?, returned_by_name = ?, returned_at = NOW(),
+         remark = COALESCE(NULLIF(?, ''), remark) WHERE id = ?`,
+      [user.id, user.name, str(payload.remark, { max: 500 }) || '', loanId]
+    );
+    await conn.query("UPDATE tools SET status = 'available' WHERE id = ?", [rows[0].tool_id]);
+    await record(conn, {
+      module: 'project', entity: 'tool_loan', entityId: loanId, action: 'return',
+      actor: { id: user.id, name: user.name }, after: { status: 'returned' },
+    });
+    return { id: Number(loanId), status: 'returned' };
+  });
+}
+
+async function saveCustomerTraining(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.CONSTRUCTED, STATUS.ACCEPTED, STATUS.GRID_CONNECTED]);
+  assertAssignedRole(project, user, 'electrical');
+  const topics = jsonArray(payload.topics, 'training_topics').slice(0, 50).map((topic) => {
+    const text = typeof topic === 'string' ? topic : topic.name;
+    return str(text, { required: true, max: 255, field: 'training_topic' });
+  });
+  if (!topics.length) badRequest('training_topics_required');
+  const trainedAt = str(payload.trained_at, { required: true, max: 30, field: 'trained_at' });
+  if (Number.isNaN(Date.parse(trainedAt))) badRequest('invalid_training_time');
+  const remark = str(payload.remark, { max: 1000 });
+  return withTransaction(db, async (conn) => {
+    await conn.query(
+      `INSERT INTO project_customer_trainings
+         (project_id, trained_at, topics, trainer_id, trainer_name, customer_name, remark)
+       VALUES (?,?,?,?,?,?,?)
+       ON DUPLICATE KEY UPDATE trained_at = VALUES(trained_at), topics = VALUES(topics),
+         trainer_id = VALUES(trainer_id), trainer_name = VALUES(trainer_name), remark = VALUES(remark),
+         customer_confirmed_by = NULL, customer_confirmed_by_name = NULL, customer_confirmed_at = NULL,
+         signature_file_id = NULL`,
+      [projectId, trainedAt, JSON.stringify(topics), user.id, user.name, project.customer_name, remark]
+    );
+    await record(conn, {
+      module: 'project', entity: 'customer_training', entityId: projectId, action: 'save',
+      actor: { id: user.id, name: user.name }, after: { trained_at: trainedAt, topics },
+    });
+    return { project_id: Number(projectId), trained_at: trainedAt, topics, customer_confirmed: false };
+  });
+}
+
+async function confirmCustomerTraining(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  const signatureFileId = Number(payload.signature_file_id);
+  if (!signatureFileId) badRequest('training_signature_required');
+  const customerName = str(payload.customer_name, { max: 120 }) || project.customer_name;
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_customer_trainings WHERE project_id = ? FOR UPDATE', [projectId]
+    );
+    if (!rows.length) badRequest('customer_training_required');
+    await conn.query(
+      `UPDATE project_customer_trainings SET customer_name = ?, customer_confirmed_by = ?,
+         customer_confirmed_by_name = ?, customer_confirmed_at = NOW(), signature_file_id = ? WHERE id = ?`,
+      [customerName, user.id, user.name, signatureFileId, rows[0].id]
+    );
+    await record(conn, {
+      module: 'project', entity: 'customer_training', entityId: rows[0].id, action: 'customer_confirm',
+      actor: { id: user.id, name: user.name }, after: { customer_name: customerName, signature_file_id: signatureFileId },
+    });
+    return { id: Number(rows[0].id), customer_name: customerName, customer_confirmed: true };
+  });
+}
+
+// ---------------------------------------------------------------------------
 // 验收 + 并网
 // ---------------------------------------------------------------------------
 async function createAcceptance(db, projectId, payload, user) {
   const project = await getProject(db, projectId, user);
   assertStatus(project, [STATUS.CONSTRUCTED, STATUS.ACCEPTED]);
+  await stages.assertStageOpen(db, projectId, 'acceptance');
+  const result = payload.result === 'failed' ? 'failed' : 'passed';
   const gridStatus = ['pending', 'submitted', 'connected'].includes(payload.grid_status)
     ? payload.grid_status : 'pending';
   const nextStatus = gridStatus === 'connected' ? STATUS.GRID_CONNECTED : STATUS.ACCEPTED;
+  const checklist = normalizeCommissioningItems(payload.checklist);
+  const signatureFileId = Number(payload.customer_signature_file_id) || null;
+  const customerName = str(payload.customer_name, { max: 120 }) || project.customer_name;
+  if (result === 'passed') {
+    if (!checklist.length || checklist.some((item) => !item.passed)) badRequest('acceptance_checklist_not_passed');
+    if (!signatureFileId) badRequest('acceptance_customer_signature_required');
+    // 先检测后签字：现场接线、逆变器、电池三类调试必须全部合格
+    const [checks] = await db.query(
+      'SELECT check_type, result FROM project_commissioning_checks WHERE project_id = ?', [projectId]
+    );
+    const passedTypes = new Set(checks.filter((row) => row.result === 'passed').map((row) => row.check_type));
+    const missing = ['wiring', 'inverter', 'battery', 'anti_backflow'].filter((type) => !passedTypes.has(type));
+    if (missing.length) fail('commissioning_passed_required', 409, { missing });
+    // 所有已登记的电气装配项（配电箱、汇流箱、控制柜等）出厂测试合格才允许验收
+    const [pendingAssemblies] = await db.query(
+      'SELECT COUNT(*) AS total FROM project_assembly_tasks WHERE project_id = ? AND factory_test_passed = 0', [projectId]
+    );
+    if (Number(pendingAssemblies[0].total) > 0) fail('factory_test_required', 409);
+  }
 
   return withTransaction(db, async (conn) => {
     const [existing] = await conn.query('SELECT * FROM acceptances WHERE project_id = ? LIMIT 1', [projectId]);
@@ -3164,10 +4773,12 @@ async function createAcceptance(db, projectId, payload, user) {
     let id;
     if (existing.length) {
       await conn.query(
-        `UPDATE acceptances SET result = ?, accepted_at = ?, grid_status = ?, grid_connection_no = ?, doc_ids = ?, remark = ?
-         WHERE id = ?`,
-        [payload.result === 'failed' ? 'failed' : 'passed', str(payload.accepted_at, { max: 20 }) || today(),
-          gridStatus, str(payload.grid_connection_no, { max: 80 }), docIds,
+        `UPDATE acceptances SET result = ?, accepted_at = ?, grid_status = ?, grid_connection_no = ?, doc_ids = ?,
+           checklist = ?, customer_name = ?, customer_signature_file_id = ?, customer_signed_at = IF(? IS NULL, NULL, NOW()),
+           customer_signed_by_name = ?, remark = ? WHERE id = ?`,
+        [result, str(payload.accepted_at, { max: 20 }) || today(), gridStatus,
+          str(payload.grid_connection_no, { max: 80 }), docIds, JSON.stringify(checklist), customerName,
+          signatureFileId, signatureFileId, signatureFileId ? user.name : null,
           str(payload.remark, { max: 500 }), existing[0].id]
       );
       id = existing[0].id;
@@ -3175,20 +4786,24 @@ async function createAcceptance(db, projectId, payload, user) {
       const acceptanceNo = await nextCode(conn, 'acceptance', 'AC', { period: dayPeriod(), separator: '-', width: 4 });
       const [inserted] = await conn.query(
         `INSERT INTO acceptances
-         (project_id, acceptance_no, result, accepted_at, grid_status, grid_connection_no, doc_ids, remark, created_by)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
-        [projectId, acceptanceNo, payload.result === 'failed' ? 'failed' : 'passed',
-          str(payload.accepted_at, { max: 20 }) || today(), gridStatus,
-          str(payload.grid_connection_no, { max: 80 }), docIds, str(payload.remark, { max: 500 }), user.id]
+         (project_id, acceptance_no, result, accepted_at, grid_status, grid_connection_no, doc_ids, checklist,
+          customer_name, customer_signature_file_id, customer_signed_at, customer_signed_by_name, remark, created_by)
+         VALUES (?,?,?,?,?,?,?,?,?,?,IF(? IS NULL, NULL, NOW()),?,?,?)`,
+        [projectId, acceptanceNo, result, str(payload.accepted_at, { max: 20 }) || today(), gridStatus,
+          str(payload.grid_connection_no, { max: 80 }), docIds, JSON.stringify(checklist), customerName,
+          signatureFileId, signatureFileId, signatureFileId ? user.name : null,
+          str(payload.remark, { max: 500 }), user.id]
       );
       id = inserted.insertId;
     }
     await conn.query('UPDATE projects SET status = ? WHERE id = ?', [nextStatus, projectId]);
-    // 验收属于关键变更，必须留审计
     await record(conn, {
       module: 'project', entity: 'acceptance', entityId: id, action: 'accept',
       actor: { id: user.id, name: user.name },
-      after: { project_id: projectId, grid_status: gridStatus, project_status: nextStatus },
+      after: {
+        project_id: projectId, grid_status: gridStatus, project_status: nextStatus,
+        checklist_count: checklist.length, customer_signature_file_id: signatureFileId,
+      },
     });
     return { id, grid_status: gridStatus, project_status: nextStatus };
   });
@@ -3197,6 +4812,62 @@ async function createAcceptance(db, projectId, payload, user) {
 // ---------------------------------------------------------------------------
 // 质保（尾款结清后自动登记）
 // ---------------------------------------------------------------------------
+/** 全款到账确认：验收签字并完成客户培训后，由管理人员结清项目并启动质保。 */
+async function settleProject(db, projectId, payload, user) {
+  const project = await getProject(db, projectId, user);
+  assertStatus(project, [STATUS.ACCEPTED, STATUS.GRID_CONNECTED]);
+  await stages.assertStageOpen(db, projectId, 'acceptance');
+  const [acceptances] = await db.query(
+    'SELECT result FROM acceptances WHERE project_id = ? LIMIT 1', [projectId]
+  );
+  if (!acceptances.length || acceptances[0].result !== 'passed') fail('acceptance_required_for_settlement', 409);
+  const [trainings] = await db.query(
+    'SELECT customer_confirmed_at FROM project_customer_trainings WHERE project_id = ? LIMIT 1', [projectId]
+  );
+  if (!trainings.length || !trainings[0].customer_confirmed_at) {
+    fail('customer_training_confirmation_required', 409);
+  }
+  const gate = await getPaymentGate(db, projectId);
+  if (!gate.plans.length) fail('payment_plan_required', 409);
+  if (!gate.all_paid) {
+    fail('full_payment_required', 409, {
+      outstanding: gate.plans.filter((plan) => plan.status !== 'paid')
+        .map((plan) => ({ name: plan.name, amount: Number(plan.amount), received_amount: Number(plan.received_amount || 0) })),
+    });
+  }
+  return withTransaction(db, async (conn) => {
+    const warranty = await markSettled(conn, projectId, { id: user.id, name: user.name });
+    await record(conn, {
+      module: 'project', entity: 'project', entityId: projectId, action: 'settle_confirm',
+      actor: { id: user.id, name: user.name }, after: { status: STATUS.SETTLED },
+    });
+    return { project_status: STATUS.SETTLED, warranty };
+  });
+}
+
+/** 定期回访（装机后 1 周、1 个月、半年）登记发电量与客户反馈。 */
+async function completeFollowup(db, projectId, followupId, payload, user) {
+  await getProject(db, projectId, user);
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM project_followups WHERE id = ? AND project_id = ? FOR UPDATE', [followupId, projectId]
+    );
+    if (!rows.length) notFound('followup_not_found');
+    if (rows[0].status === 'done') fail('followup_already_done', 409);
+    await conn.query(
+      `UPDATE project_followups SET status = 'done', done_at = NOW(), generation_kwh = ?, feedback = ?,
+         operator_id = ?, operator_name = ? WHERE id = ?`,
+      [money(payload.generation_kwh, 0), str(payload.feedback, { max: 1000 }), user.id, user.name, followupId]
+    );
+    await record(conn, {
+      module: 'project', entity: 'followup', entityId: followupId, action: 'done',
+      actor: { id: user.id, name: user.name },
+      after: { follow_type: rows[0].follow_type, generation_kwh: money(payload.generation_kwh, 0) },
+    });
+    return { id: Number(followupId), status: 'done' };
+  });
+}
+
 async function markSettled(conn, projectId, actor = {}) {
   const [rows] = await conn.query('SELECT * FROM projects WHERE id = ? LIMIT 1', [projectId]);
   if (!rows.length) return null;
@@ -3219,6 +4890,15 @@ async function markSettled(conn, projectId, actor = {}) {
     });
   }
   await conn.query('UPDATE projects SET status = ? WHERE id = ?', [STATUS.SETTLED, projectId]);
+  // 结清后自动生成装机 1 周、1 个月、半年三次回访计划
+  for (const item of [{ type: 'week1', days: 7 }, { type: 'month1', days: 30 }, { type: 'month6', days: 180 }]) {
+    await conn.query(
+      `INSERT INTO project_followups (project_id, follow_type, due_date)
+       VALUES (?,?,DATE_ADD(CURDATE(), INTERVAL ? DAY))
+       ON DUPLICATE KEY UPDATE due_date = VALUES(due_date)`,
+      [projectId, item.type, item.days]
+    );
+  }
   await record(conn, {
     module: 'project', entity: 'project', entityId: projectId, action: 'settle',
     actor, before: { status: project.status }, after: { status: STATUS.SETTLED },
@@ -3236,9 +4916,48 @@ async function statusSummary(db, user) {
   return rows;
 }
 
+/** 工程师概览：仅统计指派给自己的项目，只返回数量与在建清单，不返回任何金额。 */
+async function engineerOverview(db, user) {
+  const filter = projectFilter(user, 'p');
+  const where = filter.sql ? `WHERE ${filter.sql}` : '';
+  const [rows] = await db.query(
+    `SELECT p.status, COUNT(*) AS total FROM projects p ${where} GROUP BY p.status`,
+    filter.params
+  );
+  const counts = rows.reduce((acc, row) => {
+    acc[row.status] = Number(row.total);
+    return acc;
+  }, {});
+  const sum = (statuses) => statuses.reduce((total, status) => total + (counts[status] || 0), 0);
+  const total = rows.reduce((acc, row) => acc + Number(row.total), 0);
+  const doneStatuses = [STATUS.SETTLED, STATUS.CLOSED];
+  const conditions = [];
+  const params = [];
+  if (filter.sql) { conditions.push(filter.sql); params.push(...filter.params); }
+  conditions.push(`p.status NOT IN (${doneStatuses.map(() => '?').join(',')})`);
+  params.push(...doneStatuses);
+  const [activeProjects] = await db.query(
+    `SELECT p.id, p.project_no, p.customer_name, p.customer_address, p.status, p.capacity_kw, p.updated_at
+     FROM projects p WHERE ${conditions.join(' AND ')}
+     ORDER BY p.updated_at DESC, p.id DESC LIMIT 5`,
+    params
+  );
+  return {
+    in_progress: total - sum(doneStatuses),
+    completed: sum(doneStatuses),
+    active_projects: activeProjects,
+  };
+}
+
+/** 店长开启下一阶段；阶段完成情况由系统判定。 */
+async function openProjectStage(db, projectId, stageKey, payload, user) {
+  const bundle = await getProjectBundle(db, projectId, user);
+  return stages.openStage(db, projectId, stageKey, bundle, { id: user.id, name: user.name });
+}
+
 module.exports = {
   STATUS,
-  listCustomers, createCustomer, updateCustomer, updateCustomerStatus, deleteCustomer, getCustomerOrders,
+  openProjectStage,  listCustomers, createCustomer, updateCustomer, updateCustomerStatus, deleteCustomer, getCustomerOrders,
   requestCustomerDelete, listCustomerDeleteRequests, reviewCustomerDeleteRequest,
   listCustomerOwners,
   listCustomerLevelChangeRequests, reviewCustomerLevelChangeRequest,
@@ -3250,13 +4969,23 @@ module.exports = {
   listDuplicateArbitrations, reviewDuplicateArbitration,
   getUserHandoverSummary, transferUserOwnership,
   getStructuralQuote, saveStructuralQuote, submitStructuralQuote, reviewStructuralQuote,
+  getElectricalQuote, saveElectricalQuote, submitElectricalQuote, reviewElectricalQuote,
   listProjects, getProjectRaw, getProject, getProjectByNo, getProjectBundle, createFromOrder,
   createOpportunity, updateProjectBasics,
-  saveSurvey, submitSurvey,
+  saveSurveyAppointment, confirmSurveyAppointment, arriveSurveyAppointment, sendSurveyAppointmentReminders,
+  saveRequirementSheet, prescreenRequirement, confirmRequirementSheet,
+  saveComplianceCheck,
+  saveSurvey, submitSurvey, confirmSolution,
   createQuote, approveQuote, rejectQuote,
-  signContract,
-  startConstruction, addConstructionLog, completeConstruction,
+  signContract, confirmContract, stampContract, confirmPaymentPlan, getPaymentGate,
+  assignConstruction, confirmConstructionSchedule, startConstruction, addConstructionLog, completeConstruction,
+  saveConstructionPreparation, confirmConstructionPreparation,
+  saveSafetyBriefing, confirmSafetyBriefing,
+  createChangeOrder, confirmChangeOrder, rejectChangeOrder,
+  saveAssemblyTask, deleteAssemblyTask, saveCommissioningCheck,
+  createTool, borrowTool, deliverTool, returnTool,
+  saveCustomerTraining, confirmCustomerTraining,
   markMaterialIssued,
-  createAcceptance,
-  markSettled, statusSummary,
+  createAcceptance, settleProject, completeFollowup,
+  markSettled, statusSummary, engineerOverview,
 };

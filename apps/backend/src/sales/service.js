@@ -123,6 +123,20 @@ async function createOrder(db, payload, user) {
     };
   });
   const totalAmount = Math.round(lines.reduce((sum, line) => sum + line.amount, 0) * 100) / 100;
+  // 库存口径：套餐/组合展开到最小单元产品，服务类不占库存
+  const stockItems = [];
+  for (const line of lines) {
+    if (line.item_type === 'service') continue;
+    const components = line.package_components ? JSON.parse(line.package_components) : [];
+    if (components.length) {
+      for (const component of components) {
+        if (component.product_type === 'service') continue;
+        stockItems.push({ product_id: component.product_id, qty: Number(component.qty) });
+      }
+    } else {
+      stockItems.push({ product_id: line.product_id, qty: line.qty });
+    }
+  }
   // 门店零售单无定金概念：开单即全额收款
   const depositAmount = totalAmount;
   // 门店开单收款方式：仅银行转账/二维码
@@ -184,6 +198,14 @@ async function createOrder(db, payload, user) {
 
     // 订单落库后刷新客户的订单量与重要性分层
     await projectService.recomputeCustomerTier(conn, customerId);
+
+    // 零售单开单即出库：按最小单元产品扣减库存，库存不足则整单回滚
+    if (stockItems.length) {
+      await inventoryService.deductForSale(conn, {
+        storeId, items: stockItems, refType: 'sales_order', refId: inserted.insertId,
+        remark: `零售单出库 ${orderNo}`, user,
+      });
+    }
 
     let deposit = null;
     if (depositAmount > 0) {
@@ -393,6 +415,29 @@ async function cancelOrder(db, id, user) {
   return withTransaction(db, async (conn) => {
     await conn.query("UPDATE sales_orders SET status = 'cancelled' WHERE id = ?", [id]);
     await commissionService.reverseForOrder(conn, id);
+    // 已按最小单元产品出库的订单，作废时回补库存（历史订单无出库流水则跳过）
+    const [[moveRow]] = await conn.query(
+      "SELECT COUNT(*) AS total FROM stock_movements WHERE ref_type = 'sales_order' AND ref_id = ? AND type = 'out'", [id]
+    );
+    if (Number(moveRow.total)) {
+      const [items] = await conn.query('SELECT * FROM sales_order_items WHERE order_id = ?', [id]);
+      const restoreItems = [];
+      for (const item of items) {
+        const components = item.package_components ? JSON.parse(item.package_components) : [];
+        if (components.length) {
+          for (const component of components) {
+            if (component.product_type === 'service') continue;
+            restoreItems.push({ product_id: component.product_id, qty: Number(component.qty) });
+          }
+        } else if (item.item_type !== 'service') {
+          restoreItems.push({ product_id: item.product_id, qty: Number(item.qty) });
+        }
+      }
+      await inventoryService.restoreForSale(conn, {
+        storeId: rows[0].store_id, items: restoreItems, refType: 'sales_order', refId: Number(id),
+        remark: `零售单作废回补 ${rows[0].order_no}`, user,
+      });
+    }
     if (rows[0].customer_id) {
       await projectService.recomputeCustomerTier(conn, rows[0].customer_id);
     }

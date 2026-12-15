@@ -18,7 +18,8 @@ const stocksTableRef = ref(null);
 const issuesTableRef = ref(null);
 const movementsTableRef = ref(null);
 const lowTableRef = ref(null);
-const materialProducts = computed(() => (options.value.products || []).filter((product) => product.product_type !== 'package'));
+// 入库/盘点与领料只能选最小单元产品：服务、套餐、组合不可直接操作库存
+const stockableProducts = computed(() => (options.value.products || []).filter((product) => product.product_type === 'product'));
 
 // 新建领料单（门店店员/店长均可提交）
 const issueDialog = ref(false);
@@ -122,7 +123,7 @@ onMounted(async () => {
   <div class="page">
     <div class="page-header">
       <div class="page-title">{{ $t('库存领料') }}</div>
-      <el-button v-if="auth.isManager" type="primary" @click="openAdjust(null)">{{ $t('+ 入库 / 盘点') }}</el-button>
+      <el-button v-if="auth.canStock" type="primary" @click="openAdjust(null)">{{ $t('+ 入库 / 盘点') }}</el-button>
     </div>
     <el-tabs v-model="tab" type="border-card">
       <el-tab-pane :label="$t('门店库存')" name="stocks" lazy>
@@ -150,7 +151,7 @@ onMounted(async () => {
           </el-table-column>
           <el-table-column :label="$t('操作')" width="110" class-name="col-actions" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="auth.isManager" size="small" text type="primary" @click="openAdjust(row)">{{ $t('调整') }}</el-button>
+              <el-button v-if="auth.canStock" size="small" text type="primary" @click="openAdjust(row)">{{ $t('调整') }}</el-button>
             </template>
           </el-table-column>
         </ScrollTable>
@@ -202,7 +203,7 @@ onMounted(async () => {
         </ScrollTable>
       </el-tab-pane>
 
-      <el-tab-pane v-if="auth.isManager" :label="$t('出入库流水')" name="movements" lazy>
+      <el-tab-pane v-if="auth.canStock" :label="$t('出入库流水')" name="movements" lazy>
         <div class="filters">
           <el-select v-model="movements.type" :placeholder="$t('类型')" clearable style="width:140px" @change="loadMovements">
             <el-option :label="$t('入库')" value="in" /><el-option :label="$t('出库')" value="out" />
@@ -233,7 +234,7 @@ onMounted(async () => {
         </el-form-item>
         <el-form-item :label="$t('产品')">
           <el-select v-model="adjustForm.product_id" filterable style="width:100%">
-            <el-option v-for="product in materialProducts" :key="product.id" :value="product.id" :label="`${product.code} ${product.name}`" />
+            <el-option v-for="product in stockableProducts" :key="product.id" :value="product.id" :label="`${product.code} ${product.name}`" />
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('方式')">
@@ -265,7 +266,7 @@ onMounted(async () => {
           <div style="width:100%">
             <div v-for="(line, index) in issueForm.items" :key="index" class="line-row" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
               <el-select v-model="line.product_id" filterable :placeholder="$t('选择产品')" style="flex:1">
-                <el-option v-for="product in materialProducts" :key="product.id" :value="product.id"
+                <el-option v-for="product in stockableProducts" :key="product.id" :value="product.id"
                   :label="`${product.code} ${product.name}（${product.unit}）`" />
               </el-select>
               <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:120px" />

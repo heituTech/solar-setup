@@ -6,9 +6,9 @@ const inventoryService = require('./service');
 const projectService = require('../project/service');
 const notificationService = require('../notification/service');
 
-// 门店经理负责本店领料与出库；公司仓库（warehouse）可跨门店处理库存与出入库
+// 门店经理负责本店领料与出库；公司仓库（warehouse）与系统管理员（admin）可跨门店处理库存与出入库
 const storeTeam = roles('store_manager', 'store_clerk', 'warehouse');
-const managers = roles('store_manager', 'warehouse');
+const managers = roles('admin', 'store_manager', 'warehouse');
 const staff = roles('store_manager', 'store_clerk', 'warehouse', 'electrical_engineer', 'structural_engineer', 'construction_captain');
 
 async function listStocks(ctx) { ctx.body = await inventoryService.listStocks(ctx.app.db, ctx.query, ctx.state.user); }

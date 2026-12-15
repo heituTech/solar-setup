@@ -72,6 +72,10 @@ async function adjustStock(db, payload, user) {
   return withTransaction(db, async (conn) => {
     const [products] = await conn.query('SELECT * FROM products WHERE id = ? LIMIT 1', [productId]);
     if (!products.length) notFound('product_not_found');
+    // 入库/盘点只针对最小单元产品：服务、套餐、组合不直接计入库存
+    if (products[0].product_type && products[0].product_type !== 'product') {
+      badRequest('product_not_stockable');
+    }
     const [rows] = await conn.query('SELECT * FROM stocks WHERE store_id = ? AND product_id = ? FOR UPDATE', [storeId, productId]);
     const before = rows.length ? Number(rows[0].qty) : 0;
     const after = mode === 'set' ? amount : Math.round((before + amount) * 1000) / 1000;
@@ -470,7 +474,80 @@ async function lowStock(db, user) {
   return rows;
 }
 
+/**
+ * 销售出库：按最小单元产品扣减门店库存并记录流水。
+ * 调用方需先把套餐/组合展开为组件（服务类不占库存），库存不足则整体拦截。
+ */
+async function deductForSale(conn, { storeId, items, refType, refId, remark, user }) {
+  const list = (items || []).filter((item) => Number(item.product_id) && Number(item.qty) > 0);
+  if (!list.length) return 0;
+  const availability = await checkAvailability(conn, storeId, list);
+  if (!availability.ok) fail('insufficient_stock', 409, { rows: availability.rows.filter((row) => row.shortage > 0) });
+
+  const merged = new Map();
+  for (const item of list) {
+    const key = Number(item.product_id);
+    merged.set(key, Math.round(((merged.get(key) || 0) + Number(item.qty)) * 1000) / 1000);
+  }
+
+  let totalCost = 0;
+  for (const [productId, amount] of merged) {
+    const [stocks] = await conn.query(
+      'SELECT * FROM stocks WHERE store_id = ? AND product_id = ? FOR UPDATE', [storeId, productId]
+    );
+    const before = stocks.length ? Number(stocks[0].qty) : 0;
+    if (before < amount) {
+      fail('insufficient_stock', 409, { product_id: productId, available: before, required: amount });
+    }
+    const after = Math.round((before - amount) * 1000) / 1000;
+    const unitCost = stocks.length ? Number(stocks[0].cost_price) : 0;
+    const value = Math.round(amount * unitCost * 100) / 100;
+    totalCost += value;
+    await conn.query('UPDATE stocks SET qty = ? WHERE id = ?', [after, stocks[0].id]);
+    await conn.query(
+      `INSERT INTO stock_movements
+       (store_id, product_id, type, qty, before_qty, after_qty, unit_cost, amount, ref_type, ref_id, operator_id, operator_name, remark)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [storeId, productId, 'out', amount, before, after, unitCost, value, refType, refId, user.id, user.name, remark]
+    );
+  }
+  return Math.round(totalCost * 100) / 100;
+}
+
+/** 作废回补：把销售出库按最小单元产品退回门店库存（无对应出库流水时调用方不应调用）。 */
+async function restoreForSale(conn, { storeId, items, refType, refId, remark, user }) {
+  const list = (items || []).filter((item) => Number(item.product_id) && Number(item.qty) > 0);
+  if (!list.length) return 0;
+  const merged = new Map();
+  for (const item of list) {
+    const key = Number(item.product_id);
+    merged.set(key, Math.round(((merged.get(key) || 0) + Number(item.qty)) * 1000) / 1000);
+  }
+  for (const [productId, amount] of merged) {
+    const [stocks] = await conn.query(
+      'SELECT * FROM stocks WHERE store_id = ? AND product_id = ? FOR UPDATE', [storeId, productId]
+    );
+    const before = stocks.length ? Number(stocks[0].qty) : 0;
+    const after = Math.round((before + amount) * 1000) / 1000;
+    const unitCost = stocks.length ? Number(stocks[0].cost_price) : 0;
+    const value = Math.round(amount * unitCost * 100) / 100;
+    if (stocks.length) {
+      await conn.query('UPDATE stocks SET qty = ? WHERE id = ?', [after, stocks[0].id]);
+    } else {
+      await conn.query('INSERT INTO stocks (store_id, product_id, qty, safety_qty, cost_price) VALUES (?,?,?,?,?)',
+        [storeId, productId, after, 0, unitCost]);
+    }
+    await conn.query(
+      `INSERT INTO stock_movements
+       (store_id, product_id, type, qty, before_qty, after_qty, unit_cost, amount, ref_type, ref_id, operator_id, operator_name, remark)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [storeId, productId, 'return', amount, before, after, unitCost, value, refType, refId, user.id, user.name, remark]
+    );
+  }
+  return true;
+}
+
 module.exports = {
   listStocks, adjustStock, checkAvailability, listIssues, createIssue, approveIssue, rejectIssue, issueOut,
-  returnMaterials, listMovements, lowStock,
+  returnMaterials, listMovements, lowStock, deductForSale, restoreForSale,
 };

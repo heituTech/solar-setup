@@ -62,6 +62,14 @@ const usd = new Intl.NumberFormat('en-US', {
 
 export const money = (value) => usd.format(Number(value || 0));
 
+// 库存数量：整数不补 .000，长度/重量等真实小数最多保留三位
+const qtyFormatter = new Intl.NumberFormat('en-US', {
+  useGrouping: false,
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 3,
+});
+export const quantity = (value) => qtyFormatter.format(Number(value || 0));
+
 export const paymentMethodLabel = (value) => {
   const key = {
     cash: '现金', bank: '银行转账/二维码', wechat: '微信', alipay: '支付宝', payment_gateway: '支付渠道',

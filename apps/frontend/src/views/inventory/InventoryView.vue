@@ -4,7 +4,7 @@ import { ElMessage } from 'element-plus';
 import { get, post } from '@/api/client';
 import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
-import { money, ISSUE_STATUS } from '@/utils/format';
+import { money, quantity, ISSUE_STATUS } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
 
 const auth = useAuthStore();
@@ -138,9 +138,9 @@ onMounted(async () => {
           <el-table-column prop="product_code" :label="$t('编码')" min-width="110" sortable="custom" />
           <el-table-column prop="product_name" :label="$t('产品')" min-width="180" sortable="custom" />
           <el-table-column prop="store_name" :label="$t('门店')" min-width="130" sortable="custom" />
-          <el-table-column prop="qty" :label="$t('库存')" min-width="100" sortable="custom" />
+          <el-table-column prop="qty" :label="$t('库存')" min-width="100" sortable="custom"><template #default="{ row }">{{ quantity(row.qty) }}</template></el-table-column>
           <el-table-column prop="unit" :label="$t('单位')" width="80" sortable="custom" />
-          <el-table-column prop="safety_qty" :label="$t('安全库存')" min-width="100" sortable="custom" />
+          <el-table-column prop="safety_qty" :label="$t('安全库存')" min-width="100" sortable="custom"><template #default="{ row }">{{ quantity(row.safety_qty) }}</template></el-table-column>
           <el-table-column prop="cost_price" :label="$t('单位成本')" min-width="110" align="right" sortable="custom"><template #default="{ row }">{{ money(row.cost_price) }}</template></el-table-column>
           <el-table-column :label="$t('状态')" width="90">
             <template #default="{ row }">
@@ -197,8 +197,8 @@ onMounted(async () => {
           <el-table-column prop="product_code" :label="$t('编码')" min-width="110" sortable="custom" />
           <el-table-column prop="product_name" :label="$t('产品')" min-width="180" sortable="custom" />
           <el-table-column prop="store_name" :label="$t('门店')" min-width="140" sortable="custom" />
-          <el-table-column prop="qty" :label="$t('当前库存')" min-width="110" sortable="custom" />
-          <el-table-column prop="safety_qty" :label="$t('安全库存')" min-width="110" sortable="custom" />
+          <el-table-column prop="qty" :label="$t('当前库存')" min-width="110" sortable="custom"><template #default="{ row }">{{ quantity(row.qty) }}</template></el-table-column>
+          <el-table-column prop="safety_qty" :label="$t('安全库存')" min-width="110" sortable="custom"><template #default="{ row }">{{ quantity(row.safety_qty) }}</template></el-table-column>
           <el-table-column prop="unit" :label="$t('单位')" width="80" />
         </ScrollTable>
       </el-tab-pane>
@@ -215,9 +215,9 @@ onMounted(async () => {
           <el-table-column prop="created_at" :label="$t('时间')" min-width="160" sortable="custom" />
           <el-table-column prop="product_name" :label="$t('产品')" min-width="160" sortable="custom" />
           <el-table-column prop="type" :label="$t('类型')" width="90" sortable="custom" />
-          <el-table-column prop="qty" :label="$t('数量')" min-width="100" sortable="custom" />
-          <el-table-column prop="before_qty" :label="$t('变更前')" min-width="100" sortable="custom" />
-          <el-table-column prop="after_qty" :label="$t('变更后')" min-width="100" sortable="custom" />
+          <el-table-column prop="qty" :label="$t('数量')" min-width="100" sortable="custom"><template #default="{ row }">{{ quantity(row.qty) }}</template></el-table-column>
+          <el-table-column prop="before_qty" :label="$t('变更前')" min-width="100" sortable="custom"><template #default="{ row }">{{ quantity(row.before_qty) }}</template></el-table-column>
+          <el-table-column prop="after_qty" :label="$t('变更后')" min-width="100" sortable="custom"><template #default="{ row }">{{ quantity(row.after_qty) }}</template></el-table-column>
           <el-table-column prop="amount" :label="$t('金额')" min-width="110" align="right" sortable="custom"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
           <el-table-column prop="operator_name" :label="$t('操作人')" min-width="100" sortable="custom" />
           <el-table-column prop="remark" :label="$t('备注')" min-width="180" />

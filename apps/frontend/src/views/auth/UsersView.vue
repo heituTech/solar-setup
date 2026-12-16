@@ -9,9 +9,10 @@ import PhoneInput from '@/components/PhoneInput.vue';
 
 const tableRef = ref(null);
 const options = ref({ stores: [], suppliers: [] });
-const filters = reactive({ keyword: '', role: '' });
+const filters = reactive({ keyword: '', role: '', supplier_id: '' });
 const dialog = ref(false);
 const editingId = ref(null);
+const editingSupplierId = ref(null);
 const deleteDialog = ref(false);
 const deleteTarget = ref(null);
 const deleteEmail = ref('');
@@ -23,7 +24,17 @@ const ENGINEER_ROLES = ['electrical_engineer', 'structural_engineer'];
 const needEngineerStores = (role) => ENGINEER_ROLES.includes(role);
 // 供应商账号必须绑定一个供应商
 const needSupplier = (role) => role === 'supplier';
-const supplierLabel = (id) => (options.value.suppliers || []).find((item) => Number(item.id) === Number(id))?.name || '-';
+const supplierLabel = (id) => {
+  const item = (options.value.suppliers || []).find((supplier) => Number(supplier.id) === Number(id));
+  return item ? `${item.code || ''} ${item.name}`.trim() : '-';
+};
+// 角色标签配色：外部供应商账号与内部员工区分
+const ROLE_TAG = {
+  admin: 'danger', store_manager: 'warning', store_clerk: 'primary', supplier: 'success',
+  finance: 'info', warehouse: 'info', electrical_engineer: 'info', structural_engineer: 'info',
+  construction_captain: 'info',
+};
+const roleTag = (role) => ROLE_TAG[role] || 'info';
 // admin 为系统根账号，永久保留：不提供删除入口
 const isProtected = (row) => String(row.username || '').toLowerCase() === 'admin';
 function storeLabel(row) {
@@ -41,11 +52,16 @@ const needStore = (role) => ['store_manager', 'store_clerk'].includes(role);
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword, role: filters.role });
+  if (filters.supplier_id) params.set('supplier_id', filters.supplier_id);
   if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
   return get(`/auth/users?${params.toString()}`);
 }
 
 function load() { tableRef.value?.reload(); }
+// 新建供应商账号时默认初始密码 123456，便于管理员直接交付给供应商
+function onRoleChange(role) {
+  if (!editingId.value && role === 'supplier' && !form.password) form.password = '123456';
+}
 function openCreate() {
   Object.assign(form, {
     username: '', password: '', name: '', role: 'store_clerk',
@@ -53,6 +69,7 @@ function openCreate() {
     phone: '', email: '', status: 'active',
   });
   editingId.value = null;
+  editingSupplierId.value = null;
   dialog.value = true;
 }
 function openEdit(row) {
@@ -66,6 +83,7 @@ function openEdit(row) {
     status: row.status === 'disabled' ? 'disabled' : 'active',
   });
   editingId.value = row.id;
+  editingSupplierId.value = row.supplier_id || null;
   dialog.value = true;
 }
 async function save() {
@@ -75,6 +93,16 @@ async function save() {
   }
   if (needSupplier(form.role) && !form.supplier_id) {
     return ElMessage.warning(t('请选择供应商'));
+  }
+  // 换绑供应商属于高风险操作：数据范围立即变化，保存前二次确认
+  if (editingId.value && needSupplier(form.role)
+    && Number(form.supplier_id) !== Number(editingSupplierId.value)) {
+    try {
+      await ElMessageBox.confirm(
+        t('换绑供应商后，该账号将只能看到新供应商的产品，原供应商数据立即不可见，确认换绑？'),
+        t('提示'), { confirmButtonText: t('确认换绑'), cancelButtonText: t('取消'), type: 'warning' }
+      );
+    } catch { return; }
   }
   try {
     const payload = { ...form };
@@ -229,12 +257,20 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <el-select v-model="filters.role" :placeholder="$t('角色')" clearable style="width:160px" @change="load">
         <el-option v-for="role in ROLES" :key="role.value" :value="role.value" :label="role.label" />
       </el-select>
+      <el-select v-model="filters.supplier_id" :placeholder="$t('供应商')" clearable filterable style="width:240px" @change="load">
+        <el-option v-for="item in options.suppliers" :key="item.id" :value="item.id"
+          :label="`${item.code || ''} ${item.name}`.trim()" />
+      </el-select>
       <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>
     <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)">
       <el-table-column prop="username" :label="$t('账号')" min-width="130" sortable="custom" />
       <el-table-column prop="name" :label="$t('姓名')" min-width="120" sortable="custom" />
-      <el-table-column prop="role" :label="$t('角色')" min-width="120" sortable="custom"><template #default="{ row }">{{ $t(ROLE_LABEL[row.role] || row.role) }}</template></el-table-column>
+      <el-table-column prop="role" :label="$t('角色')" min-width="120" sortable="custom">
+        <template #default="{ row }">
+          <el-tag size="small" :type="roleTag(row.role)">{{ $t(ROLE_LABEL[row.role] || row.role) }}</el-tag>
+        </template>
+      </el-table-column>
       <el-table-column prop="store_id" :label="$t('门店')" min-width="160" sortable="custom">
         <template #default="{ row }">{{ storeLabel(row) }}</template>
       </el-table-column>
@@ -266,11 +302,12 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <el-form label-width="90px">
         <el-form-item :label="$t('账号')" required><el-input v-model="form.username" /></el-form-item>
         <el-form-item :label="$t('密码')" :required="!editingId">
-          <el-input v-model="form.password" type="password" show-password :placeholder="editingId ? $t('留空表示不修改') : $t('至少 6 位')" />
+          <el-input v-model="form.password" type="password" show-password
+            :placeholder="editingId ? $t('留空表示不修改') : (needSupplier(form.role) ? $t('默认 123456，可修改') : $t('至少 6 位'))" />
         </el-form-item>
         <el-form-item :label="$t('姓名')" required><el-input v-model="form.name" /></el-form-item>
         <el-form-item :label="$t('角色')">
-          <el-select v-model="form.role" :placeholder="$t('请选择角色')" style="width:100%">
+          <el-select v-model="form.role" :placeholder="$t('请选择角色')" style="width:100%" @change="onRoleChange">
             <el-option v-for="role in ROLES" :key="role.value" :value="role.value" :label="role.label" />
           </el-select>
         </el-form-item>
@@ -286,9 +323,12 @@ onMounted(async () => { options.value = await get('/master/options'); });
         </el-form-item>
         <el-form-item v-if="needSupplier(form.role)" :label="$t('供应商')" required>
           <el-select v-model="form.supplier_id" filterable :placeholder="$t('请选择供应商')" style="width:100%">
-            <el-option v-for="item in options.suppliers" :key="item.id" :value="item.id" :label="item.name" />
+            <el-option v-for="item in options.suppliers" :key="item.id" :value="item.id"
+              :label="`${item.code || ''} ${item.name}`.trim()" />
           </el-select>
         </el-form-item>
+        <el-alert v-if="needSupplier(form.role)" type="info" :closable="false" show-icon style="margin-bottom:12px"
+          :title="$t('供应商账号只能查看绑定供应商的产品并维护供货价（成本价），看不到销售价和其他业务模块。')" />
         <el-form-item v-if="editingId" :label="$t('状态')">
           <el-switch v-model="form.status" active-value="active" inactive-value="disabled" />
           <span class="muted" style="margin-left:8px">{{ form.status === 'active' ? $t('启用') : $t('停用') }}</span>

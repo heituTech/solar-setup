@@ -60,4 +60,10 @@ export default {
   '编码 / 名称 / 品牌 / 型号': 'Code / Name / Brand / Model',
   '仅可查看和维护自己供应的产品与供货价（成本价），销售价不对供应商展示。':
     'You can only view and maintain your own products and supply prices (cost prices). Sale prices are not shown to suppliers.',
+  '供应商账号只能查看绑定供应商的产品并维护供货价（成本价），看不到销售价和其他业务模块。':
+    'Supplier accounts can only view products of the bound supplier and maintain the supply price (cost price). Sale prices and other modules are not visible.',
+  '换绑供应商后，该账号将只能看到新供应商的产品，原供应商数据立即不可见，确认换绑？':
+    "After rebinding the supplier, this account will only see the new supplier's products and the previous supplier's data becomes immediately invisible. Confirm rebinding?",
+  确认换绑: 'Confirm Rebind',
+  '默认 123456，可修改': 'Default 123456, editable',
 };

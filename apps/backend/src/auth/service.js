@@ -91,6 +91,7 @@ async function list(db, query = {}) {
   const where = [];
   const params = [];
   if (query.role) { where.push('role = ?'); params.push(query.role); }
+  if (query.supplier_id) { where.push('supplier_id = ?'); params.push(Number(query.supplier_id)); }
   if (query.status) { where.push('status = ?'); params.push(query.status); }
   if (query.keyword) {
     where.push('(username LIKE ? OR name LIKE ? OR phone LIKE ?)');

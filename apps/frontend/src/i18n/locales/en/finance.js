@@ -14,4 +14,5 @@ export default {
   收款单号: 'Receipt No.',
   项目编号: 'Project No.',
   确认核销: 'Confirm Settlement',
+  由财务录入: 'Entered by finance',
 };

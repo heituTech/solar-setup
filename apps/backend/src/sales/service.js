@@ -321,6 +321,10 @@ async function createOrderFromQuote(db, payload, user) {
     }
   }
   const depositAmount = money(payload.deposit_amount, 0);
+  // 项目单定金属于客户付款金额录入：仅公司财务或系统管理员可随开单登记，门店开单定金留 0 由财务后续核销
+  if (depositAmount > 0 && !['admin', 'finance'].includes(user.role)) {
+    fail('receipt_finance_only', 403);
+  }
 
   return withTransaction(db, async (conn) => {
     const [locked] = await conn.query('SELECT * FROM projects WHERE id = ? FOR UPDATE', [projectId]);

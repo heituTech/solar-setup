@@ -106,6 +106,8 @@ async function listReceivables(db, query, user) {
 
 /** 收款核销：部分/全额核销，全部结清后自动登记质保。 */
 async function receive(db, payload, user) {
+  // 客户付款金额只能由公司财务或系统管理员录入（服务层硬校验，防止权限页覆盖绕过）
+  if (!['admin', 'finance'].includes(user.role)) fail('receipt_finance_only', 403);
   const receivableId = Number(payload.receivable_id);
   const amount = money(payload.amount, 0);
   if (!receivableId) badRequest('receivable_required');

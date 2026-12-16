@@ -13,6 +13,8 @@ export const useAuthStore = defineStore('auth', {
     isAdmin: (state) => state.user?.role === 'admin',
     isManager: (state) => ['admin', 'store_manager'].includes(state.user?.role),
     canSell: (state) => ['admin', 'store_manager', 'store_clerk'].includes(state.user?.role),
+    // 客户付款金额录入（收款核销）：仅公司财务与系统管理员
+    canReceive: (state) => ['admin', 'finance'].includes(state.user?.role),
     // 库存录入/盘点：系统管理员与仓库管理员跨门店，店长仅本店
     canStock: (state) => ['admin', 'store_manager', 'warehouse'].includes(state.user?.role),
     hasPage: (state) => (code) => {

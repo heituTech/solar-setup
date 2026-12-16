@@ -4,7 +4,10 @@ import { ElMessage } from 'element-plus';
 import { get, post } from '@/api/client';
 import { t } from '@/i18n';
 import { money, PAY_STATUS, paymentMethodLabel } from '@/utils/format';
+import { useAuthStore } from '@/stores/auth';
 import ScrollTable from '@/components/ScrollTable.vue';
+
+const auth = useAuthStore();
 
 const tab = ref('receivables');
 const summary = ref({ outstanding_total: 0, overdue_count: 0, receipts_today: { amount: 0, count: 0 } });
@@ -87,7 +90,8 @@ onMounted(async () => {
           </el-table-column>
           <el-table-column :label="$t('操作')" width="120" class-name="col-actions" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="row.status !== 'paid'" size="small" text type="primary" @click="openReceive(row)">{{ $t('收款核销') }}</el-button>
+              <el-button v-if="auth.canReceive && row.status !== 'paid'" size="small" text type="primary" @click="openReceive(row)">{{ $t('收款核销') }}</el-button>
+              <span v-else-if="!auth.canReceive && row.status !== 'paid'" class="muted">{{ $t('由财务录入') }}</span>
             </template>
           </el-table-column>
         </ScrollTable>

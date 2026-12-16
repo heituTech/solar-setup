@@ -11,6 +11,9 @@ export const useAuthStore = defineStore('auth', {
     authenticated: (state) => Boolean(state.token && state.user),
     role: (state) => state.user?.role || 'guest',
     isAdmin: (state) => state.user?.role === 'admin',
+    isSupplier: (state) => state.user?.role === 'supplier',
+    // 登录后落地页：供应商账号只有产品页
+    homePath: (state) => (state.user?.role === 'supplier' ? '/supplier' : '/dashboard'),
     isManager: (state) => ['admin', 'store_manager'].includes(state.user?.role),
     canSell: (state) => ['admin', 'store_manager', 'store_clerk'].includes(state.user?.role),
     // 客户付款金额录入（收款核销）：仅公司财务与系统管理员

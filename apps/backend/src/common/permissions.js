@@ -13,6 +13,8 @@ const { fail, badRequest } = require('./http');
 const { ROLES } = require('../auth/service');
 
 const API_PREFIX = '/pv/api/erp';
+// 供应商自助接口前缀：供应商账号的白名单范围
+const SUPPLIER_API_PREFIX = `${API_PREFIX}/supplier/`;
 
 function roleValues() {
   return Array.isArray(ROLES) ? ROLES.slice() : Object.keys(ROLES);
@@ -20,8 +22,9 @@ function roleValues() {
 
 // 页面默认权限：null=所有登录用户；[] = 仅管理员
 // 角色范围：店长/店员限本店；finance（公司财务）、warehouse（公司仓库）跨门店；admin 不受限
+// exclude：该角色不可见（供应商账号只保留供应商自己的产品页）
 const PAGE_CATALOG = [
-  { code: 'page:dashboard', module: 'dashboard', name: '概览', roles: null },
+  { code: 'page:dashboard', module: 'dashboard', name: '概览', roles: null, exclude: ['supplier'] },
   { code: 'page:customers', module: 'customers', name: '客户档案', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:customer-levels', module: 'customers', name: '商机等级', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:leads', module: 'project', name: '线索管理', roles: ['store_manager', 'store_clerk'] },
@@ -39,9 +42,15 @@ const PAGE_CATALOG = [
   { code: 'page:pdm', module: 'pdm', name: '产品数据', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:users', module: 'users', name: '账号管理', roles: [] },
   { code: 'page:roles', module: 'roles', name: '权限管理', roles: [] },
-  { code: 'page:agent', module: 'agent', name: 'AI 助手', roles: null },
-  { code: 'page:notifications', module: 'notifications', name: '消息中心', roles: null },
+  { code: 'page:supplier', module: 'supplier', name: '供应商产品', roles: ['supplier'] },
+  { code: 'page:agent', module: 'agent', name: 'AI 助手', roles: null, exclude: ['supplier'] },
+  { code: 'page:notifications', module: 'notifications', name: '消息中心', roles: null, exclude: ['supplier'] },
 ];
+
+// 页面级角色排除：供应商账号只有自己的产品页
+const PAGE_EXCLUDE = new Map(
+  PAGE_CATALOG.filter((page) => Array.isArray(page.exclude)).map((page) => [page.code, page.exclude])
+);
 
 // 这些接口不做权限拦截，避免管理员误操作导致所有人无法登录/取权限
 const ALWAYS_ALLOW = new Set([
@@ -121,6 +130,8 @@ function isAllowed(role, entry, overrides) {
   if (!entry) return true;
   if (role === 'admin') return true;
   if (overrides && overrides.has(entry.code)) return Boolean(overrides.get(entry.code));
+  const excluded = PAGE_EXCLUDE.get(entry.code);
+  if (excluded && excluded.includes(role)) return false;
   if (entry.defaultRoles === null || entry.defaultRoles === undefined) return true;
   return entry.defaultRoles.includes(role);
 }
@@ -131,6 +142,11 @@ async function checkRequest(ctx) {
   if (!user || user.role === 'admin') return;
   const path = ctx._matchedRoute || ctx.routePath || ctx.path;
   if (ALWAYS_ALLOW.has(path)) return;
+  // 供应商账号只能访问供应商自助接口，禁止访问内部业务接口（售价、客户、订单等）
+  if (user.role === 'supplier') {
+    if (!String(path).startsWith(SUPPLIER_API_PREFIX)) fail('forbidden', 403);
+    return;
+  }
   await ensureCache(ctx.app.db);
   const entry = findApiEntry(String(ctx.method).toUpperCase(), path);
   if (!entry) return;
@@ -159,7 +175,7 @@ async function upsertPermission(db, row) {
 }
 
 const MODULE_LABELS = {
-  auth: '账号与权限', master: '主数据', pdm: '产品数据', project: '项目/客户', sales: '销售',
+  auth: '账号与权限', master: '主数据', pdm: '产品数据', supplier: '供应商产品', project: '项目/客户', sales: '销售',
   inventory: '库存', finance: '财务', targets: '门店目标', aftersales: '售后', notification: '消息',
   agent: 'AI 助手', common: '公共',
 };
@@ -278,9 +294,20 @@ async function saveMatrix(db, payload, actor) {
 async function pageCodesFor(db, role) {
   await ensureCache(db);
   if (role === 'admin') return PAGE_CATALOG.map((page) => page.code);
+  // 供应商账号固定只有供应商产品页，忽略权限覆盖，避免误开放内部页面
+  if (role === 'supplier') {
+    return PAGE_CATALOG
+      .filter((page) => Array.isArray(page.roles) && page.roles.includes('supplier'))
+      .map((page) => page.code);
+  }
   const overrides = await loadRoleOverrides(db, role);
   return PAGE_CATALOG
-    .filter((page) => isAllowed(role, catalogCache.get(page.code), overrides))
+    // 目录尚未同步（如新增页面后未重启）时按代码内默认值判断，避免新页面被误放出
+    .filter((page) => isAllowed(
+      role,
+      catalogCache.get(page.code) || { code: page.code, defaultRoles: page.roles ?? null },
+      overrides
+    ))
     .map((page) => page.code);
 }
 

@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const { verifyAccessToken, keyFromEnv } = require('@solar/service-kit');
 const { unauthorized } = require('./http');
 
-const USER_COLUMNS = 'id, username, name, role, store_id, phone, email, status, last_login_at, created_at';
+const USER_COLUMNS = 'id, username, name, role, store_id, supplier_id, phone, email, status, last_login_at, created_at';
 
 function keyFromConfig(app, field) {
   if (app && app.config && app.config.jwt && app.config.jwt[field]) return app.config.jwt[field];

@@ -8,7 +8,7 @@ import ScrollTable from '@/components/ScrollTable.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
 
 const tableRef = ref(null);
-const options = ref({ stores: [] });
+const options = ref({ stores: [], suppliers: [] });
 const filters = reactive({ keyword: '', role: '' });
 const dialog = ref(false);
 const editingId = ref(null);
@@ -18,9 +18,12 @@ const deleteEmail = ref('');
 const deleteCode = ref('');
 const codeSending = ref(false);
 const deleting = ref(false);
-const form = reactive({ username: '', password: '', name: '', role: 'store_clerk', store_id: null, store_ids: [], phone: '', email: '', status: 'active' });
+const form = reactive({ username: '', password: '', name: '', role: 'store_clerk', store_id: null, store_ids: [], supplier_id: null, phone: '', email: '', status: 'active' });
 const ENGINEER_ROLES = ['electrical_engineer', 'structural_engineer'];
 const needEngineerStores = (role) => ENGINEER_ROLES.includes(role);
+// 供应商账号必须绑定一个供应商
+const needSupplier = (role) => role === 'supplier';
+const supplierLabel = (id) => (options.value.suppliers || []).find((item) => Number(item.id) === Number(id))?.name || '-';
 // admin 为系统根账号，永久保留：不提供删除入口
 const isProtected = (row) => String(row.username || '').toLowerCase() === 'admin';
 function storeLabel(row) {
@@ -46,7 +49,7 @@ function load() { tableRef.value?.reload(); }
 function openCreate() {
   Object.assign(form, {
     username: '', password: '', name: '', role: 'store_clerk',
-    store_id: options.value.stores[0]?.id || null, store_ids: [],
+    store_id: options.value.stores[0]?.id || null, store_ids: [], supplier_id: null,
     phone: '', email: '', status: 'active',
   });
   editingId.value = null;
@@ -58,6 +61,7 @@ function openEdit(row) {
     role: row.role === 'applicant' ? '' : row.role,
     store_id: row.store_id,
     store_ids: Array.isArray(row.store_ids) ? row.store_ids.map(Number) : (row.store_id ? [Number(row.store_id)] : []),
+    supplier_id: row.supplier_id || null,
     phone: row.phone, email: row.email,
     status: row.status === 'disabled' ? 'disabled' : 'active',
   });
@@ -69,6 +73,9 @@ async function save() {
   if (needEngineerStores(form.role) && !form.store_ids.length) {
     return ElMessage.warning(t('请选择服务门店'));
   }
+  if (needSupplier(form.role) && !form.supplier_id) {
+    return ElMessage.warning(t('请选择供应商'));
+  }
   try {
     const payload = { ...form };
     if (needEngineerStores(form.role)) {
@@ -76,6 +83,12 @@ async function save() {
       delete payload.store_id;
     } else {
       delete payload.store_ids;
+    }
+    if (needSupplier(form.role)) {
+      payload.supplier_id = Number(form.supplier_id);
+      delete payload.store_id;
+    } else {
+      delete payload.supplier_id;
     }
     if (editingId.value) {
       if (!payload.password) delete payload.password;
@@ -91,6 +104,7 @@ async function save() {
     const map = {
       role_required: t('请选择角色'), store_required: t('请选择门店'), store_not_found: t('请选择门店'),
       engineer_stores_required: t('请选择服务门店'),
+      supplier_required: t('请选择供应商'), supplier_not_found: t('请选择供应商'),
       username_required: t('请输入登录账号'), username_exists: t('登录账号已存在'),
       invalid_username: t('登录账号需为 3-60 位字母、数字或 _ . -'),
       cannot_modify_protected_account: t('admin 账号不可修改登录账号'),
@@ -224,6 +238,9 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <el-table-column prop="store_id" :label="$t('门店')" min-width="160" sortable="custom">
         <template #default="{ row }">{{ storeLabel(row) }}</template>
       </el-table-column>
+      <el-table-column prop="supplier_id" :label="$t('供应商')" min-width="160">
+        <template #default="{ row }">{{ row.supplier_id ? supplierLabel(row.supplier_id) : '-' }}</template>
+      </el-table-column>
       <el-table-column prop="phone" :label="$t('电话')" min-width="140" sortable="custom" />
       <el-table-column prop="email" :label="$t('邮箱')" min-width="180" sortable="custom" />
       <el-table-column prop="status" :label="$t('状态')" width="100" sortable="custom">
@@ -265,6 +282,11 @@ onMounted(async () => { options.value = await get('/master/options'); });
         <el-form-item v-if="needStore(form.role)" :label="$t('所属门店')" required>
           <el-select v-model="form.store_id" :placeholder="$t('请选择门店')" style="width:100%">
             <el-option v-for="store in options.stores" :key="store.id" :value="store.id" :label="store.name" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="needSupplier(form.role)" :label="$t('供应商')" required>
+          <el-select v-model="form.supplier_id" filterable :placeholder="$t('请选择供应商')" style="width:100%">
+            <el-option v-for="item in options.suppliers" :key="item.id" :value="item.id" :label="item.name" />
           </el-select>
         </el-form-item>
         <el-form-item v-if="editingId" :label="$t('状态')">

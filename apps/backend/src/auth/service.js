@@ -7,12 +7,15 @@ const {
 } = require('../common/http');
 const { sendMail } = require('../common/mailer');
 
-// 角色分层：门店角色只看本店；公司职能角色（财务、仓库）跨门店；工程角色按指派项目
+// 角色分层：门店角色只看本店；公司职能角色（财务、仓库）跨门店；工程角色按指派项目；
+// 供应商角色绑定单个供应商，仅可维护自己供应产品的成本价
 const ROLES = [
   'admin', 'store_manager', 'store_clerk', 'finance', 'warehouse',
-  'electrical_engineer', 'structural_engineer', 'construction_captain',
+  'electrical_engineer', 'structural_engineer', 'construction_captain', 'supplier',
 ];
 const STORE_ROLES = ['store_manager', 'store_clerk'];
+// 供应商角色：必须绑定一个供应商
+const SUPPLIER_ROLE = 'supplier';
 // 公司职能角色：不属于任何单店，可处理全部门店业务
 const COMPANY_ROLES = ['finance', 'warehouse'];
 // 跨门店资源池角色：可关联多个服务门店
@@ -41,6 +44,17 @@ async function normalizeEngineerStores(db, input) {
   );
   if (stores.length !== ids.length) badRequest('store_not_found');
   return ids;
+}
+
+/** 供应商角色必须绑定一个有效供应商 */
+async function normalizeSupplier(db, value) {
+  const supplierId = Number(value);
+  if (!supplierId) badRequest('supplier_required');
+  const [rows] = await db.query(
+    "SELECT id FROM suppliers WHERE id = ? AND status = 'active' LIMIT 1", [supplierId]
+  );
+  if (!rows.length) badRequest('supplier_not_found');
+  return supplierId;
 }
 
 async function attachStoreScopes(db, items) {
@@ -98,7 +112,7 @@ async function list(db, query = {}) {
   }, 'id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM users ${clause}`, params);
   const [items] = await db.query(
-    `SELECT id, username, name, role, store_id, phone, email, status, last_login_at, created_at
+    `SELECT id, username, name, role, store_id, supplier_id, phone, email, status, last_login_at, created_at
      FROM users ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
@@ -125,14 +139,17 @@ async function create(db, payload, actor) {
   const engineerStores = isEngineerRole(role)
     ? await normalizeEngineerStores(db, payload.store_ids)
     : [];
+  const supplierId = role === SUPPLIER_ROLE
+    ? await normalizeSupplier(db, payload.supplier_id)
+    : null;
 
   const [exists] = await db.query('SELECT id FROM users WHERE username = ? LIMIT 1', [username]);
   if (exists.length) conflict('username_exists');
 
   const [inserted] = await db.query(
-    `INSERT INTO users (username, password_hash, name, role, store_id, phone, email, status)
-     VALUES (?,?,?,?,?,?,?,?)`,
-    [username, bcrypt.hashSync(password, 10), name, role, storeId,
+    `INSERT INTO users (username, password_hash, name, role, store_id, supplier_id, phone, email, status)
+     VALUES (?,?,?,?,?,?,?,?,?)`,
+    [username, bcrypt.hashSync(password, 10), name, role, storeId, supplierId,
       str(payload.phone, { max: 40 }), str(payload.email, { max: 120 }), 'active']
   );
   for (const scopeId of engineerStores) {
@@ -194,6 +211,17 @@ async function update(db, id, payload, actor) {
       storeId = null;
     }
     sets.push('store_id = ?'); params.push(storeId);
+  }
+  // 供应商角色必须绑定一个供应商；切换为其他角色时自动解绑
+  if (payload.supplier_id !== undefined || payload.role !== undefined) {
+    const role = payload.role ? String(payload.role) : before.role;
+    const supplierId = role === SUPPLIER_ROLE
+      ? await normalizeSupplier(
+        db,
+        payload.supplier_id !== undefined ? payload.supplier_id : before.supplier_id
+      )
+      : null;
+    sets.push('supplier_id = ?'); params.push(supplierId);
   }
   if (payload.phone !== undefined) { sets.push('phone = ?'); params.push(str(payload.phone, { max: 40 })); }
   if (payload.email !== undefined) { sets.push('email = ?'); params.push(str(payload.email, { max: 120 })); }
@@ -536,7 +564,8 @@ async function hardDelete(db, id, code, actor) {
 }
 
 module.exports = {
-  ROLES, STORE_ROLES, COMPANY_ROLES, PENDING_ROLE, publicUser, findByUsername, findByAccount, list, create, update, disable,
+  ROLES, STORE_ROLES, COMPANY_ROLES, PENDING_ROLE, SUPPLIER_ROLE,
+  publicUser, findByUsername, findByAccount, list, create, update, disable,
   changePassword, requestLoginCode, verifyLoginCode, requestRegisterCode, register,
   requestDeleteCode, hardDelete,
 };

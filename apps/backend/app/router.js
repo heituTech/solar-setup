@@ -9,6 +9,7 @@ module.exports = (app) => {
   require('../src/auth/routes').mount(router, app);
   require('../src/master/routes').mount(router, app);
   require('../src/pdm/routes').mount(router, app);
+  require('../src/supplier/routes').mount(router, app);
   require('../src/project/routes').mount(router, app);
   require('../src/targets/routes').mount(router, app);
   require('../src/approvals/routes').mount(router, app);

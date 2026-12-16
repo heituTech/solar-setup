@@ -18,7 +18,7 @@ export const ROLE_LABEL = {
   admin: '管理员', store_manager: '店长', store_clerk: '门店店员',
   finance: '公司财务', warehouse: '公司仓库',
   electrical_engineer: '电气工程师', structural_engineer: '结构工程师',
-  construction_captain: '施工队长', applicant: '待审核',
+  construction_captain: '施工队长', supplier: '供应商', applicant: '待审核',
 };
 
 export const ORDER_STATUS = { draft: '草稿', confirmed: '已确认', cancelled: '已作废' };

@@ -50,4 +50,14 @@ export default {
   仅管理员: 'Administrators only',
   '确认恢复「{role}」的默认权限？已保存的调整将被清除。':
     'Restore default permissions for "{role}"? Saved overrides will be cleared.',
+  请选择供应商: 'Select a supplier',
+  供应商产品: 'Supplier Products',
+  供货价: 'Supply Price',
+  维护价格: 'Update Price',
+  维护供货价: 'Update Supply Price',
+  请输入有效的供货价: 'Enter a valid supply price',
+  更新时间: 'Updated At',
+  '编码 / 名称 / 品牌 / 型号': 'Code / Name / Brand / Model',
+  '仅可查看和维护自己供应的产品与供货价（成本价），销售价不对供应商展示。':
+    'You can only view and maintain your own products and supply prices (cost prices). Sale prices are not shown to suppliers.',
 };

@@ -25,6 +25,7 @@ const routes = [
       { path: 'approvals', component: () => import('@/views/approvals/ApprovalsView.vue'), meta: { title: '审批管理', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:approvals' } },
       { path: 'master', component: () => import('@/views/master/MasterDataView.vue'), meta: { title: '主数据', roles: ['admin'], perm: 'page:master' } },
       { path: 'pdm', component: () => import('@/views/pdm/PdmView.vue'), meta: { title: '产品主数据（PDM）', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:pdm' } },
+      { path: 'supplier', component: () => import('@/views/supplier/SupplierProductsView.vue'), meta: { title: '供应商产品', roles: ['supplier'], perm: 'page:supplier' } },
       { path: 'users', component: () => import('@/views/auth/UsersView.vue'), meta: { title: '账号管理', roles: ['admin'], perm: 'page:users' } },
       { path: 'roles', name: 'roles', component: () => import('@/views/auth/RolesView.vue'), meta: { title: '权限管理', roles: ['admin'], perm: 'page:roles' } },
       { path: 'agent', component: () => import('@/views/agent/AgentView.vue'), meta: { title: 'AI 助手', perm: 'page:agent' } },
@@ -49,9 +50,9 @@ router.beforeEach(async (to) => {
   }
   if (!Array.isArray(auth.user?.permissions)) await auth.refresh();
   if (to.meta.perm && !auth.hasPage(to.meta.perm)) {
-    return to.path === '/dashboard' ? false : { path: '/dashboard' };
+    return to.path === auth.homePath ? false : { path: auth.homePath };
   }
-  if (!to.meta.perm && to.meta.roles && !to.meta.roles.includes(auth.role)) return { path: '/dashboard' };
+  if (!to.meta.perm && to.meta.roles && !to.meta.roles.includes(auth.role)) return { path: auth.homePath };
   return true;
 });
 

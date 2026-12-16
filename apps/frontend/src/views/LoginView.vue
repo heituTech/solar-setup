@@ -28,7 +28,7 @@ async function loadCaptcha() {
 
 function afterLogin() {
   ElMessage.success(t('登录成功'));
-  router.replace(route.query.redirect || '/dashboard');
+  router.replace(route.query.redirect || auth.homePath);
 }
 
 async function submit() {
@@ -82,7 +82,7 @@ onMounted(async () => {
   await loadCaptcha();
   if (auth.token) {
     const ok = await auth.refresh();
-    if (ok) router.replace('/dashboard');
+    if (ok) router.replace(auth.homePath);
   }
 });
 </script>

@@ -34,6 +34,7 @@ const ROLE_LABEL = {
   admin: '管理员', store_manager: '店长', store_clerk: '门店店员',
   finance: '公司财务', warehouse: '公司仓库',
   electrical_engineer: '电气工程师', structural_engineer: '结构工程师', construction_captain: '施工队长',
+  supplier: '供应商',
 };
 
 const MENUS = [
@@ -52,6 +53,7 @@ const MENUS = [
   { path: '/approvals', label: '审批管理', icon: Checked, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:approvals' },
   { path: '/master', label: '主数据', icon: Grid, roles: ['admin'], perm: 'page:master' },
   { path: '/pdm', label: '产品主数据', icon: Goods, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:pdm' },
+  { path: '/supplier', label: '供应商产品', icon: Goods, roles: ['supplier'], perm: 'page:supplier' },
   { path: '/users', label: '账号管理', icon: UserFilled, roles: ['admin'], perm: 'page:users' },
   { path: '/roles', label: '权限管理', icon: Lock, roles: ['admin'], perm: 'page:roles' },
   { path: '/agent', label: 'AI 助手', icon: MagicStick, perm: 'page:agent' },
@@ -192,7 +194,7 @@ onBeforeUnmount(() => {
           </el-icon>
         </div>
         <el-breadcrumb separator="/" class="breadcrumb-container">
-          <el-breadcrumb-item :to="{ path: '/dashboard' }">{{ $t('首页') }}</el-breadcrumb-item>
+          <el-breadcrumb-item :to="{ path: auth.homePath }">{{ $t('首页') }}</el-breadcrumb-item>
           <el-breadcrumb-item>{{ $t(route.meta.title || '概览') }}</el-breadcrumb-item>
         </el-breadcrumb>
 
@@ -213,7 +215,7 @@ onBeforeUnmount(() => {
             </template>
           </el-dropdown>
 
-          <el-badge :value="unread" :hidden="!unread" class="notice-badge">
+          <el-badge v-if="auth.hasPage('page:notifications')" :value="unread" :hidden="!unread" class="notice-badge">
             <div class="navbar-icon" @click="router.push('/notifications')">
               <el-icon :size="18"><Bell /></el-icon>
               <span class="icon-label">{{ $t('消息') }}</span>
@@ -231,7 +233,7 @@ onBeforeUnmount(() => {
                 <el-dropdown-item disabled>
                   {{ auth.user?.username }}（{{ $t(ROLE_LABEL[auth.role] || auth.role) }}）
                 </el-dropdown-item>
-                <el-dropdown-item v-if="isMobile" divided @click="router.push('/notifications')">
+                <el-dropdown-item v-if="isMobile && auth.hasPage('page:notifications')" divided @click="router.push('/notifications')">
                   <el-icon><Bell /></el-icon>{{ $t('消息中心') }}{{ unread ? ` (${unread})` : '' }}
                 </el-dropdown-item>
                 <el-dropdown-item divided @click="openPasswordDialog">

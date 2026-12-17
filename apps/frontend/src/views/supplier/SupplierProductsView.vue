@@ -39,7 +39,7 @@ const priceForm = reactive({ cost_price: 0 });
 
 function openPrice(row) {
   priceTarget.value = row;
-  priceForm.cost_price = Number(row.cost_price || 0);
+  priceForm.cost_price = Number(row.pending_cost_price ?? row.cost_price ?? 0);
   priceDialog.value = true;
 }
 
@@ -47,14 +47,18 @@ async function savePrice() {
   if (priceForm.cost_price === null || priceForm.cost_price < 0) {
     return ElMessage.warning(t('请输入有效的供货价'));
   }
+  if (!priceTarget.value.pending_request_id
+    && Number(priceForm.cost_price) === Number(priceTarget.value.cost_price)) {
+    return ElMessage.warning(t('与当前供货价相同，无需提交'));
+  }
   priceSaving.value = true;
   try {
     await patch(`/supplier/products/${priceTarget.value.id}/price`, { cost_price: priceForm.cost_price });
-    ElMessage.success(t('已保存'));
+    ElMessage.success(t('供货价修改申请已提交，等待管理员审批'));
     priceDialog.value = false;
     await load();
   } catch (error) {
-    ElMessage.error(error.message || t('保存失败'));
+    ElMessage.error(error.message || t('提交失败'));
   } finally {
     priceSaving.value = false;
   }
@@ -76,9 +80,6 @@ onMounted(async () => {
         <span v-if="supplier" class="supplier-name">（{{ supplier.name }}）</span>
       </div>
     </div>
-
-    <el-alert type="info" :closable="false" show-icon class="mb12"
-      :title="$t('仅可查看和维护自己供应的产品与供货价（成本价），销售价不对供应商展示。')" />
 
     <div class="filters">
       <el-input v-model="filters.keyword" :placeholder="$t('编码 / 名称 / 品牌 / 型号')" clearable
@@ -102,6 +103,14 @@ onMounted(async () => {
       <el-table-column prop="cost_price" :label="$t('供货价')" min-width="120" align="right" sortable="custom">
         <template #default="{ row }">{{ money(row.cost_price) }}</template>
       </el-table-column>
+      <el-table-column :label="$t('审批状态')" min-width="150">
+        <template #default="{ row }">
+          <el-tag v-if="row.pending_request_id" size="small" type="warning">
+            {{ $t('待审批') }} {{ money(row.pending_cost_price) }}
+          </el-tag>
+          <span v-else class="muted">-</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
         <template #default="{ row }">
           <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
@@ -117,18 +126,25 @@ onMounted(async () => {
       </el-table-column>
     </ScrollTable>
 
-    <el-dialog v-model="priceDialog" :title="$t('维护供货价')" width="420px">
+    <el-dialog v-model="priceDialog" :title="$t('提交供货价审批')" width="420px">
       <p v-if="priceTarget" class="muted">
         {{ priceTarget.code }} {{ priceTarget.name }}
+      </p>
+      <p v-if="priceTarget" class="muted">
+        {{ $t('当前供货价') }}：{{ money(priceTarget.cost_price) }}
+        <template v-if="priceTarget.pending_request_id">
+          ｜{{ $t('待审批') }}：{{ money(priceTarget.pending_cost_price) }}
+        </template>
       </p>
       <el-form label-width="90px" class="mt12">
         <el-form-item :label="$t('供货价')">
           <el-input-number v-model="priceForm.cost_price" :min="0" :precision="2" style="width:100%" />
         </el-form-item>
       </el-form>
+      <p class="muted">{{ $t('提交后需管理员审批通过后生效') }}</p>
       <template #footer>
         <el-button @click="priceDialog = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" :loading="priceSaving" @click="savePrice">{{ $t('保存') }}</el-button>
+        <el-button type="primary" :loading="priceSaving" @click="savePrice">{{ $t('提交审批') }}</el-button>
       </template>
     </el-dialog>
   </div>

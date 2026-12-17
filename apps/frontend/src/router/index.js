@@ -25,6 +25,7 @@ const routes = [
       { path: 'approvals', component: () => import('@/views/approvals/ApprovalsView.vue'), meta: { title: '审批管理', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:approvals' } },
       { path: 'master', component: () => import('@/views/master/MasterDataView.vue'), meta: { title: '主数据', roles: ['admin'], perm: 'page:master' } },
       { path: 'pdm', component: () => import('@/views/pdm/PdmView.vue'), meta: { title: '产品主数据（PDM）', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:pdm' } },
+      { path: 'supplier-approvals', component: () => import('@/views/supplier/SupplierPriceApprovalsView.vue'), meta: { title: '供货价审批', roles: ['admin'], perm: 'page:supplier-approvals' } },
       { path: 'supplier', component: () => import('@/views/supplier/SupplierProductsView.vue'), meta: { title: '供应商产品', roles: ['supplier'], perm: 'page:supplier' } },
       { path: 'users', component: () => import('@/views/auth/UsersView.vue'), meta: { title: '账号管理', roles: ['admin'], perm: 'page:users' } },
       { path: 'roles', name: 'roles', component: () => import('@/views/auth/RolesView.vue'), meta: { title: '权限管理', roles: ['admin'], perm: 'page:roles' } },

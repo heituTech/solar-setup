@@ -53,6 +53,7 @@ const MENUS = [
   { path: '/approvals', label: '审批管理', icon: Checked, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:approvals' },
   { path: '/master', label: '主数据', icon: Grid, roles: ['admin'], perm: 'page:master' },
   { path: '/pdm', label: '产品主数据', icon: Goods, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:pdm' },
+  { path: '/supplier-approvals', label: '供货价审批', icon: Checked, roles: ['admin'], perm: 'page:supplier-approvals' },
   { path: '/supplier', label: '供应商产品', icon: Goods, roles: ['supplier'], perm: 'page:supplier' },
   { path: '/users', label: '账号管理', icon: UserFilled, roles: ['admin'], perm: 'page:users' },
   { path: '/roles', label: '权限管理', icon: Lock, roles: ['admin'], perm: 'page:roles' },

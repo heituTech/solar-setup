@@ -193,13 +193,40 @@ async function recalcPackagePricing(conn, packageId) {
   return pricing;
 }
 
-/** 组件调价后重算引用它的套餐，保证套餐价格始终等于组件价格之和。 */
-async function recalcPackagesForComponent(conn, componentId) {
+/** 组合售价 = Σ(成员售价)，组合成本 = Σ(成员成本)；组合只允许叶子物料，不再递归。 */
+async function recalcCombinationPricing(conn, combinationId) {
+  const [[row]] = await conn.query(
+    `SELECT COALESCE(SUM(b.qty * c.sale_price), 0) AS sale,
+            COALESCE(SUM(b.qty * c.cost_price), 0) AS cost
+     FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
+     WHERE b.bom_type = 'combination' AND b.parent_product_id = ?`,
+    [combinationId]
+  );
+  const pricing = { sale_price: roundMoney(row.sale), cost_price: roundMoney(row.cost) };
+  await conn.query(
+    'UPDATE products SET sale_price = ?, cost_price = ? WHERE id = ?',
+    [pricing.sale_price, pricing.cost_price, combinationId]
+  );
+  return pricing;
+}
+
+/** 成员调价后重算引用它的组合与套餐，保证上层价格始终等于成员价格之和。 */
+async function recalcParentsForComponent(conn, componentId) {
   const [parents] = await conn.query(
-    "SELECT DISTINCT parent_product_id FROM product_bom_items WHERE bom_type = 'sales' AND component_product_id = ?",
+    `SELECT DISTINCT p.id, p.product_type FROM product_bom_items b
+     JOIN products p ON p.id = b.parent_product_id
+     WHERE b.bom_type IN ('combination', 'sales') AND b.component_product_id = ?`,
     [componentId]
   );
-  for (const parent of parents) await recalcPackagePricing(conn, parent.parent_product_id);
+  for (const parent of parents) {
+    if (parent.product_type === 'combination') {
+      await recalcCombinationPricing(conn, parent.id);
+      // 组合价格变化后，引用该组合的套餐需继续向上重算
+      await recalcParentsForComponent(conn, parent.id);
+    } else {
+      await recalcPackagePricing(conn, parent.id);
+    }
+  }
 }
 
 async function listProducts(db, query = {}, user) {
@@ -270,8 +297,8 @@ async function getProduct(db, id, user) {
     (sum, line) => sum + Number(line.component_cost_price) * Number(line.qty), 0
   ) * 100) / 100;
   let salePrice = Number(product.sale_price);
-  // 套餐价格不落人工值，读取时按组件价格实时汇总
-  if (isPackage(product)) {
+  // 套餐与组合价格不落人工值，读取时按成员价格实时汇总
+  if (isPackage(product) || product.product_type === 'combination') {
     salePrice = sumBomPrice(components, 'component_sale_price');
     bomCost = sumBomPrice(components, 'component_cost_price');
   }
@@ -359,10 +386,10 @@ async function updateProduct(db, id, body, user) {
       `UPDATE products SET ${columns.map((c) => `\`${c}\` = ?`).join(', ')} WHERE id = ?`,
       [...columns.map((c) => payload[c]), id]
     );
-    // 组件价格变更后，同步刷新引用它的套餐价格
+    // 组件价格变更后，同步刷新引用它的组合与套餐价格
     if (!isPackage(before) && (Object.prototype.hasOwnProperty.call(body, 'sale_price')
       || Object.prototype.hasOwnProperty.call(body, 'cost_price'))) {
-      await recalcPackagesForComponent(conn, id);
+      await recalcParentsForComponent(conn, id);
     }
     const [rows] = await conn.query('SELECT * FROM products WHERE id = ?', [id]);
     await record(conn, {
@@ -433,22 +460,12 @@ async function saveBomLines(db, parentId, items, user, { parentType, bomType, re
         [parentId, item.componentId, item.qty, item.unit, bomType, item.sortOrder, item.remark]
       );
     }
-    // 套餐售价与成本均由组件价格汇总，落库值只作为冗余快照
-    let pricing;
-    if (bomType === 'sales') {
-      pricing = await recalcPackagePricing(conn, parentId);
-    } else {
-      const [[costRow]] = await conn.query(
-        `SELECT COALESCE(SUM(b.qty * c.cost_price), 0) AS cost
-         FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
-         WHERE b.parent_product_id = ? AND b.bom_type = ?`,
-        [parentId, bomType]
-      );
-      pricing = { cost_price: Math.round(Number(costRow.cost) * 100) / 100, sale_price: parent.sale_price };
-      await conn.query('UPDATE products SET cost_price = ? WHERE id = ?', [pricing.cost_price, parentId]);
-      // 组合成本变化后，引用该组合的套餐价格需同步重算
-      await recalcPackagesForComponent(conn, parentId);
-    }
+    // 套餐售价与成本、组合售价与成本均由成员价格汇总，落库值只作为冗余快照
+    const pricing = bomType === 'sales'
+      ? await recalcPackagePricing(conn, parentId)
+      : await recalcCombinationPricing(conn, parentId);
+    // 组合价格变化后，引用该组合的套餐价格需同步重算
+    if (bomType === 'combination') await recalcParentsForComponent(conn, parentId);
     await record(conn, {
       module: 'pdm', entity: `product_${bomType}`, entityId: parentId, action: 'save',
       actor, before: { parent_product_id: Number(parentId) },
@@ -730,6 +747,7 @@ async function listCombinations(db, query = {}) {
       row.bom_cost = Math.round(row.components.reduce(
         (sum, line) => sum + Number(line.component_cost_price) * Number(line.qty), 0
       ) * 100) / 100;
+      row.sale_price = sumBomPrice(row.components, 'component_sale_price');
     }
   }
   return paged(rows, total, page, pageSize);

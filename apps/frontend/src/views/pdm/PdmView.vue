@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { ArrowDown, Close } from '@element-plus/icons-vue';
 import { get, post, patch, put } from '@/api/client';
 import { money } from '@/utils/format';
 import { askSyncSalePrice } from '@/utils/pricing';
@@ -419,6 +420,11 @@ const comboCost = computed(() => Math.round(comboLines.value.reduce((sum, line) 
   const product = componentMap.value.get(Number(line.component_product_id));
   return sum + (product ? Number(product.cost_price) * Number(line.qty || 0) : 0);
 }, 0) * 100) / 100);
+// 组合售价 = Σ(成员售价)，由后端落库，前端仅展示
+const comboSaleTotal = computed(() => Math.round(comboLines.value.reduce((sum, line) => {
+  const product = componentMap.value.get(Number(line.component_product_id));
+  return sum + (product ? Number(product.sale_price) * Number(line.qty || 0) : 0);
+}, 0) * 100) / 100);
 
 function fetchCombos({ page, page_size, sort_by, sort_order }) {
   const query = new URLSearchParams({ page, page_size });
@@ -721,6 +727,9 @@ onMounted(loadOptions);
         <el-table-column prop="name" :label="$t('组合名称')" min-width="200" sortable="custom" />
         <el-table-column prop="spec" :label="$t('包含组件')" min-width="260" show-overflow-tooltip />
         <el-table-column prop="component_count" :label="$t('成员数')" width="90" align="center" />
+        <el-table-column :label="$t('售价')" min-width="120" align="right">
+          <template #default="{ row }">{{ money(row.sale_price) }}</template>
+        </el-table-column>
         <el-table-column v-if="canMaintain" :label="$t('组合成本')" min-width="120" align="right">
           <template #default="{ row }">{{ money(row.bom_cost) }}</template>
         </el-table-column>
@@ -750,27 +759,27 @@ onMounted(loadOptions);
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="comboForm.name_en" /></el-form-item></el-col>
         </el-row>
         <el-row :gutter="12">
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="comboForm.name_km" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('组合成本')"><b>{{ money(comboCost) }}</b></el-form-item></el-col>
+          <el-col :xs="24" :sm="8"><el-form-item :label="$t('高棉语名称')"><el-input v-model="comboForm.name_km" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="8"><el-form-item :label="$t('组合售价')"><b>{{ money(comboSaleTotal) }}</b></el-form-item></el-col>
+          <el-col :xs="24" :sm="8"><el-form-item :label="$t('组合成本')"><b>{{ money(comboCost) }}</b></el-form-item></el-col>
         </el-row>
         <el-form-item :label="$t('说明')"><el-input v-model="comboForm.spec" /></el-form-item>
         <el-form-item :label="$t('组合成员')">
-          <div style="width:100%">
-            <div v-for="(line, index) in comboLines" :key="index" class="line-row" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
-              <el-button class="picker-btn" :class="{ 'is-empty': !line.component_product_id }"
-                @click="openPicker('combo', index)">
-                {{ line.component_product_id ? componentLabel(line.component_product_id) : $t('选择组件') }}
-              </el-button>
-              <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:130px" />
-              <span style="width:110px;text-align:right" class="muted">
+          <div class="component-lines" style="width:100%">
+            <div v-for="(line, index) in comboLines" :key="index" class="line-row">
+              <el-input class="picker-field" :model-value="line.component_product_id ? componentLabel(line.component_product_id) : ''"
+                :placeholder="$t('选择组件')" :suffix-icon="ArrowDown" readonly @click="openPicker('combo', index)" />
+              <el-input-number v-model="line.qty" class="line-qty" :min="1" :precision="0" :step="1" />
+              <span class="muted line-price">
                 {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
               </span>
-              <el-button text type="danger" @click="removeComboItem(index)">{{ $t('删除') }}</el-button>
+              <el-button class="line-delete" type="danger" circle plain :icon="Close"
+                :title="$t('删除')" :aria-label="$t('删除')" @click="removeComboItem(index)" />
             </div>
             <el-button text type="primary" @click="addComboItem">+ {{ $t('添加成员') }}</el-button>
           </div>
         </el-form-item>
-        <div class="muted" style="margin-left:110px">{{ $t('按组件成本自动计算') }}</div>
+        <div class="muted" style="margin-left:110px">{{ $t('按成员售价与成本自动计算') }}</div>
       </el-form>
       <template #footer>
         <el-button @click="comboDialog = false">{{ $t('取消') }}</el-button>
@@ -780,7 +789,7 @@ onMounted(loadOptions);
 
     <!-- 组件选择器 -->
     <el-dialog v-model="pickerVisible" :title="$t('选择组件')" width="820px">
-      <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+      <div class="picker-filters" style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
         <el-input v-model="pickerKeyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:260px" />
         <el-select v-model="pickerCategory" :placeholder="$t('分类')" clearable style="width:160px" @change="reloadPicker">
           <el-option v-for="item in pickerCategoryOptions" :key="item.value" :value="item.value" :label="$t(item.label)" />
@@ -806,11 +815,11 @@ onMounted(loadOptions);
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column :label="$t('成本')" width="110" align="right">
-          <template #default="{ row }">{{ money(row.cost_price) }}</template>
+        <el-table-column :label="$t('单价')" width="110" align="right">
+          <template #default="{ row }">{{ money(row.sale_price) }}</template>
         </el-table-column>
       </el-table>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px">
+      <div class="picker-footer">
         <el-pagination
           v-model:current-page="pickerPage"
           :page-size="pickerPageSize"
@@ -819,7 +828,7 @@ onMounted(loadOptions);
           small
           @current-change="fetchPicker"
         />
-        <div>
+        <div class="picker-actions">
           <el-button @click="pickerVisible = false">{{ $t('取消') }}</el-button>
           <el-button type="primary" :disabled="!pickerSelectedId" @click="confirmPicker">{{ $t('确认选择') }}</el-button>
         </div>
@@ -884,26 +893,21 @@ onMounted(loadOptions);
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('套餐名称')" required><el-input v-model="packageForm.name" /></el-form-item></el-col>
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="packageForm.name_en" /></el-form-item></el-col>
         </el-row>
-        <el-row :gutter="12">
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="packageForm.name_km" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('套餐售价')"><b>{{ money(packageSaleTotal) }}</b></el-form-item></el-col>
-        </el-row>
+        <el-form-item :label="$t('高棉语名称')"><el-input v-model="packageForm.name_km" /></el-form-item>
         <el-form-item :label="$t('说明')"><el-input v-model="packageForm.spec" /></el-form-item>
         <el-form-item :label="$t('组件清单')">
-          <div style="width:100%">
+          <div class="component-lines" style="width:100%">
             <div v-for="group in PACKAGE_GROUPS" :key="group.key" class="pkg-group">
               <div class="pkg-group-title">{{ $t(group.label) }}</div>
-              <div v-for="{ line, index } in packageGroupLines(group.key)" :key="index" class="line-row"
-                style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
-                <el-button class="picker-btn" :class="{ 'is-empty': !line.component_product_id }"
-                  @click="openPicker('package', index)">
-                  {{ line.component_product_id ? componentLabel(line.component_product_id) : $t('选择组件') }}
-                </el-button>
-                <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:130px" />
-                <span style="width:110px;text-align:right" class="muted">
-                  {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
+              <div v-for="{ line, index } in packageGroupLines(group.key)" :key="index" class="line-row">
+                <el-input class="picker-field" :model-value="line.component_product_id ? componentLabel(line.component_product_id) : ''"
+                  :placeholder="$t('选择组件')" :suffix-icon="ArrowDown" readonly @click="openPicker('package', index)" />
+                <el-input-number v-model="line.qty" class="line-qty" :min="1" :precision="0" :step="1" />
+                <span class="muted line-price">
+                  {{ money((componentMap.get(line.component_product_id)?.sale_price || 0) * Number(line.qty || 0)) }}
                 </span>
-                <el-button text type="danger" @click="removeComponent(index)">{{ $t('删除') }}</el-button>
+                <el-button class="line-delete" type="danger" circle plain :icon="Close"
+                  :title="$t('删除')" :aria-label="$t('删除')" @click="removeComponent(index)" />
               </div>
               <el-button text type="primary" @click="addComponent(group.key)">+ {{ $t(group.label) }}</el-button>
             </div>
@@ -916,7 +920,7 @@ onMounted(loadOptions);
             <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('毛利率')"><b>{{ packageMargin }}%</b></el-form-item></el-col>
           </template>
         </el-row>
-        <div class="muted" style="margin-left:110px">{{ $t('套餐售价与成本由组件价格自动汇总，不可手工修改') }}</div>
+        <div class="muted package-pricing-note">{{ $t('套餐售价与成本由组件价格自动汇总，不可手工修改') }}</div>
       </el-form>
       <template #footer>
         <el-button @click="packageDialog = false">{{ $t('取消') }}</el-button>
@@ -929,8 +933,32 @@ onMounted(loadOptions);
 <style scoped>
 .pkg-group { margin-bottom: 10px; }
 .pkg-group-title { font-weight: 600; font-size: 13px; color: #606266; margin-bottom: 6px; }
-.picker-btn { flex: 1; min-width: 0; justify-content: flex-start; }
-.picker-btn.is-empty { color: #a8abb2; }
-.picker-btn :deep(span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.component-lines .line-row { display: grid; grid-template-columns: minmax(0, 1fr) 130px 110px 30px; gap: 8px; margin-bottom: 8px; align-items: center; }
+.picker-field { width: 100%; min-width: 0; cursor: pointer; }
+.picker-field :deep(.el-input__wrapper),
+.picker-field :deep(.el-input__inner) { cursor: pointer; }
+.component-lines .line-qty { width: 130px; }
+.component-lines .line-price { width: 110px; text-align: right; }
+.component-lines .line-delete { width: 30px; height: 30px; min-height: 30px; padding: 0; margin: 0; justify-self: end; }
+.package-pricing-note { margin-left: 110px; }
+.picker-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
+.picker-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.picker-actions .el-button { margin-left: 0; }
 :deep(.el-table .picker-selected td) { background: var(--el-color-primary-light-9); }
+
+@media (max-width: 768px) {
+  .picker-filters { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .picker-filters > .el-input { grid-column: 1 / -1; width: 100% !important; }
+  .picker-filters > .el-select { width: 100% !important; min-width: 0; }
+  .picker-footer { flex-direction: column; align-items: stretch; }
+  .picker-footer .el-pagination { justify-content: center; }
+  .picker-actions { width: 100%; margin-left: 0; }
+  .picker-actions .el-button { flex: 1; min-height: 40px; margin: 0; }
+  .component-lines .line-row { grid-template-columns: 110px minmax(0, 1fr) 30px; }
+  .component-lines .picker-field { grid-column: 1 / -1; }
+  .component-lines .line-qty { width: 110px !important; }
+  .component-lines .line-price { width: auto !important; text-align: right !important; }
+  .component-lines .line-delete { grid-column: 3; }
+  .package-pricing-note { margin-left: 0; }
+}
 </style>

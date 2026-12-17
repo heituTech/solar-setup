@@ -99,11 +99,20 @@ async function createOrder(db, payload, user) {
   const bundleIds = products
     .filter((product) => product.product_type === 'package' || product.product_type === 'combination')
     .map((product) => Number(product.id));
-  const snapshotMap = bundleIds.length ? await pdmService.packageSnapshot(db, bundleIds) : new Map();
+  const snapshotMap = bundleIds.length ? await pdmService.packageSnapshot(db, bundleIds, user) : new Map();
 
   const lines = items.map((item) => {
     const product = productMap.get(Number(item.product_id));
     if (!product) badRequest('product_not_found');
+    // 模拟套餐仅创建者可使用，作废套餐不可开单
+    if (product.product_type === 'package' && !isAdmin(user)
+      && product.package_status !== 'on_sale'
+      && Number(product.created_by) !== Number(user.id)) {
+      badRequest('package_not_found');
+    }
+    if (product.product_type === 'package' && product.package_status === 'void') {
+      badRequest('package_not_found');
+    }
     const amount = qty(item.qty);
     // 单价以产品资料为准，销售开单不允许改价
     const unitPrice = Number(product.sale_price);

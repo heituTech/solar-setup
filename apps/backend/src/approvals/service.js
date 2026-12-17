@@ -7,8 +7,9 @@ const {
 } = require('../common/http');
 const projectService = require('../project/service');
 const inventoryService = require('../inventory/service');
+const pdmService = require('../pdm/service');
 
-const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote'];
+const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote', 'package_publish'];
 const APPROVER_ROLES = ['store_manager', 'admin'];
 
 const UNION_SQL = `
@@ -81,6 +82,16 @@ const UNION_SQL = `
   FROM material_issues mi
   LEFT JOIN stores s ON s.id = mi.store_id
   WHERE mi.status IN ('draft', 'approved', 'rejected')
+  UNION ALL
+  SELECT 'package_publish', r.product_id, r.package_code, r.package_name,
+         CONCAT('套餐上架 · ', COALESCE(p.code, '-')),
+         NULL, NULL, r.requested_by, r.requested_by_name, r.store_id, s.name,
+         r.status, r.created_at,
+         CASE WHEN r.status = 'pending_manager' THEN 'pending'
+              WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END
+  FROM package_publish_requests r
+  LEFT JOIN products p ON p.id = r.product_id
+  LEFT JOIN stores s ON s.id = r.store_id
 `;
 
 function scopeClause(user) {
@@ -215,6 +226,17 @@ async function approvalMeta(db, bizType, bizId) {
     if (!rows.length) notFound('approval_not_found');
     return { ...rows[0], biz_no: rows[0].quote_no, title: rows[0].quote_no };
   }
+  if (bizType === 'package_publish') {
+    const [rows] = await db.query(
+      `SELECT r.*, p.name AS package_name, p.sale_price
+       FROM package_publish_requests r
+       JOIN products p ON p.id = r.product_id
+       WHERE r.product_id = ? AND r.status = 'pending_manager'
+       ORDER BY r.id DESC LIMIT 1`, [bizId]
+    );
+    if (!rows.length) notFound('approval_not_found');
+    return { ...rows[0], biz_no: rows[0].package_code, title: rows[0].package_name };
+  }
   const [rows] = await db.query('SELECT * FROM material_issues WHERE id = ? LIMIT 1', [bizId]);
   if (!rows.length) notFound('approval_not_found');
   return { ...rows[0], biz_no: rows[0].issue_no, title: rows[0].issue_no };
@@ -278,6 +300,8 @@ async function decideApproval(db, bizType, bizId, action, payload, user) {
     await projectService.reviewLeadClaimRequest(db, id, approve, payload || {}, user);
   } else if (bizType === 'structural_quote') {
     await projectService.reviewStructuralQuote(db, meta.project_id, approve, payload || {}, user);
+  } else if (bizType === 'package_publish') {
+    await pdmService.reviewPublishRequest(db, id, approve, payload || {}, user);
   }
 
   return {

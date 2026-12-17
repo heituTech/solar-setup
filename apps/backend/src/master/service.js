@@ -198,7 +198,7 @@ async function remove(db, resource, id, actor) {
   });
 }
 
-async function options(db) {
+async function options(db, user) {
   const [stores] = await db.query(
     "SELECT id, code, name, region FROM stores WHERE status = 'active' ORDER BY id"
   );
@@ -206,9 +206,15 @@ async function options(db) {
     `SELECT id, code, name, category, product_type, brand, model, unit, sale_price, cost_price
      FROM products WHERE status = 'active' ORDER BY category, id`
   );
+  // 套餐下拉：在售套餐对全员可见，模拟/作废套餐仅创建者可见
+  const isAdmin = user && user.role === 'admin';
+  const packageWhere = isAdmin
+    ? "product_type = 'package'"
+    : "(product_type = 'package' AND (package_status = 'on_sale' OR created_by = ?))";
   const [packages] = await db.query(
-    `SELECT id, code, name, category, unit, sale_price, cost_price
-     FROM products WHERE status = 'active' AND product_type = 'package' ORDER BY id`
+    `SELECT id, code, name, category, unit, sale_price, cost_price, package_status, created_by, created_by_name
+     FROM products WHERE ${packageWhere} ORDER BY id`,
+    isAdmin ? [] : [Number(user ? user.id : 0)]
   );
   const [suppliers] = await db.query("SELECT id, code, name FROM suppliers WHERE status = 'active' ORDER BY id");
   const [engineers] = await db.query(

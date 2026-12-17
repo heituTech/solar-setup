@@ -3109,12 +3109,19 @@ async function createQuote(db, projectId, payload, user) {
   const snapshotIds = products
     .filter((product) => product.product_type === 'package' || product.product_type === 'combination')
     .map((product) => Number(product.id));
-  const snapshotMap = snapshotIds.length ? await pdmService.packageSnapshot(db, snapshotIds) : new Map();
+  const snapshotMap = snapshotIds.length ? await pdmService.packageSnapshot(db, snapshotIds, user) : new Map();
 
   // 单价/名称/单位以产品资料为准，客户传入的价格不参与计算
   const normalized = items.map((item) => {
     const product = productMap.get(Number(item.product_id));
     if (!product) badRequest('product_not_found');
+    // 模拟套餐仅创建者可用，作废套餐不可报价
+    if (product.product_type === 'package'
+      && (product.package_status === 'void'
+        || (!isAdmin(user) && product.package_status !== 'on_sale'
+          && Number(product.created_by) !== Number(user.id)))) {
+      badRequest('package_not_found');
+    }
     const qtyValue = qty(item.qty);
     const unitPrice = Number(product.sale_price);
     const isExpandable = product.product_type === 'package' || product.product_type === 'combination';

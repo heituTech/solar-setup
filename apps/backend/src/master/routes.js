@@ -6,7 +6,7 @@ const { actorOf } = require('../common/http');
 const service = require('./service');
 
 async function listOptions(ctx) {
-  const body = await service.options(ctx.app.db);
+  const body = await service.options(ctx.app.db, ctx.state.user);
   // 产品成本仅系统管理员可见：下拉选项对其他角色剥离进价
   if (!isAdmin(ctx.state.user)) {
     for (const key of ['products', 'packages']) {

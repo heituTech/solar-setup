@@ -86,6 +86,31 @@
       </el-tab-pane>
     </el-tabs>
 
+    <el-dialog v-model="packageDetailVisible" :title="$t('套餐明细')" width="720px">
+      <template v-if="packageDetail">
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item :label="$t('套餐编码')">{{ packageDetail.code }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('套餐名称')">{{ packageDetail.name }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('套餐售价')">{{ money(packageDetail.sale_price) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('组件数')">{{ packageDetail.component_count }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('创建人')">{{ packageDetail.created_by_name || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('创建时间')">{{ packageDetail.created_at }}</el-descriptions-item>
+        </el-descriptions>
+        <el-table :data="packageDetail.components || []" size="small" border style="margin-top:12px" max-height="320">
+          <el-table-column prop="component_code" :label="$t('组件编码')" width="110" />
+          <el-table-column prop="component_name" :label="$t('组件名称')" min-width="180" />
+          <el-table-column prop="qty" :label="$t('数量')" width="90" align="right" />
+          <el-table-column prop="component_unit" :label="$t('单位')" width="80" />
+          <el-table-column :label="$t('组件售价')" width="110" align="right">
+            <template #default="{ row }">{{ money(row.component_sale_price) }}</template>
+          </el-table-column>
+        </el-table>
+      </template>
+      <template #footer>
+        <el-button @click="packageDetailVisible = false">{{ $t('关闭') }}</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="flowDialog" :title="$t(flowForm.id ? '编辑审批流' : '新增审批流')" width="520px">
       <el-form label-position="top">
         <el-form-item :label="$t('流程编码')" required>
@@ -125,6 +150,7 @@ import { onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch } from '@/api/client';
+import { money } from '@/utils/format';
 import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
@@ -153,6 +179,7 @@ const BIZ_TYPES = [
   { value: 'material_issue', label: '领料审批' },
   { value: 'lead_claim', label: '线索认领审批' },
   { value: 'structural_quote', label: '结构工程报价审批' },
+  { value: 'package_publish', label: '套餐上架审批' },
 ];
 
 const bizLabel = (value) => t((BIZ_TYPES.find((item) => item.value === value) || {}).label || value || '-');
@@ -172,8 +199,22 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
 function load() { tableRef.value?.reload(); }
 
 function jump(row) {
+  if (row.biz_type === 'package_publish') return openPackageDetail(row);
   if (!row.detail_path) return ElMessage.info(t('暂无可跳转的业务详情'));
   router.push(row.detail_path);
+}
+
+// 套餐上架审批：店长只读查看套餐明细后决定是否上架
+const packageDetail = ref(null);
+const packageDetailVisible = ref(false);
+
+async function openPackageDetail(row) {
+  try {
+    packageDetail.value = await get(`/pdm/products/${row.biz_id}`);
+    packageDetailVisible.value = true;
+  } catch (error) {
+    ElMessage.error(error.message || t('加载套餐明细失败'));
+  }
 }
 
 async function approve(row) {

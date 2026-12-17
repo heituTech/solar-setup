@@ -11,6 +11,8 @@ import ScrollTable from '@/components/ScrollTable.vue';
 const auth = useAuthStore();
 // 产品主数据维护仅系统管理员；店长/店员只读查看，且接口层已对非管理员隐藏成本
 const canMaintain = computed(() => auth.role === 'admin');
+// 套餐：门店角色可自建模拟套餐（仅本人可见），上架需店长审批
+const canMaintainPackages = computed(() => ['admin', 'store_manager', 'store_clerk'].includes(auth.role));
 
 const active = ref('products');
 const options = ref({ suppliers: [], product_categories: [], products: [] });
@@ -18,7 +20,7 @@ const options = ref({ suppliers: [], product_categories: [], products: [] });
 const productTableRef = ref(null);
 const packageTableRef = ref(null);
 const productState = reactive({ keyword: '', category: '', status: '' });
-const packageState = reactive({ keyword: '', status: '' });
+const packageState = reactive({ keyword: '', package_status: '' });
 
 // 按产品分类展示不同的结构化规格字段，落到 products.spec_json
 const SPEC_SCHEMA = {
@@ -168,7 +170,7 @@ function fetchProducts({ page, page_size, sort_by, sort_order }) {
 function fetchPackages({ page, page_size, sort_by, sort_order }) {
   const query = new URLSearchParams({ page, page_size });
   if (packageState.keyword) query.set('keyword', packageState.keyword);
-  if (packageState.status) query.set('status', packageState.status);
+  if (packageState.package_status) query.set('package_status', packageState.package_status);
   if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
   return get(`/pdm/packages?${query.toString()}`);
 }
@@ -273,6 +275,10 @@ const packageEditingId = ref(null);
 const packageForm = ref({});
 const packageLines = ref([]);
 
+const PACKAGE_STATUS_LABEL = { draft: '模拟', on_sale: '在售', void: '作废' };
+const packageStatusLabel = (value) => t(PACKAGE_STATUS_LABEL[value] || value || '-');
+const packageStatusType = (value) => (value === 'on_sale' ? 'success' : value === 'void' ? 'info' : 'warning');
+
 function groupOfProduct(product) {
   if (!product) return null;
   if (product.product_type === 'combination') return 'combination';
@@ -293,14 +299,19 @@ const bomCost = computed(() => Math.round(packageLines.value.reduce((sum, line) 
   const product = componentMap.value.get(Number(line.component_product_id));
   return sum + (product ? Number(product.cost_price) * Number(line.qty || 0) : 0);
 }, 0) * 100) / 100);
+// 套餐售价由组件售价自动汇总，不允许人工维护
+const packageSaleTotal = computed(() => Math.round(packageLines.value.reduce((sum, line) => {
+  const product = componentMap.value.get(Number(line.component_product_id));
+  return sum + (product ? Number(product.sale_price) * Number(line.qty || 0) : 0);
+}, 0) * 100) / 100);
 const packageMargin = computed(() => {
-  const price = Number(packageForm.value.sale_price || 0);
+  const price = packageSaleTotal.value;
   if (!price) return 0;
   return Math.round((price - bomCost.value) / price * 10000) / 100;
 });
 
 function blankPackage() {
-  return { name: '', name_en: '', name_km: '', spec: '', sale_price: 0 };
+  return { name: '', name_en: '', name_km: '', spec: '' };
 }
 
 function openPackageCreate() {
@@ -314,7 +325,7 @@ async function openPackageEdit(row) {
   const detail = await get(`/pdm/products/${row.id}`);
   packageForm.value = {
     name: detail.name || '', name_en: detail.name_en || '', name_km: detail.name_km || '',
-    spec: detail.spec || '', sale_price: Number(detail.sale_price || 0),
+    spec: detail.spec || '',
   };
   packageLines.value = (detail.components || []).map((line) => ({
     component_product_id: line.component_product_id,
@@ -338,10 +349,8 @@ async function savePackage() {
     (line) => componentMap.value.get(Number(line.component_product_id))?.product_type === 'combination'
   );
   if (!hasCombination) return ElMessage.warning(t('套餐至少包含一个产品组合'));
-  const payload = {
-    ...packageForm.value, product_type: 'package', category: 'package', unit: 'set',
-    cost_price: bomCost.value,
-  };
+  // 售价/成本由组件自动汇总，不提交人工价格
+  const payload = { ...packageForm.value, product_type: 'package', category: 'package', unit: 'set' };
   try {
     let id = packageEditingId.value;
     if (id) await patch(`/pdm/products/${id}`, payload);
@@ -360,9 +369,42 @@ async function savePackage() {
   }
 }
 
-async function togglePackage(row) {
-  await toggleProduct(row);
-  await loadPackages();
+async function submitPackagePublish(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('提交后套餐将进入店长审批，审批期间不能修改。确认提交「{name}」上架？', { name: row.name }),
+      t('提交上架'), { confirmButtonText: t('提交'), cancelButtonText: t('取消'), type: 'warning' }
+    );
+  } catch { return; }
+  try {
+    const result = await post(`/pdm/products/${row.id}/publish-request`, {});
+    ElMessage.success(result && result.auto_approved ? t('已上架') : t('已提交，等待店长审批'));
+    await loadPackages();
+    await loadOptions();
+  } catch (error) { ElMessage.error(error.message || t('操作失败')); }
+}
+
+async function voidPackage(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认作废套餐「{name}」？作废后不可再被引用。', { name: row.name }),
+      t('作废套餐'), { confirmButtonText: t('作废'), cancelButtonText: t('取消'), type: 'warning' }
+    );
+  } catch { return; }
+  try {
+    await post(`/pdm/products/${row.id}/package-status`, { action: 'void' });
+    ElMessage.success(t('已作废'));
+    await loadPackages();
+    await loadOptions();
+  } catch (error) { ElMessage.error(error.message || t('操作失败')); }
+}
+
+async function restorePackage(row) {
+  try {
+    await post(`/pdm/products/${row.id}/package-status`, { action: 'restore' });
+    ElMessage.success(t('已恢复为模拟'));
+    await loadPackages();
+  } catch (error) { ElMessage.error(error.message || t('操作失败')); }
 }
 
 // ---------------- 产品组合 ----------------
@@ -547,11 +589,11 @@ onMounted(loadOptions);
   <div class="page">
     <div class="page-header">
       <div class="page-title">{{ $t('产品主数据（PDM）') }}</div>
-      <template v-if="canMaintain">
+      <el-button v-if="active === 'packages' && canMaintainPackages" type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>
+      <template v-else-if="canMaintain">
         <el-button v-if="active === 'products'" type="primary" @click="openProductCreate('material')">+ {{ $t('新增产品') }}</el-button>
         <el-button v-else-if="active === 'services'" type="primary" @click="openProductCreate('service')">+ {{ $t('新增服务') }}</el-button>
-        <el-button v-else-if="active === 'packages'" type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>
-        <el-button v-else type="primary" @click="openComboCreate">+ {{ $t('新增产品组合') }}</el-button>
+        <el-button v-else-if="active === 'combinations'" type="primary" @click="openComboCreate">+ {{ $t('新增产品组合') }}</el-button>
       </template>
     </div>
 
@@ -615,39 +657,49 @@ onMounted(loadOptions);
       <div class="filters mt12">
         <el-input v-model="packageState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:220px"
           @keyup.enter="loadPackages" />
-        <el-select v-model="packageState.status" :placeholder="$t('状态')" clearable style="width:110px" @change="loadPackages">
-          <el-option :label="$t('启用')" value="active" />
-          <el-option :label="$t('停用')" value="inactive" />
+        <el-select v-model="packageState.package_status" :placeholder="$t('状态')" clearable style="width:120px" @change="loadPackages">
+          <el-option :label="$t('模拟')" value="draft" />
+          <el-option :label="$t('在售')" value="on_sale" />
+          <el-option :label="$t('作废')" value="void" />
         </el-select>
         <el-button @click="loadPackages">{{ $t('查询') }}</el-button>
       </div>
       <ScrollTable ref="packageTableRef" :loader="fetchPackages" height="calc(100vh - 360px)">
         <el-table-column prop="code" :label="$t('编码')" min-width="110" sortable="custom" />
-        <el-table-column prop="name" :label="$t('套餐名称')" min-width="200" sortable="custom" />
-        <el-table-column prop="spec" :label="$t('包含组件')" min-width="260" show-overflow-tooltip />
+        <el-table-column prop="name" :label="$t('套餐名称')" min-width="190" sortable="custom" />
+        <el-table-column prop="spec" :label="$t('包含组件')" min-width="220" show-overflow-tooltip />
         <el-table-column prop="component_count" :label="$t('组件数')" width="90" align="center" />
-        <el-table-column v-if="canMaintain" :label="$t('套餐成本')" min-width="120" align="right">
+        <el-table-column v-if="canMaintain" :label="$t('套餐成本')" min-width="110" align="right">
           <template #default="{ row }">{{ money(row.bom_cost) }}</template>
         </el-table-column>
-        <el-table-column prop="sale_price" :label="$t('套餐售价')" min-width="120" align="right" sortable="custom">
+        <el-table-column prop="sale_price" :label="$t('套餐售价')" min-width="110" align="right" sortable="custom">
           <template #default="{ row }">{{ money(row.sale_price) }}</template>
         </el-table-column>
-        <el-table-column v-if="canMaintain" :label="$t('毛利率')" min-width="100" align="right">
+        <el-table-column v-if="canMaintain" :label="$t('毛利率')" min-width="90" align="right">
           <template #default="{ row }">{{ row.margin }}%</template>
         </el-table-column>
-        <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
+        <el-table-column :label="$t('状态')" width="140" sortable="custom" prop="package_status">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
-              {{ row.status === 'active' ? $t('启用') : $t('停用') }}
+            <el-tag size="small" :type="packageStatusType(row.package_status)">
+              {{ packageStatusLabel(row.package_status) }}
+            </el-tag>
+            <el-tag v-if="row.pending_request_status" size="small" type="warning" style="margin-left:4px">
+              {{ $t('待审批') }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="canMaintain" :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
+        <el-table-column prop="created_by_name" :label="$t('创建人')" width="110" sortable="custom" />
+        <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
+        <el-table-column :label="$t('操作')" width="240" class-name="col-actions" fixed="right">
           <template #default="{ row }">
-            <el-button size="small" text type="primary" @click="openPackageEdit(row)">{{ $t('编辑') }}</el-button>
-            <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="togglePackage(row)">
-              {{ row.status === 'active' ? $t('停用') : $t('启用') }}
-            </el-button>
+            <el-button v-if="row.permissions && row.permissions.edit" size="small" text type="primary"
+              @click="openPackageEdit(row)">{{ $t('编辑') }}</el-button>
+            <el-button v-if="row.permissions && row.permissions.publish" size="small" text type="success"
+              @click="submitPackagePublish(row)">{{ $t('提交上架') }}</el-button>
+            <el-button v-if="row.permissions && row.permissions.restore" size="small" text type="primary"
+              @click="restorePackage(row)">{{ $t('恢复模拟') }}</el-button>
+            <el-button v-if="row.permissions && row.permissions.void" size="small" text type="danger"
+              @click="voidPackage(row)">{{ $t('作废') }}</el-button>
           </template>
         </el-table-column>
       </ScrollTable>
@@ -830,13 +882,11 @@ onMounted(loadOptions);
       <el-form label-width="110px">
         <el-row :gutter="12">
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('套餐名称')" required><el-input v-model="packageForm.name" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('套餐售价')">
-            <el-input-number v-model="packageForm.sale_price" :min="0" :precision="2" style="width:100%" />
-          </el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="packageForm.name_en" /></el-form-item></el-col>
         </el-row>
         <el-row :gutter="12">
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="packageForm.name_en" /></el-form-item></el-col>
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="packageForm.name_km" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('套餐售价')"><b>{{ money(packageSaleTotal) }}</b></el-form-item></el-col>
         </el-row>
         <el-form-item :label="$t('说明')"><el-input v-model="packageForm.spec" /></el-form-item>
         <el-form-item :label="$t('组件清单')">
@@ -860,11 +910,13 @@ onMounted(loadOptions);
           </div>
         </el-form-item>
         <el-row :gutter="12">
-          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('套餐成本')"><b>{{ money(bomCost) }}</b></el-form-item></el-col>
-          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('套餐售价')"><b>{{ money(packageForm.sale_price) }}</b></el-form-item></el-col>
-          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('毛利率')"><b>{{ packageMargin }}%</b></el-form-item></el-col>
+          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('套餐售价')"><b>{{ money(packageSaleTotal) }}</b></el-form-item></el-col>
+          <template v-if="canMaintain">
+            <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('套餐成本')"><b>{{ money(bomCost) }}</b></el-form-item></el-col>
+            <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('毛利率')"><b>{{ packageMargin }}%</b></el-form-item></el-col>
+          </template>
         </el-row>
-        <div class="muted" style="margin-left:110px">{{ $t('按组件成本自动计算') }}</div>
+        <div class="muted" style="margin-left:110px">{{ $t('套餐售价与成本由组件价格自动汇总，不可手工修改') }}</div>
       </el-form>
       <template #footer>
         <el-button @click="packageDialog = false">{{ $t('取消') }}</el-button>

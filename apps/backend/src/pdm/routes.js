@@ -2,7 +2,6 @@
 
 const { roles } = require('../common/auth');
 const { isAdmin } = require('../common/scope');
-const { actorOf } = require('../common/http');
 const service = require('./service');
 
 // 非管理员隐藏成本相关字段：cost_price / component_cost_price / bom_cost / margin / cost
@@ -20,15 +19,15 @@ function stripCost(value) {
 }
 
 async function listProducts(ctx) {
-  ctx.body = await service.listProducts(ctx.app.db, ctx.query);
+  ctx.body = await service.listProducts(ctx.app.db, ctx.query, ctx.state.user);
 }
 
 async function getProduct(ctx) {
-  ctx.body = await service.getProduct(ctx.app.db, ctx.params.id);
+  ctx.body = await service.getProduct(ctx.app.db, ctx.params.id, ctx.state.user);
 }
 
 async function listPackages(ctx) {
-  ctx.body = await service.listPackages(ctx.app.db, ctx.query);
+  ctx.body = await service.listPackages(ctx.app.db, ctx.query, ctx.state.user);
 }
 
 async function listCombinations(ctx) {
@@ -36,7 +35,7 @@ async function listCombinations(ctx) {
 }
 
 async function expandPackage(ctx) {
-  ctx.body = await service.expandPackage(ctx.app.db, ctx.params.id, ctx.query.qty);
+  ctx.body = await service.expandPackage(ctx.app.db, ctx.params.id, ctx.query.qty, ctx.state.user);
 }
 
 // 成本仅系统管理员可见：查询结果按当前用户过滤成本字段
@@ -48,27 +47,39 @@ function hideCost(handler) {
 }
 
 async function createProduct(ctx) {
-  ctx.body = await service.createProduct(ctx.app.db, ctx.request.body || {}, actorOf(ctx));
+  ctx.body = await service.createProduct(ctx.app.db, ctx.request.body || {}, ctx.state.user);
   ctx.status = 201;
 }
 
 async function updateProduct(ctx) {
-  ctx.body = await service.updateProduct(ctx.app.db, ctx.params.id, ctx.request.body || {}, actorOf(ctx));
+  ctx.body = await service.updateProduct(ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user);
 }
 
 async function saveBom(ctx) {
   const body = ctx.request.body || {};
-  ctx.body = await service.saveBom(ctx.app.db, ctx.params.id, body.items || [], actorOf(ctx));
+  ctx.body = await service.saveBom(ctx.app.db, ctx.params.id, body.items || [], ctx.state.user);
 }
 
 async function setStatus(ctx) {
   const body = ctx.request.body || {};
-  ctx.body = await service.setStatus(ctx.app.db, ctx.params.id, body.status, actorOf(ctx));
+  ctx.body = await service.setStatus(ctx.app.db, ctx.params.id, body.status, ctx.state.user);
 }
 
 async function saveCombination(ctx) {
   const body = ctx.request.body || {};
-  ctx.body = await service.saveCombination(ctx.app.db, ctx.params.id, body.items || [], actorOf(ctx));
+  ctx.body = await service.saveCombination(ctx.app.db, ctx.params.id, body.items || [], ctx.state.user);
+}
+
+async function requestPublish(ctx) {
+  ctx.body = await service.requestPublish(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
+  );
+  ctx.status = 201;
+}
+
+async function setPackageStatus(ctx) {
+  const body = ctx.request.body || {};
+  ctx.body = await service.setPackageStatus(ctx.app.db, ctx.params.id, body.action, ctx.state.user);
 }
 
 function mount(router, app) {
@@ -79,10 +90,16 @@ function mount(router, app) {
   router.get('/pv/api/erp/pdm/combinations', app.auth, hideCost(listCombinations));
   router.get('/pv/api/erp/pdm/packages/:id/expand', app.auth, hideCost(expandPackage));
 
-  // 维护类：仅管理员
-  router.post('/pv/api/erp/pdm/products', app.auth, roles('admin'), createProduct);
-  router.patch('/pv/api/erp/pdm/products/:id', app.auth, roles('admin'), updateProduct);
-  router.put('/pv/api/erp/pdm/products/:id/bom', app.auth, roles('admin'), saveBom);
+  // 套餐：门店角色可自建模拟套餐，默认仅创建者可见；上架需店长审批
+  router.post('/pv/api/erp/pdm/products', app.auth, roles('admin', 'store_manager', 'store_clerk'), createProduct);
+  router.patch('/pv/api/erp/pdm/products/:id', app.auth, roles('admin', 'store_manager', 'store_clerk'), updateProduct);
+  router.put('/pv/api/erp/pdm/products/:id/bom', app.auth, roles('admin', 'store_manager', 'store_clerk'), saveBom);
+  router.post('/pv/api/erp/pdm/products/:id/publish-request', app.auth,
+    roles('admin', 'store_manager', 'store_clerk'), requestPublish);
+  router.post('/pv/api/erp/pdm/products/:id/package-status', app.auth,
+    roles('admin', 'store_manager', 'store_clerk'), setPackageStatus);
+
+  // 产品组合与启停仍仅管理员维护
   router.put('/pv/api/erp/pdm/products/:id/combination', app.auth, roles('admin'), saveCombination);
   router.post('/pv/api/erp/pdm/products/:id/status', app.auth, roles('admin'), setStatus);
 }

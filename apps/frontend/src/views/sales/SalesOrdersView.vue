@@ -113,6 +113,7 @@ async function chooseProduct(row) {
   if (!line) return;
   line.product_id = row.id;
   line.product_type = row.product_type || 'material';
+  line.category = row.category || '';
   line.unit_price = Number(row.sale_price || 0);
   line.product_label = `${row.code || ''} ${row.name || ''}（${row.unit || ''}）`.trim();
   line.show_components = ['package', 'combination'].includes(line.product_type);
@@ -128,6 +129,7 @@ async function chooseProduct(row) {
       line.components = (detail.components || []).map((item) => ({
         product_id: item.component_product_id,
         product_name: item.component_name,
+        component_category: item.component_category,
         unit: item.component_unit,
         qty: item.qty,
       }));
@@ -360,7 +362,8 @@ onMounted(async () => { await loadOptions(); });
       </ScrollTable>
     </el-dialog>
 
-    <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品 / 服务 / 产品组合 / 套餐')" @select="chooseProduct" />
+    <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品 / 服务 / 产品组合 / 套餐')"
+      :selected-items="form.items" @select="chooseProduct" />
 
     <el-dialog v-model="detailDialog" :title="$t('销售单详情')" width="700px">
       <template v-if="detail">

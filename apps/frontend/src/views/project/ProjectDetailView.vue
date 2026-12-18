@@ -528,6 +528,7 @@ function chooseItemPicker(row) {
     Object.assign(item, {
       product_id: row.id, code: row.code, name: row.name, unit: row.unit || '',
       sale_price: Number(row.sale_price || 0), product_type: row.product_type,
+      category: row.category || '',
     });
   }
   itemPickerVisible.value = false;
@@ -1558,7 +1559,8 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
     </el-dialog>
 
     <ProductPicker v-model="itemPickerVisible" :title="$t('选择报价产品')"
-      :types="['material', 'service', 'package', 'combination']" @select="chooseItemPicker" />
+      :types="['material', 'service', 'package', 'combination']"
+      :selected-items="quoteForm.items" @select="chooseItemPicker" />
 
     <el-dialog v-model="receiveDialog" :title="$t('收款核销')" width="480px">
       <el-form label-width="90px">

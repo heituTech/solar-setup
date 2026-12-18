@@ -10,6 +10,8 @@ const props = defineProps({
   modelValue: { type: Boolean, default: false },
   title: { type: String, default: '' },
   types: { type: Array, default: () => ['material', 'service', 'combination', 'package'] },
+  // 当前单据已选明细：用于按"逆变器 → 光伏板 → 电池"的补齐顺序给出默认分类筛选
+  selectedItems: { type: Array, default: () => [] },
 });
 const emit = defineEmits(['update:modelValue', 'select']);
 
@@ -43,6 +45,24 @@ const categoryOptions = computed(() => categories.value.filter((item) => props.t
 
 function typeParam() {
   return filters.type ? [filters.type] : props.types;
+}
+
+// 默认分类补齐顺序：逆变器 → 光伏板 → 电池；三类都已选则不加分类条件
+const DEFAULT_CATEGORY_ORDER = ['inverter', 'module', 'battery'];
+// 单据行本身可能是组合/套餐，展开后的组件分类同样计入已选
+function categoriesOf(item) {
+  if (!item) return [];
+  const list = [item.category || item.product_category];
+  if (Array.isArray(item.components)) {
+    for (const line of item.components) list.push(line.component_category || line.category);
+  }
+  return list.filter(Boolean);
+}
+const pickedCategories = computed(() => new Set(
+  (props.selectedItems || []).flatMap(categoriesOf)
+));
+function defaultCategory() {
+  return DEFAULT_CATEGORY_ORDER.find((category) => !pickedCategories.value.has(category)) || '';
 }
 
 async function fetchRows() {
@@ -83,7 +103,8 @@ watch(() => props.modelValue, (open) => {
   muted = true;
   filters.keyword = '';
   filters.type = typeOptions.value[0]?.value || 'material';
-  filters.category = '';
+  // 打开时按已选明细决定默认分类；产品页签才展示分类筛选
+  filters.category = filters.type === 'material' ? defaultCategory() : '';
   filters.status = 'active';
   muted = false;
   page.value = 1;

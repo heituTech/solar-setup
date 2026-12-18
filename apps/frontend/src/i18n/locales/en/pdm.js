@@ -174,4 +174,22 @@ export default {
   保持原价: 'Keep Current Price',
   '已存在相同供应商、品牌和型号的产品': 'A product with the same supplier, brand and model already exists',
   '已存在相同供应商、品牌和型号的产品：{code}': 'A product with the same supplier, brand and model already exists: {code}',
+  // 套餐生命周期
+  模拟: 'Draft',
+  在售: 'On Sale',
+  提交上架: 'Submit for Sale',
+  恢复模拟: 'Restore to Draft',
+  作废套餐: 'Void Package',
+  已上架: 'Listed for sale',
+  '已提交，等待店长审批': 'Submitted, awaiting store manager approval',
+  已恢复为模拟: 'Restored to draft',
+  '提交后套餐将进入店长审批，审批期间不能修改。确认提交「{name}」上架？':
+    'The package goes to the store manager for approval and is locked while pending. Submit "{name}" for sale?',
+  '确认作废套餐「{name}」？作废后不可再引用。':
+    'Void package "{name}"? It can no longer be referenced once voided.',
+  // 物理删除（仅系统管理员）
+  删除产品: 'Delete Product',
+  '确认永久删除「{name}」？删除后不可恢复。': 'Permanently delete "{name}"? This cannot be undone.',
+  已删除: 'Deleted',
+  '该产品已被业务单据引用，不能删除': 'This product is referenced by business documents and cannot be deleted',
 };

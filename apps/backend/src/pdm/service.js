@@ -110,13 +110,11 @@ function isPackageVisible(product, user) {
   return product.package_status === 'on_sale';
 }
 
-/** 套餐编辑权限：管理员全部；门店角色仅本人且仍处于模拟态。 */
+/** 套餐编辑权限：仅在模拟态可编辑；管理员不限创建者，门店角色仅本人。 */
 function canEditPackage(user, product) {
-  if (!user) return false;
-  if (isAdmin(user)) return true;
-  return isPackage(product)
-    && Number(product.created_by) === Number(user.id)
-    && product.package_status === 'draft';
+  if (!user || !isPackage(product)) return false;
+  if (product.package_status !== 'draft') return false;
+  return isAdmin(user) || Number(product.created_by) === Number(user.id);
 }
 
 /** 作废权限：模拟态由创建者作废；在售态仅店长（本店）与管理员可下架作废。 */
@@ -369,6 +367,8 @@ async function createProduct(db, body, user) {
 async function updateProduct(db, id, body, user) {
   const before = await rawProduct(db, id);
   const actor = { id: user && user.id, name: user && user.name };
+  // 套餐仅在模拟态可编辑；在售/作废需先下架或恢复为模拟，避免改动已上架内容
+  if (isPackage(before) && before.package_status !== 'draft') conflict('package_not_editable');
   if (!isAdmin(user)) {
     if (!canEditPackage(user, before)) fail('package_edit_forbidden', 403);
     // 上架审批期间锁定套餐，避免审批内容与提交内容不一致
@@ -404,9 +404,12 @@ async function updateProduct(db, id, body, user) {
 async function saveBomLines(db, parentId, items, user, { parentType, bomType, requireCombination = false }) {
   const actor = { id: user && user.id, name: user && user.name };
   const parent = await rawProduct(db, parentId);
-  if (parentType === 'package' && !isAdmin(user)) {
-    if (!canEditPackage(user, parent)) fail('package_edit_forbidden', 403);
-    await assertNoPendingPublish(db, parentId);
+  if (parentType === 'package') {
+    if (parent.package_status !== 'draft') conflict('package_not_editable');
+    if (!isAdmin(user)) {
+      if (!canEditPackage(user, parent)) fail('package_edit_forbidden', 403);
+      await assertNoPendingPublish(db, parentId);
+    }
   }
   if (parent.product_type !== parentType) {
     badRequest(parentType === 'combination' ? 'combination_parent_required' : 'bom_parent_must_be_package');
@@ -502,6 +505,46 @@ async function setStatus(db, id, status, user) {
     });
   });
   return { id: Number(id), status: next };
+}
+
+/**
+ * 物理删除产品（仅系统管理员）：先扫描库内所有业务表对产品的引用。
+ * 已被销售、库存、领料、报价等单据引用的产品禁止删除，避免台账追溯断链；
+ * 无引用的产品连同自身 BOM、上架申请记录一并清除。
+ */
+async function deleteProduct(db, id, user) {
+  if (!isAdmin(user)) fail('product_delete_forbidden', 403);
+  const product = await rawProduct(db, id);
+  const actor = { id: user && user.id, name: user && user.name };
+
+  const [columns] = await db.query(
+    `SELECT table_name AS tbl, column_name AS col
+     FROM information_schema.columns
+     WHERE table_schema = DATABASE() AND column_name LIKE '%product_id'`
+  );
+  const ownBomColumn = 'product_bom_items.parent_product_id';
+  const blockers = [];
+  for (const { tbl, col } of columns) {
+    if (`${tbl}.${col}` === ownBomColumn) continue;
+    // 上架申请随套餐一并删除，不作为引用阻断
+    if (tbl === 'package_publish_requests') continue;
+    const [[{ total }]] = await db.query(
+      `SELECT COUNT(*) AS total FROM \`${tbl}\` WHERE \`${col}\` = ?`, [id]
+    );
+    if (Number(total) > 0) blockers.push(tbl);
+  }
+  if (blockers.length) fail('product_in_use', 409, { tables: [...new Set(blockers)] });
+
+  await withTransaction(db, async (conn) => {
+    await conn.query('DELETE FROM product_bom_items WHERE parent_product_id = ?', [id]);
+    await conn.query('DELETE FROM package_publish_requests WHERE product_id = ?', [id]);
+    await conn.query('DELETE FROM products WHERE id = ?', [id]);
+    await record(conn, {
+      module: 'pdm', entity: 'product', entityId: id, action: 'delete',
+      actor, before: product,
+    });
+  });
+  return { id: Number(id), deleted: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -700,6 +743,7 @@ async function listPackages(db, query = {}, user) {
         publish: canEditPackage(user, row) && !row.pending_request_status,
         void: canVoidPackage(user, row) && !row.pending_request_status,
         restore: canRestorePackage(user, row),
+        delete: isAdmin(user),
       };
     }
   }
@@ -916,6 +960,7 @@ async function packageSnapshot(db, productIds, user) {
 
 module.exports = {
   listProducts, getProduct, createProduct, updateProduct,
-  saveBom, saveCombination, setStatus, listPackages, listCombinations, expandPackage, packageSnapshot,
+  saveBom, saveCombination, setStatus, deleteProduct,
+  listPackages, listCombinations, expandPackage, packageSnapshot,
   requestPublish, reviewPublishRequest, setPackageStatus,
 };

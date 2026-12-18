@@ -65,6 +65,10 @@ async function setStatus(ctx) {
   ctx.body = await service.setStatus(ctx.app.db, ctx.params.id, body.status, ctx.state.user);
 }
 
+async function deleteProduct(ctx) {
+  ctx.body = await service.deleteProduct(ctx.app.db, ctx.params.id, ctx.state.user);
+}
+
 async function saveCombination(ctx) {
   const body = ctx.request.body || {};
   ctx.body = await service.saveCombination(ctx.app.db, ctx.params.id, body.items || [], ctx.state.user);
@@ -99,9 +103,10 @@ function mount(router, app) {
   router.post('/pv/api/erp/pdm/products/:id/package-status', app.auth,
     roles('admin', 'store_manager', 'store_clerk'), setPackageStatus);
 
-  // 产品组合与启停仍仅管理员维护
+  // 产品组合与启停仍仅管理员维护；物理删除仅系统管理员，已被业务单据引用的产品会被拦截
   router.put('/pv/api/erp/pdm/products/:id/combination', app.auth, roles('admin'), saveCombination);
   router.post('/pv/api/erp/pdm/products/:id/status', app.auth, roles('admin'), setStatus);
+  router.delete('/pv/api/erp/pdm/products/:id', app.auth, roles('admin'), deleteProduct);
 }
 
 module.exports = { mount };

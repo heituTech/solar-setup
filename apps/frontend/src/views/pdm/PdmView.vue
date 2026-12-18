@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { ArrowDown, Close } from '@element-plus/icons-vue';
-import { get, post, patch, put } from '@/api/client';
+import { get, post, patch, put, del } from '@/api/client';
 import { money } from '@/utils/format';
 import { askSyncSalePrice } from '@/utils/pricing';
 import { t } from '@/i18n';
@@ -408,6 +408,26 @@ async function restorePackage(row) {
   } catch (error) { ElMessage.error(error.message || t('操作失败')); }
 }
 
+/** 系统管理员物理删除：已被业务单据引用的产品由后端拦截并返回引用表。 */
+async function deletePackage(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认永久删除「{name}」？删除后不可恢复。', { name: row.name }),
+      t('删除产品'), { confirmButtonText: t('删除'), cancelButtonText: t('取消'), type: 'error' }
+    );
+  } catch { return; }
+  try {
+    await del(`/pdm/products/${row.id}`);
+    ElMessage.success(t('已删除'));
+    await loadPackages();
+    await loadOptions();
+  } catch (error) {
+    ElMessage.error(error.code === 'product_in_use'
+      ? t('该产品已被业务单据引用，不能删除')
+      : (error.message || t('操作失败')));
+  }
+}
+
 // ---------------- 产品组合 ----------------
 const comboTableRef = ref(null);
 const comboState = reactive({ keyword: '', status: '' });
@@ -696,16 +716,18 @@ onMounted(loadOptions);
         </el-table-column>
         <el-table-column prop="created_by_name" :label="$t('创建人')" width="110" sortable="custom" />
         <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
-        <el-table-column :label="$t('操作')" width="240" class-name="col-actions" fixed="right">
+        <el-table-column :label="$t('操作')" width="300" class-name="col-actions" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="row.permissions && row.permissions.edit" size="small" text type="primary"
+            <el-button v-if="row.package_status === 'draft' && row.permissions && row.permissions.edit" size="small" text type="primary"
               @click="openPackageEdit(row)">{{ $t('编辑') }}</el-button>
-            <el-button v-if="row.permissions && row.permissions.publish" size="small" text type="success"
+            <el-button v-if="row.package_status === 'draft' && row.permissions && row.permissions.publish" size="small" text type="success"
               @click="submitPackagePublish(row)">{{ $t('提交上架') }}</el-button>
             <el-button v-if="row.permissions && row.permissions.restore" size="small" text type="primary"
               @click="restorePackage(row)">{{ $t('恢复模拟') }}</el-button>
             <el-button v-if="row.permissions && row.permissions.void" size="small" text type="danger"
               @click="voidPackage(row)">{{ $t('作废') }}</el-button>
+            <el-button v-if="row.permissions && row.permissions.delete" size="small" text type="danger"
+              @click="deletePackage(row)">{{ $t('删除') }}</el-button>
           </template>
         </el-table-column>
       </ScrollTable>

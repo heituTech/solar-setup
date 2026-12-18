@@ -67,7 +67,12 @@ async function adjustStock(db, payload, user) {
   const productId = Number(payload.product_id);
   const mode = payload.mode === 'set' ? 'set' : 'in';
   if (!storeId || !productId) badRequest('store_and_product_required');
-  const amount = qty(payload.qty);
+  // 入库数量必须为正整数；盘点允许把库存盘成 0（清空库存是有效的盘点结果）
+  const rawQty = Number(payload.qty);
+  if (!Number.isFinite(rawQty) || !Number.isInteger(rawQty) || rawQty < 0 || (mode === 'in' && rawQty <= 0)) {
+    badRequest('invalid_quantity');
+  }
+  const amount = rawQty;
 
   return withTransaction(db, async (conn) => {
     const [products] = await conn.query('SELECT * FROM products WHERE id = ? LIMIT 1', [productId]);
@@ -80,13 +85,21 @@ async function adjustStock(db, payload, user) {
     const [rows] = await conn.query('SELECT * FROM stocks WHERE store_id = ? AND product_id = ? FOR UPDATE', [storeId, productId]);
     const before = rows.length ? Number(rows[0].qty) : 0;
     const after = mode === 'set' ? amount : Math.round((before + amount) * 1000) / 1000;
-    const costPrice = money(payload.cost_price, rows.length ? Number(rows[0].cost_price) : Number(products[0].cost_price));
+    const beforeSafety = rows.length ? Number(rows[0].safety_qty) : 0;
+    // 未传成本/安全库存时沿用现有值，避免入库把已有成本价清成 0
+    const hasCost = payload.cost_price !== undefined && payload.cost_price !== null && payload.cost_price !== '';
+    const costPrice = hasCost
+      ? money(payload.cost_price, rows.length ? Number(rows[0].cost_price) : Number(products[0].cost_price))
+      : (rows.length ? Number(rows[0].cost_price) : Number(products[0].cost_price));
+    const hasSafety = payload.safety_qty !== undefined && payload.safety_qty !== null && payload.safety_qty !== '';
+    const safetyQty = hasSafety ? money(payload.safety_qty, beforeSafety) : beforeSafety;
 
     if (rows.length) {
-      await conn.query('UPDATE stocks SET qty = ?, cost_price = ? WHERE id = ?', [after, costPrice, rows[0].id]);
+      await conn.query('UPDATE stocks SET qty = ?, cost_price = ?, safety_qty = ? WHERE id = ?',
+        [after, costPrice, safetyQty, rows[0].id]);
     } else {
       await conn.query('INSERT INTO stocks (store_id, product_id, qty, safety_qty, cost_price) VALUES (?,?,?,?,?)',
-        [storeId, productId, after, money(payload.safety_qty, 0), costPrice]);
+        [storeId, productId, after, safetyQty, costPrice]);
     }
     await conn.query(
       `INSERT INTO stock_movements
@@ -614,7 +627,61 @@ async function restoreForSale(conn, { storeId, items, refType, refId, remark, us
   return true;
 }
 
+/** 系统管理员硬删除库存记录：连同该门店该产品的出入库流水一并清理，避免留下无主流水。 */
+async function deleteStock(db, id, user) {
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM stocks WHERE id = ? FOR UPDATE', [id]);
+    if (!rows.length) notFound('stock_not_found');
+    const stock = rows[0];
+    const [[{ total }]] = await conn.query(
+      'SELECT COUNT(*) AS total FROM stock_movements WHERE store_id = ? AND product_id = ?',
+      [stock.store_id, stock.product_id]
+    );
+    await conn.query('DELETE FROM stock_movements WHERE store_id = ? AND product_id = ?', [stock.store_id, stock.product_id]);
+    await conn.query('DELETE FROM stocks WHERE id = ?', [id]);
+    await record(conn, {
+      module: 'inventory', entity: 'stock', entityId: `${stock.store_id}:${stock.product_id}`, action: 'hard_delete',
+      actor: { id: user.id, name: user.name }, before: stock, after: { deleted: true, movements_deleted: Number(total) },
+    });
+    return { id: Number(id), deleted: true, movements_deleted: Number(total) };
+  });
+}
+
+/** 系统管理员硬删除单条出入库流水。 */
+async function deleteMovement(db, id, user) {
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM stock_movements WHERE id = ? FOR UPDATE', [id]);
+    if (!rows.length) notFound('movement_not_found');
+    await conn.query('DELETE FROM stock_movements WHERE id = ?', [id]);
+    await record(conn, {
+      module: 'inventory', entity: 'stock_movement', entityId: id, action: 'hard_delete',
+      actor: { id: user.id, name: user.name }, before: rows[0], after: { deleted: true },
+    });
+    return { id: Number(id), deleted: true };
+  });
+}
+
+/** 系统管理员硬删除领料单：已出库或已产生退料的单据保留追溯，不允许物理删除。 */
+async function deleteIssue(db, id, user) {
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM material_issues WHERE id = ? FOR UPDATE', [id]);
+    if (!rows.length) notFound('issue_not_found');
+    if (rows[0].status === 'issued') fail('issue_already_issued', 409);
+    const [[{ total }]] = await conn.query('SELECT COUNT(*) AS total FROM material_returns WHERE issue_id = ?', [id]);
+    if (Number(total) > 0) fail('issue_has_returns', 409);
+    const [items] = await conn.query('SELECT * FROM material_issue_items WHERE issue_id = ?', [id]);
+    await conn.query('DELETE FROM material_issue_items WHERE issue_id = ?', [id]);
+    await conn.query('DELETE FROM material_issues WHERE id = ?', [id]);
+    await record(conn, {
+      module: 'inventory', entity: 'material_issue', entityId: id, action: 'hard_delete',
+      actor: { id: user.id, name: user.name }, before: { ...rows[0], items }, after: { deleted: true },
+    });
+    return { id: Number(id), deleted: true };
+  });
+}
+
 module.exports = {
   listStocks, adjustStock, checkAvailability, listIssues, createIssue, approveIssue, rejectIssue, issueOut,
   returnMaterials, listMovements, lowStock, warehouseOverview, deductForSale, restoreForSale,
+  deleteStock, deleteMovement, deleteIssue,
 };

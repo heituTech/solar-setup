@@ -22,4 +22,8 @@ export default {
   变更后: 'After',
   加载流水: 'Load Movements',
   '盘点（设为）': 'Stocktake (Set to)',
+  '确认删除该库存记录？将同时删除该门店该产品的出入库流水，且不可恢复。': 'Delete this stock record? All stock movements of this product in this store will also be deleted. This cannot be undone.',
+  '确认删除该条出入库流水？删除后不可恢复。': 'Delete this stock movement? This cannot be undone.',
+  '确认删除该领料单？仅未出库且无退料记录的领料单可删除，删除后不可恢复。': 'Delete this material issue? Only issues that are not issued and have no return records can be deleted. This cannot be undone.',
+  已删除: 'Deleted',
 };

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
-import { ElMessage } from 'element-plus';
-import { get, post } from '@/api/client';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { del, get, post } from '@/api/client';
 import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
 import { money, quantity, ISSUE_STATUS } from '@/utils/format';
@@ -20,6 +20,7 @@ const movementsTableRef = ref(null);
 const lowTableRef = ref(null);
 // 入库/盘点与领料只能选最小单元产品：服务、套餐、组合不可直接操作库存
 const stockableProducts = computed(() => (options.value.products || []).filter((product) => product.product_type === 'material' && product.category !== 'service'));
+const MOVEMENT_TYPE = { in: '入库', out: '出库', return: '退回', adjust: '盘点' };
 
 // 新建领料单（门店店员/店长均可提交）
 const issueDialog = ref(false);
@@ -92,18 +93,28 @@ function openAdjust(row) {
   adjustForm.store_id = row ? row.store_id : (options.value.stores[0]?.id || null);
   adjustForm.product_id = row ? row.product_id : null;
   adjustForm.mode = 'in';
-  adjustForm.qty = row ? 1 : 1;
+  adjustForm.qty = 1;
   adjustForm.cost_price = row ? Number(row.cost_price) : 0;
   adjustForm.safety_qty = row ? Number(row.safety_qty) : 0;
   adjustForm.remark = '';
   adjustDialog.value = true;
+}
+// 选择产品后带出产品资料成本价，避免入库把库存成本记为 0
+function onAdjustProductChange(productId) {
+  if (!productId) return;
+  const product = stockableProducts.value.find((item) => item.id === productId);
+  if (product && Number(product.cost_price) > 0) adjustForm.cost_price = Number(product.cost_price);
+}
+// 盘点允许盘成 0；入库数量至少为 1
+function onAdjustModeChange(mode) {
+  if (mode !== 'set' && Number(adjustForm.qty) < 1) adjustForm.qty = 1;
 }
 async function submitAdjust() {
   try {
     await post('/inventory/stocks/adjust', adjustForm);
     ElMessage.success(t('库存已更新'));
     adjustDialog.value = false;
-    await Promise.all([loadStocks(), loadLow()]);
+    await Promise.all([loadStocks(), loadLow(), loadMovements()]);
   } catch (error) { ElMessage.error(error.message); }
 }
 async function act(path, text) {
@@ -112,6 +123,37 @@ async function act(path, text) {
     ElMessage.success(text);
     await Promise.all([loadIssues(), loadStocks()]);
   } catch (error) { ElMessage.error(error.message); }
+}
+function isCancel(error) { return error === 'cancel' || error === 'close'; }
+async function removeStock(row) {
+  try {
+    await ElMessageBox.confirm(t('确认删除该库存记录？将同时删除该门店该产品的出入库流水，且不可恢复。'), t('提示'), { type: 'warning' });
+    await del(`/inventory/stocks/${row.id}`);
+    ElMessage.success(t('已删除'));
+    await Promise.all([loadStocks(), loadLow(), loadMovements()]);
+  } catch (error) {
+    if (!isCancel(error)) ElMessage.error(error.message || String(error));
+  }
+}
+async function removeMovement(row) {
+  try {
+    await ElMessageBox.confirm(t('确认删除该条出入库流水？删除后不可恢复。'), t('提示'), { type: 'warning' });
+    await del(`/inventory/movements/${row.id}`);
+    ElMessage.success(t('已删除'));
+    await Promise.all([loadMovements(), loadStocks()]);
+  } catch (error) {
+    if (!isCancel(error)) ElMessage.error(error.message || String(error));
+  }
+}
+async function removeIssue(row) {
+  try {
+    await ElMessageBox.confirm(t('确认删除该领料单？仅未出库且无退料记录的领料单可删除，删除后不可恢复。'), t('提示'), { type: 'warning' });
+    await del(`/inventory/issues/${row.id}`);
+    ElMessage.success(t('已删除'));
+    await loadIssues();
+  } catch (error) {
+    if (!isCancel(error)) ElMessage.error(error.message || String(error));
+  }
 }
 
 onMounted(async () => {
@@ -149,9 +191,10 @@ onMounted(async () => {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column :label="$t('操作')" width="110" class-name="col-actions" fixed="right">
+          <el-table-column :label="$t('操作')" width="170" class-name="col-actions" fixed="right">
             <template #default="{ row }">
               <el-button v-if="auth.canStock" size="small" text type="primary" @click="openAdjust(row)">{{ $t('调整') }}</el-button>
+              <el-button v-if="auth.isAdmin" size="small" text type="danger" @click="removeStock(row)">{{ $t('删除') }}</el-button>
             </template>
           </el-table-column>
         </ScrollTable>
@@ -160,7 +203,7 @@ onMounted(async () => {
       <el-tab-pane :label="$t('领料单')" name="issues" lazy>
         <div class="page-header">
           <div class="muted">{{ $t('领料申请提交后由店长审批，审批通过并出库后扣减门店库存。') }}</div>
-          <el-button v-if="auth.canSell" type="primary" @click="openIssue">+ {{ $t('新建领料单') }}</el-button>
+          <el-button v-if="auth.canStock" type="primary" @click="openIssue">+ {{ $t('新建领料单') }}</el-button>
         </div>
         <div class="filters">
           <el-input v-model="issues.keyword" :placeholder="$t('领料单号 / 项目编号')" clearable style="width:220px" @keyup.enter="loadIssues" />
@@ -179,10 +222,11 @@ onMounted(async () => {
           </el-table-column>
           <el-table-column prop="requested_by_name" :label="$t('申请人')" min-width="100" sortable="custom" />
           <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
-          <el-table-column :label="$t('操作')" width="230" class-name="col-actions" fixed="right">
+          <el-table-column :label="$t('操作')" width="280" class-name="col-actions" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="auth.isManager && row.status === 'draft'" size="small" text type="primary" @click="act(`/inventory/issues/${row.id}/approve`, $t('已审批'))">{{ $t('审批') }}</el-button>
-              <el-button v-if="auth.isManager && row.status === 'approved'" size="small" text type="success" @click="act(`/inventory/issues/${row.id}/out`, $t('已出库'))">{{ $t('出库') }}</el-button>
+              <el-button v-if="auth.canStock && row.status === 'draft'" size="small" text type="primary" @click="act(`/inventory/issues/${row.id}/approve`, $t('已审批'))">{{ $t('审批') }}</el-button>
+              <el-button v-if="auth.canStock && row.status === 'approved'" size="small" text type="success" @click="act(`/inventory/issues/${row.id}/out`, $t('已出库'))">{{ $t('出库') }}</el-button>
+              <el-button v-if="auth.isAdmin && row.status !== 'issued'" size="small" text type="danger" @click="removeIssue(row)">{{ $t('删除') }}</el-button>
             </template>
           </el-table-column>
         </ScrollTable>
@@ -214,13 +258,20 @@ onMounted(async () => {
         <ScrollTable ref="movementsTableRef" :loader="fetchMovements" height="calc(100vh - 360px)">
           <el-table-column prop="created_at" :label="$t('时间')" min-width="160" sortable="custom" />
           <el-table-column prop="product_name" :label="$t('产品')" min-width="160" sortable="custom" />
-          <el-table-column prop="type" :label="$t('类型')" width="90" sortable="custom" />
+          <el-table-column prop="type" :label="$t('类型')" width="90" sortable="custom">
+            <template #default="{ row }">{{ $t(MOVEMENT_TYPE[row.type] || row.type) }}</template>
+          </el-table-column>
           <el-table-column prop="qty" :label="$t('数量')" min-width="100" sortable="custom"><template #default="{ row }">{{ quantity(row.qty) }}</template></el-table-column>
           <el-table-column prop="before_qty" :label="$t('变更前')" min-width="100" sortable="custom"><template #default="{ row }">{{ quantity(row.before_qty) }}</template></el-table-column>
           <el-table-column prop="after_qty" :label="$t('变更后')" min-width="100" sortable="custom"><template #default="{ row }">{{ quantity(row.after_qty) }}</template></el-table-column>
           <el-table-column prop="amount" :label="$t('金额')" min-width="110" align="right" sortable="custom"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
           <el-table-column prop="operator_name" :label="$t('操作人')" min-width="100" sortable="custom" />
           <el-table-column prop="remark" :label="$t('备注')" min-width="180" />
+          <el-table-column v-if="auth.isAdmin" :label="$t('操作')" width="90" class-name="col-actions" fixed="right">
+            <template #default="{ row }">
+              <el-button size="small" text type="danger" @click="removeMovement(row)">{{ $t('删除') }}</el-button>
+            </template>
+          </el-table-column>
         </ScrollTable>
       </el-tab-pane>
     </el-tabs>
@@ -233,17 +284,17 @@ onMounted(async () => {
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('产品')">
-          <el-select v-model="adjustForm.product_id" filterable style="width:100%">
+          <el-select v-model="adjustForm.product_id" filterable style="width:100%" @change="onAdjustProductChange">
             <el-option v-for="product in stockableProducts" :key="product.id" :value="product.id" :label="`${product.code} ${product.name}`" />
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('方式')">
-          <el-radio-group v-model="adjustForm.mode">
+          <el-radio-group v-model="adjustForm.mode" @change="onAdjustModeChange">
             <el-radio value="in">{{ $t('入库') }}</el-radio>
             <el-radio value="set">{{ $t('盘点（设为）') }}</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item :label="$t('数量')"><el-input-number v-model="adjustForm.qty" :min="1" :precision="0" :step="1" style="width:100%" /></el-form-item>
+        <el-form-item :label="$t('数量')"><el-input-number v-model="adjustForm.qty" :min="adjustForm.mode === 'set' ? 0 : 1" :precision="0" :step="1" style="width:100%" /></el-form-item>
         <el-form-item :label="$t('单位成本')"><el-input-number v-model="adjustForm.cost_price" :min="0" :precision="2" style="width:100%" /></el-form-item>
         <el-form-item :label="$t('安全库存')"><el-input-number v-model="adjustForm.safety_qty" :min="0" :precision="0" :step="1" style="width:100%" /></el-form-item>
         <el-form-item :label="$t('备注')"><el-input v-model="adjustForm.remark" /></el-form-item>

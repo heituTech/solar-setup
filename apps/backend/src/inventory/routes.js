@@ -61,6 +61,11 @@ async function returnMaterials(ctx) {
   ctx.body = await inventoryService.returnMaterials(ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user);
 }
 
+// 库存数据硬删除：仅系统管理员，用于清理初始化/测试等错误数据
+async function removeStock(ctx) { ctx.body = await inventoryService.deleteStock(ctx.app.db, ctx.params.id, ctx.state.user); }
+async function removeMovement(ctx) { ctx.body = await inventoryService.deleteMovement(ctx.app.db, ctx.params.id, ctx.state.user); }
+async function removeIssue(ctx) { ctx.body = await inventoryService.deleteIssue(ctx.app.db, ctx.params.id, ctx.state.user); }
+
 function mount(router, app) {
   router.get('/pv/api/erp/inventory/stocks', app.auth, staff, listStocks);
   router.post('/pv/api/erp/inventory/stocks/adjust', app.auth, managers, adjust);
@@ -72,6 +77,9 @@ function mount(router, app) {
   router.post('/pv/api/erp/inventory/issues/:id/out', app.auth, managers, issueOut);
   router.post('/pv/api/erp/inventory/issues/:id/return', app.auth, managers, returnMaterials);
   router.get('/pv/api/erp/inventory/movements', app.auth, managers, listMovements);
+  router.delete('/pv/api/erp/inventory/stocks/:id', app.auth, roles('admin'), removeStock);
+  router.delete('/pv/api/erp/inventory/movements/:id', app.auth, roles('admin'), removeMovement);
+  router.delete('/pv/api/erp/inventory/issues/:id', app.auth, roles('admin'), removeIssue);
 }
 
 module.exports = { mount };

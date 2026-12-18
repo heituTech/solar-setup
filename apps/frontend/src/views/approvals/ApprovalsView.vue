@@ -92,7 +92,7 @@
           <el-descriptions-item :label="$t('套餐编码')">{{ packageDetail.code }}</el-descriptions-item>
           <el-descriptions-item :label="$t('套餐名称')">{{ packageDetail.name }}</el-descriptions-item>
           <el-descriptions-item :label="$t('套餐售价')">{{ money(packageDetail.sale_price) }}</el-descriptions-item>
-          <el-descriptions-item :label="$t('组件数')">{{ packageDetail.component_count }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('产品项数')">{{ packageDetail.component_count }}</el-descriptions-item>
           <el-descriptions-item :label="$t('创建人')">{{ packageDetail.created_by_name || '-' }}</el-descriptions-item>
           <el-descriptions-item :label="$t('创建时间')">{{ packageDetail.created_at }}</el-descriptions-item>
         </el-descriptions>

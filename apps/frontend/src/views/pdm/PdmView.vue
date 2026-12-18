@@ -700,7 +700,7 @@ onMounted(loadOptions);
         <el-table-column prop="code" :label="$t('编码')" min-width="110" sortable="custom" />
         <el-table-column prop="name" :label="$t('套餐名称')" min-width="190" sortable="custom" />
         <el-table-column prop="spec" :label="$t('包含组件')" min-width="220" show-overflow-tooltip />
-        <el-table-column prop="component_count" :label="$t('组件数')" width="90" align="center" />
+        <el-table-column prop="component_count" :label="$t('产品项数')" width="90" align="center" />
         <el-table-column v-if="canMaintain" :label="$t('套餐成本')" min-width="110" align="right">
           <template #default="{ row }">{{ money(row.bom_cost) }}</template>
         </el-table-column>

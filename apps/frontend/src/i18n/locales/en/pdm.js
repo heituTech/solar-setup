@@ -131,7 +131,7 @@ export default {
   组件清单: 'Component List',
   选择组件: 'Select component',
   添加组件: 'Add Component',
-  组件数: 'Components',
+  产品项数: 'Product Items',
   套餐成本: 'Package Cost',
   套餐售价: 'Package Price',
   毛利: 'Gross Profit',

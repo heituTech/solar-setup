@@ -96,7 +96,9 @@ async function listReceivables(db, query, user) {
      LEFT JOIN projects p ON p.id = r.project_id ${clause}`, params
   );
   const [items] = await db.query(
-    `SELECT r.*, p.project_no, p.customer_name
+    `SELECT r.*, p.project_no, p.customer_name,
+       (SELECT COALESCE(SUM(rc.amount), 0) FROM receipts rc
+        WHERE rc.receivable_id = r.id AND rc.status = 'pending') AS pending_amount
      FROM receivables r LEFT JOIN projects p ON p.id = r.project_id
      ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
@@ -104,7 +106,7 @@ async function listReceivables(db, query, user) {
   return paged(items, total, page, pageSize);
 }
 
-/** 收款核销：部分/全额核销，全部结清后自动登记质保。 */
+/** 收款录入：仅财务录入，生成待销售经理确认的收款单，确认后才核销应收。 */
 async function receive(db, payload, user) {
   // 客户付款金额只能由公司财务或系统管理员录入（服务层硬校验，防止权限页覆盖绕过）
   if (!['admin', 'finance'].includes(user.role)) fail('receipt_finance_only', 403);
@@ -120,39 +122,106 @@ async function receive(db, payload, user) {
     // 店长只能核销本门店应收；公司财务跨门店
     assertStore(user, receivable.store_id);
     if (receivable.status === 'paid') fail('receivable_already_paid', 409);
-    const remaining = Math.round((Number(receivable.amount) - Number(receivable.received_amount)) * 100) / 100;
+    const [[pending]] = await conn.query(
+      "SELECT COALESCE(SUM(amount), 0) AS total FROM receipts WHERE receivable_id = ? AND status = 'pending'",
+      [receivableId]
+    );
+    const remaining = Math.round(
+      (Number(receivable.amount) - Number(receivable.received_amount) - Number(pending.total || 0)) * 100
+    ) / 100;
     if (amount - remaining > 0.001) {
       fail('over_receipt', 400, { remaining });
     }
-    const receivedAmount = Math.round((Number(receivable.received_amount) + amount) * 100) / 100;
-    const status = receivedAmount >= Number(receivable.amount) - 0.001 ? 'paid' : 'partial';
-    await conn.query('UPDATE receivables SET received_amount = ?, status = ? WHERE id = ?', [receivedAmount, status, receivableId]);
 
     const receiptNo = await nextCode(conn, 'receipt', 'RC', { period: dayPeriod(), separator: '-', width: 4 });
     const [inserted] = await conn.query(
       `INSERT INTO receipts (receipt_no, project_id, receivable_id, amount, method, received_at, status, remark, operator_id, operator_name)
        VALUES (?,?,?,?,?,?,?,?,?,?)`,
       [receiptNo, receivable.project_id, receivableId, amount, payload.method || 'bank',
-        str(payload.received_at, { max: 20 }) || today(), 'confirmed', str(payload.remark, { max: 255 }),
+        str(payload.received_at, { max: 20 }) || today(), 'pending', str(payload.remark, { max: 255 }),
         user.id, user.name]
     );
     await record(conn, {
       module: 'finance', entity: 'receipt', entityId: inserted.insertId, action: 'create',
       actor: { id: user.id, name: user.name },
-      after: { receipt_no: receiptNo, amount, receivable_id: receivableId, receivable_status: status },
+      after: { receipt_no: receiptNo, amount, receivable_id: receivableId, status: 'pending' },
     });
+    return {
+      receipt_id: inserted.insertId, receipt_no: receiptNo, status: 'pending',
+      receivable_status: receivable.status, settled: null,
+    };
+  });
+}
 
-    let settled = null;
-    if (receivable.project_id) {
-      const [[{ open }]] = await conn.query(
-        "SELECT COUNT(*) AS open FROM receivables WHERE project_id = ? AND status IN ('pending','partial')",
-        [receivable.project_id]
-      );
-      if (Number(open) === 0) {
-        settled = await projectService.markSettled(conn, receivable.project_id, { id: user.id, name: user.name });
+/** 销售经理确认收款：确认后核销应收、同步收款计划，全部结清后自动登记质保。 */
+async function confirmReceipt(db, receiptId, user) {
+  if (!['admin', 'store_manager'].includes(user.role)) fail('receipt_manager_confirm_only', 403);
+  if (!Number(receiptId)) badRequest('receipt_required');
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM receipts WHERE id = ? FOR UPDATE', [receiptId]);
+    if (!rows.length) notFound('receipt_not_found');
+    const receipt = rows[0];
+    if (receipt.status !== 'pending') fail('receipt_already_confirmed', 409);
+    if (!receipt.receivable_id) badRequest('receivable_required');
+    const [recvRows] = await conn.query('SELECT * FROM receivables WHERE id = ? FOR UPDATE', [receipt.receivable_id]);
+    if (!recvRows.length) notFound('receivable_not_found');
+    const receivable = recvRows[0];
+    const projectId = receivable.project_id || receipt.project_id || null;
+    let storeId = receivable.store_id;
+    if (!storeId && projectId) {
+      const [projects] = await conn.query('SELECT store_id FROM projects WHERE id = ? LIMIT 1', [projectId]);
+      storeId = projects.length ? projects[0].store_id : null;
+    }
+    // 店长仅可确认本门店项目的收款；管理员跨门店
+    assertStore(user, storeId);
+    if (receivable.status === 'paid') fail('receivable_already_paid', 409);
+    const amount = money(receipt.amount, 0);
+    const receivedAmount = Math.round((Number(receivable.received_amount) + amount) * 100) / 100;
+    if (receivedAmount - Number(receivable.amount) > 0.001) {
+      const remaining = Math.round((Number(receivable.amount) - Number(receivable.received_amount)) * 100) / 100;
+      fail('over_receipt', 400, { remaining });
+    }
+    const status = receivedAmount >= Number(receivable.amount) - 0.001 ? 'paid' : 'partial';
+    await conn.query('UPDATE receivables SET received_amount = ?, status = ? WHERE id = ?', [receivedAmount, status, receivable.id]);
+    await conn.query(
+      "UPDATE receipts SET status = 'confirmed', confirmed_by = ?, confirmed_by_name = ?, confirmed_at = NOW() WHERE id = ?",
+      [user.id, user.name, receipt.id]
+    );
+    // 关联收款计划的款项，确认后同步计划到账状态
+    if (receivable.source_type === 'payment_plan' && receivable.source_id) {
+      if (status === 'paid') {
+        await conn.query(
+          `UPDATE payment_plans SET received_amount = ?, status = 'paid', paid_at = COALESCE(paid_at, NOW()),
+             confirmed_by = ?, confirmed_by_name = ?, confirmed_at = NOW() WHERE id = ? AND project_id = ?`,
+          [receivedAmount, user.id, user.name, receivable.source_id, projectId]
+        );
+      } else {
+        await conn.query(
+          'UPDATE payment_plans SET received_amount = ? WHERE id = ? AND project_id = ?',
+          [receivedAmount, receivable.source_id, projectId]
+        );
       }
     }
-    return { receipt_id: inserted.insertId, receipt_no: receiptNo, receivable_status: status, settled };
+    await record(conn, {
+      module: 'finance', entity: 'receipt', entityId: receipt.id, action: 'confirm',
+      actor: { id: user.id, name: user.name },
+      before: { status: 'pending', receivable_status: receivable.status, received_amount: Number(receivable.received_amount) },
+      after: { status: 'confirmed', receipt_no: receipt.receipt_no, receivable_status: status, received_amount: receivedAmount },
+    });
+    let settled = null;
+    if (projectId) {
+      const [[{ open }]] = await conn.query(
+        "SELECT COUNT(*) AS open FROM receivables WHERE project_id = ? AND status IN ('pending','partial')",
+        [projectId]
+      );
+      if (Number(open) === 0) {
+        settled = await projectService.markSettled(conn, projectId, { id: user.id, name: user.name });
+      }
+    }
+    return {
+      receipt_id: Number(receipt.id), receipt_no: receipt.receipt_no, amount,
+      status: 'confirmed', receivable_status: status, settled, project_id: projectId,
+    };
   });
 }
 
@@ -164,6 +233,7 @@ async function listReceipts(db, query, user) {
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
   if (query.project_id) { where.push('r.project_id = ?'); params.push(Number(query.project_id)); }
+  if (query.status) { where.push('r.status = ?'); params.push(query.status); }
   if (query.keyword) {
     where.push('(r.receipt_no LIKE ? OR p.project_no LIKE ?)');
     params.push(`%${query.keyword}%`, `%${query.keyword}%`);
@@ -178,6 +248,8 @@ async function listReceipts(db, query, user) {
     method: 'r.method',
     received_at: 'r.received_at',
     operator_name: 'r.operator_name',
+    status: 'r.status',
+    confirmed_by_name: 'r.confirmed_by_name',
     created_at: 'r.created_at',
   }, 'r.id DESC');
   const [[{ total }]] = await db.query(
@@ -201,7 +273,11 @@ async function addProjectCost(conn, data) {
 }
 
 async function getProjectFinance(db, projectId) {
-  const [receivables] = await db.query('SELECT * FROM receivables WHERE project_id = ? ORDER BY id', [projectId]);
+  const [receivables] = await db.query(
+    `SELECT r.*, (SELECT COALESCE(SUM(rc.amount), 0) FROM receipts rc
+       WHERE rc.receivable_id = r.id AND rc.status = 'pending') AS pending_amount
+     FROM receivables r WHERE r.project_id = ? ORDER BY r.id`, [projectId]
+  );
   const [receipts] = await db.query('SELECT * FROM receipts WHERE project_id = ? ORDER BY id DESC', [projectId]);
   const [costs] = await db.query('SELECT * FROM project_costs WHERE project_id = ? ORDER BY id DESC', [projectId]);
   const receivableTotal = receivables.reduce((sum, row) => sum + Number(row.amount), 0);
@@ -244,7 +320,7 @@ async function outstandingSummary(db, user) {
 async function todayReceiptsSummary(db, user) {
   // 收款单本身没有门店字段，按所属项目门店过滤
   const filter = storeFilter(user, 'p.store_id');
-  const where = ['DATE(r.created_at) = CURDATE()'];
+  const where = ["DATE(r.created_at) = CURDATE()", "r.status = 'confirmed'"];
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
   const [[row]] = await db.query(
@@ -257,6 +333,6 @@ async function todayReceiptsSummary(db, user) {
 
 module.exports = {
   createReceivable, createReceivablesForPlans, createDepositReceipt,
-  listReceivables, receive, listReceipts,
+  listReceivables, receive, confirmReceipt, listReceipts,
   addProjectCost, getProjectFinance, outstandingSummary, todayReceiptsSummary,
 };

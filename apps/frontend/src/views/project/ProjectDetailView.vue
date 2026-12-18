@@ -143,6 +143,15 @@ const WORKFLOW_ERRORS = {
   stage_locked: '该阶段尚未开启，请先由店长开启上一阶段',
   previous_stage_incomplete: '上一阶段尚未完成，不能开启该阶段',
   invalid_stage: '阶段不存在',
+  receipt_not_found: '收款单不存在',
+  receipt_already_confirmed: '该收款单已确认',
+  receipt_manager_confirm_only: '仅销售经理可确认收款',
+  over_receipt: '收款金额超过应收余额',
+  receivable_already_paid: '该应收已结清',
+  receivable_not_found: '应收单不存在',
+  invalid_amount: '收款金额无效',
+  receivable_required: '缺少应收单',
+  receipt_finance_only: '仅公司财务或系统管理员可录入收款',
 };
 function workflowError(error) {
   return WORKFLOW_ERRORS[error.code] ? t(WORKFLOW_ERRORS[error.code]) : (error.message || t('操作失败'));
@@ -666,17 +675,25 @@ async function completeFollowup(row) {
 // ---------------- 收款 ----------------
 const receiveDialog = ref(false);
 const receiveForm = reactive({ receivable_id: null, amount: 0, method: 'bank', received_at: '', remark: '' });
+function receiptAvailable(row) {
+  return Math.round((Number(row.amount) - Number(row.received_amount) - Number(row.pending_amount || 0)) * 100) / 100;
+}
 function openReceive(row) {
+  const available = receiptAvailable(row);
+  if (available <= 0.001) return ElMessage.warning(t('该应收已有待确认收款'));
   receiveForm.receivable_id = row.id;
-  receiveForm.amount = Number(row.amount) - Number(row.received_amount);
+  receiveForm.amount = available;
   receiveForm.method = 'bank';
   receiveForm.received_at = '';
   receiveForm.remark = '';
   receiveDialog.value = true;
 }
 async function submitReceive() {
-  await act('/finance/receipts', { ...receiveForm, amount: Number(receiveForm.amount) }, t('收款已核销'));
+  await act('/finance/receipts', { ...receiveForm, amount: Number(receiveForm.amount) }, t('收款已录入，待销售经理确认'));
   receiveDialog.value = false;
+}
+async function confirmReceipt(row) {
+  await act(`/finance/receipts/${row.id}/confirm`, {}, t('收款已确认'));
 }
 
 // ---------------- 领料 ----------------
@@ -1295,9 +1312,30 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
               <el-table-column :label="$t('状态')" width="100">
                 <template #default="{ row }"><el-tag size="small" :type="row.status === 'paid' ? 'success' : row.status === 'partial' ? 'warning' : 'info'">{{ $t(PAY_STATUS[row.status]) }}</el-tag></template>
               </el-table-column>
-              <el-table-column :label="$t('操作')" width="110" fixed="right">
+              <el-table-column :label="$t('操作')" width="150" fixed="right">
                 <template #default="{ row }">
-                  <el-button v-if="canManage && row.status !== 'paid'" size="small" text type="primary" @click="openReceive(row)">{{ $t('收款核销') }}</el-button>
+                  <el-button v-if="auth.canReceive && row.status !== 'paid' && receiptAvailable(row) > 0.001" size="small" text type="primary" @click="openReceive(row)">{{ $t('收款核销') }}</el-button>
+                  <span v-else-if="auth.canReceive && row.status !== 'paid'" class="muted">{{ $t('待销售经理确认') }}</span>
+                </template>
+              </el-table-column>
+            </el-table>
+
+            <h4 class="mt12">{{ $t('收款流水') }}</h4>
+            <el-table :data="finance.receipts" border size="small">
+              <el-table-column prop="receipt_no" :label="$t('收款单号')" width="160" />
+              <el-table-column :label="$t('金额')" width="120" align="right"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
+              <el-table-column :label="$t('方式')" width="100"><template #default="{ row }">{{ paymentMethodLabel(row.method) }}</template></el-table-column>
+              <el-table-column prop="received_at" :label="$t('收款日期')" width="120" />
+              <el-table-column prop="operator_name" :label="$t('经办人')" width="100" />
+              <el-table-column :label="$t('状态')" width="100">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="row.status === 'confirmed' ? 'success' : 'warning'">{{ row.status === 'confirmed' ? $t('已确认') : $t('待确认') }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="confirmed_by_name" :label="$t('确认人')" width="100" />
+              <el-table-column v-if="auth.canConfirmReceipt" :label="$t('操作')" width="110" fixed="right">
+                <template #default="{ row }">
+                  <el-button v-if="row.status === 'pending'" size="small" text type="primary" @click="confirmReceipt(row)">{{ $t('确认收款') }}</el-button>
                 </template>
               </el-table-column>
             </el-table>
@@ -1575,7 +1613,7 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
       </el-form>
       <template #footer>
         <el-button @click="receiveDialog = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" @click="submitReceive">{{ $t('确认核销') }}</el-button>
+        <el-button type="primary" @click="submitReceive">{{ $t('提交收款') }}</el-button>
       </template>
     </el-dialog>
 

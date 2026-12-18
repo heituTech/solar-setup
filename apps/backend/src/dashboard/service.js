@@ -461,10 +461,10 @@ async function financePayload(db, user, tc) {
     financeService.outstandingSummary(db, user),
     dailySeries(db,
       `SELECT DATE_FORMAT(r.created_at, '%Y-%m-%d') AS d, COALESCE(SUM(r.amount), 0) AS v
-       FROM receipts r WHERE r.created_at >= DATE_SUB(CURDATE(), INTERVAL 29 DAY) GROUP BY d`, [], keys30),
+       FROM receipts r WHERE r.status = 'confirmed' AND r.created_at >= DATE_SUB(CURDATE(), INTERVAL 29 DAY) GROUP BY d`, [], keys30),
     db.query(
       `SELECT COALESCE(SUM(amount), 0) AS amount, COUNT(*) AS count FROM receipts
-       WHERE DATE_FORMAT(created_at, '%Y-%m') = ?`, [tc.month]
+       WHERE status = 'confirmed' AND DATE_FORMAT(created_at, '%Y-%m') = ?`, [tc.month]
     ),
     db.query(
       `SELECT COALESCE(SUM(amount), 0) AS amount, COUNT(*) AS count FROM receivables
@@ -472,11 +472,12 @@ async function financePayload(db, user, tc) {
     ),
     db.query(
       `SELECT method, COALESCE(SUM(amount), 0) AS v FROM receipts
-       WHERE DATE_FORMAT(created_at, '%Y-%m') = ? GROUP BY method ORDER BY v DESC`, [tc.month]
+       WHERE status = 'confirmed' AND DATE_FORMAT(created_at, '%Y-%m') = ? GROUP BY method ORDER BY v DESC`, [tc.month]
     ),
     db.query(
       `SELECT r.receipt_no, r.amount, r.method, r.created_at, p.project_no, p.customer_name
        FROM receipts r LEFT JOIN projects p ON p.id = r.project_id
+       WHERE r.status = 'confirmed'
        ORDER BY r.id DESC LIMIT 5`
     ),
   ]);

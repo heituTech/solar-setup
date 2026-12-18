@@ -5,6 +5,7 @@ import { ArrowDown, Close } from '@element-plus/icons-vue';
 import { get, post, patch, put, del } from '@/api/client';
 import { money } from '@/utils/format';
 import { askSyncSalePrice } from '@/utils/pricing';
+import { defaultCategoryFor } from '@/utils/pickerCategory';
 import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
 import ScrollTable from '@/components/ScrollTable.vue';
@@ -583,10 +584,15 @@ function openPicker(mode, index) {
   pickerMode.value = mode;
   pickerIndex.value = index;
   pickerKeyword.value = '';
-  pickerCategory.value = '';
   pickerStatus.value = 'active';
   pickerSelectedId.value = null;
   pickerGroup.value = (mode === 'package' && packageLines.value[index]?.group) || 'product';
+  // 与门店开单、项目报价共用默认分类逻辑：逆变器 → 光伏板 → 电池，三类齐了就不再限制分类
+  const lines = mode === 'package' ? packageLines.value : comboLines.value;
+  const picked = lines
+    .map((line) => componentMap.value.get(Number(line.component_product_id)))
+    .filter(Boolean);
+  pickerCategory.value = pickerTypes().includes('material') ? defaultCategoryFor(picked) : '';
   pickerVisible.value = true;
   reloadPicker();
 }

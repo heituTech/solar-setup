@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { get } from '@/api/client';
+import { defaultCategoryFor } from '@/utils/pickerCategory';
 import { t } from '@/i18n';
 import { money } from '@/utils/format';
 
@@ -47,22 +48,9 @@ function typeParam() {
   return filters.type ? [filters.type] : props.types;
 }
 
-// 默认分类补齐顺序：逆变器 → 光伏板 → 电池；三类都已选则不加分类条件
-const DEFAULT_CATEGORY_ORDER = ['inverter', 'module', 'battery'];
-// 单据行本身可能是组合/套餐，展开后的组件分类同样计入已选
-function categoriesOf(item) {
-  if (!item) return [];
-  const list = [item.category || item.product_category];
-  if (Array.isArray(item.components)) {
-    for (const line of item.components) list.push(line.component_category || line.category);
-  }
-  return list.filter(Boolean);
-}
-const pickedCategories = computed(() => new Set(
-  (props.selectedItems || []).flatMap(categoriesOf)
-));
+// 默认分类按 逆变器 → 光伏板 → 电池 补齐，三类都已选则不加分类条件（与门店开单、报价、套餐共用）
 function defaultCategory() {
-  return DEFAULT_CATEGORY_ORDER.find((category) => !pickedCategories.value.has(category)) || '';
+  return defaultCategoryFor(props.selectedItems);
 }
 
 async function fetchRows() {

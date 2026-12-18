@@ -21,7 +21,7 @@ module.exports = () => ({
   security: { csrf: { enable: false } },
   // 文件服务走 base64 JSON 上传，放宽 body 限制
   bodyParser: { jsonLimit: '25mb' },
-  middleware: ['requestId', 'errorHandler', 'cors'],
+  middleware: ['requestId', 'errorHandler', 'cors', 'costVisibility'],
   cluster: {
     listen: {
       port: Number(process.env.PORT || 7200),

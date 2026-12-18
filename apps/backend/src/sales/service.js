@@ -218,12 +218,17 @@ async function createOrder(db, payload, user) {
     // 订单落库后刷新客户的订单量与重要性分层
     await projectService.recomputeCustomerTier(conn, customerId);
 
-    // 零售单开单即出库：按最小单元产品扣减库存，库存不足则整单回滚
+    // 库存充足时维持开单出库；缺货仍允许开单，由店长根据缺口明细备货
+    let stockShortages = [];
     if (stockItems.length) {
-      await inventoryService.deductForSale(conn, {
-        storeId, items: stockItems, refType: 'sales_order', refId: inserted.insertId,
-        remark: `零售单出库 ${orderNo}`, user,
-      });
+      const availability = await inventoryService.checkAvailability(conn, storeId, stockItems);
+      stockShortages = availability.rows.filter((row) => row.shortage > 0);
+      if (availability.ok) {
+        await inventoryService.deductForSale(conn, {
+          storeId, items: stockItems, refType: 'sales_order', refId: inserted.insertId,
+          remark: `零售单出库 ${orderNo}`, user,
+        });
+      }
     }
 
     let deposit = null;
@@ -252,6 +257,7 @@ async function createOrder(db, payload, user) {
       total_amount: totalAmount,
       deposit_amount: depositAmount,
       deposit_receipt_no: deposit ? deposit.receipt_no : null,
+      stock_shortages: stockShortages,
     };
   });
 }
@@ -342,9 +348,7 @@ async function createOrderFromQuote(db, payload, user) {
     const current = locked[0];
 
     const availability = await inventoryService.checkAvailability(conn, current.store_id, precheckItems);
-    if (!availability.ok) {
-      fail('insufficient_stock', 409, { rows: availability.rows.filter((row) => row.shortage > 0) });
-    }
+    const stockShortages = availability.rows.filter((row) => row.shortage > 0);
 
     const orderNo = await nextCode(conn, 'sales_order', 'SO', { period: dayPeriod(), separator: '-', width: 4 });
     const [inserted] = await conn.query(
@@ -396,9 +400,11 @@ async function createOrderFromQuote(db, payload, user) {
       id: inserted.insertId,
       order_no: orderNo,
       project_no: current.project_no,
+      store_id: current.store_id,
       total_amount: finalAmount,
       deposit_amount: depositAmount,
       quote_id: quoteId,
+      stock_shortages: stockShortages,
     };
   });
 }

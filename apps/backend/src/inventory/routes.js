@@ -10,6 +10,8 @@ const notificationService = require('../notification/service');
 const storeTeam = roles('store_manager', 'store_clerk', 'warehouse');
 const managers = roles('admin', 'store_manager', 'warehouse');
 const staff = roles('store_manager', 'store_clerk', 'warehouse', 'electrical_engineer', 'structural_engineer', 'construction_captain');
+// 领料单查询：公司财务可查看项目详情内的领料记录（只读）
+const issueReaders = roles('store_manager', 'store_clerk', 'warehouse', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance');
 
 async function listStocks(ctx) { ctx.body = await inventoryService.listStocks(ctx.app.db, ctx.query, ctx.state.user); }
 async function adjust(ctx) { ctx.body = await inventoryService.adjustStock(ctx.app.db, ctx.request.body || {}, ctx.state.user); }
@@ -71,7 +73,7 @@ function mount(router, app) {
   router.post('/pv/api/erp/inventory/stocks/adjust', app.auth, managers, adjust);
   router.post('/pv/api/erp/inventory/precheck', app.auth, storeTeam, precheck);
   router.get('/pv/api/erp/inventory/low-stock', app.auth, staff, lowStock);
-  router.get('/pv/api/erp/inventory/issues', app.auth, staff, listIssues);
+  router.get('/pv/api/erp/inventory/issues', app.auth, issueReaders, listIssues);
   router.post('/pv/api/erp/inventory/issues', app.auth, storeTeam, createIssue);
   router.post('/pv/api/erp/inventory/issues/:id/approve', app.auth, managers, approve);
   router.post('/pv/api/erp/inventory/issues/:id/out', app.auth, managers, issueOut);

@@ -434,9 +434,8 @@ async function submitConvert() {
 }
 
 const arbitrationDialog = ref(false);
-const arbitrationLoading = ref(false);
+const arbitrationTableRef = ref(null);
 const arbitrationStatus = ref('pending');
-const arbitrations = ref([]);
 
 const ARBITRATION_STATUS_LABEL = {
   pending: '待仲裁',
@@ -445,23 +444,19 @@ const ARBITRATION_STATUS_LABEL = {
 };
 const arbitrationStatusLabel = (status) => t(ARBITRATION_STATUS_LABEL[status] || status || '-');
 
-async function loadArbitrations() {
-  arbitrationLoading.value = true;
-  try {
-    const data = await get(
-      `/project/lead-duplicate-arbitrations?status=${encodeURIComponent(arbitrationStatus.value)}&page_size=100`
-    );
-    arbitrations.value = data.items || [];
-  } catch (error) {
-    ElMessage.error(error.message || t('加载失败'));
-  } finally {
-    arbitrationLoading.value = false;
-  }
+function fetchArbitrations({ page, page_size }) {
+  const query = new URLSearchParams({ page, page_size, status: arbitrationStatus.value });
+  return get(`/project/lead-duplicate-arbitrations?${query.toString()}`);
+}
+
+function loadArbitrations() {
+  return arbitrationTableRef.value?.reload();
 }
 
 function openArbitrations() {
   arbitrationDialog.value = true;
-  loadArbitrations();
+  // 首次打开由 ScrollTable 挂载时自动加载；已挂载则重新查询
+  if (arbitrationTableRef.value) arbitrationTableRef.value.reload();
 }
 
 async function reviewArbitration(row, decision) {
@@ -888,7 +883,7 @@ onMounted(async () => {
           <el-option value="all" :label="$t('全部')" />
         </el-select>
       </div>
-      <el-table v-loading="arbitrationLoading" :data="arbitrations" size="small" border>
+      <ScrollTable ref="arbitrationTableRef" :loader="fetchArbitrations" height="420px" size="small">
         <el-table-column prop="lead_no" :label="$t('线索号')" width="140" />
         <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" />
         <el-table-column prop="prospect_no" :label="$t('在途商机')" width="130" />
@@ -897,7 +892,7 @@ onMounted(async () => {
         <el-table-column prop="status" :label="$t('状态')" width="110">
           <template #default="{ row }">{{ arbitrationStatusLabel(row.status) }}</template>
         </el-table-column>
-        <el-table-column :label="$t('操作')" width="190" fixed="right">
+        <el-table-column :label="$t('操作')" width="190" class-name="col-actions" fixed="right">
           <template #default="{ row }">
             <template v-if="row.status === 'pending'">
               <el-button size="small" text type="danger" @click="reviewArbitration(row, 'duplicate')">
@@ -910,7 +905,7 @@ onMounted(async () => {
             <span v-else class="muted">{{ row.reviewed_by_name || '-' }}</span>
           </template>
         </el-table-column>
-      </el-table>
+      </ScrollTable>
     </el-dialog>
 
     <!-- 转为商机：填写问卷确定商机等级 -->

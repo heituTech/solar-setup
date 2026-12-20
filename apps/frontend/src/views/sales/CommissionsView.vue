@@ -162,9 +162,8 @@ async function saveAdjustment() {
 }
 
 const historyDialog = ref(false);
-const historyLoading = ref(false);
+const historyTableRef = ref(null);
 const historyTarget = ref(null);
-const historyItems = ref([]);
 
 function snapshot(value) {
   if (!value) return {};
@@ -172,22 +171,25 @@ function snapshot(value) {
   try { return JSON.parse(value); } catch { return {}; }
 }
 
-async function openHistory(row) {
-  historyTarget.value = row;
-  historyDialog.value = true;
-  historyLoading.value = true;
-  try {
-    const data = await get(`/project/commissions/${row.id}/adjustments`);
-    historyItems.value = (data.items || []).map((item) => ({
+function fetchHistory({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/project/commissions/${historyTarget.value?.id}/adjustments?${params.toString()}`).then((data) => ({
+    ...data,
+    items: (data.items || []).map((item) => ({
       ...item,
       before: snapshot(item.before_json),
       after: snapshot(item.after_json),
-    }));
-  } catch (error) {
-    ElMessage.error(error.message || t('加载失败'));
-  } finally {
-    historyLoading.value = false;
-  }
+    })),
+  }));
+}
+
+function openHistory(row) {
+  const mounted = Boolean(historyTableRef.value);
+  historyTarget.value = row;
+  historyDialog.value = true;
+  // 首次打开由 ScrollTable 挂载时自动加载；已挂载则重新查询
+  if (mounted) historyTableRef.value.reload();
 }
 
 onMounted(async () => {
@@ -392,7 +394,7 @@ onMounted(async () => {
 
     <el-dialog v-model="historyDialog" :title="$t('仲裁记录')" width="900px">
       <div v-if="historyTarget" class="muted history-order">{{ historyTarget.order_no }}</div>
-      <el-table v-loading="historyLoading" :data="historyItems" size="small" border max-height="55vh">
+      <ScrollTable ref="historyTableRef" :loader="fetchHistory" height="55vh" size="small">
         <el-table-column prop="created_by_name" :label="$t('操作人')" width="110" />
         <el-table-column prop="reason" :label="$t('仲裁原因')" min-width="170" show-overflow-tooltip />
         <el-table-column :label="$t('提供人提成')" width="140" align="right">
@@ -408,8 +410,7 @@ onMounted(async () => {
           <template #default="{ row }">{{ fmtCredit(row.before.owner_credit) }} → {{ fmtCredit(row.after.owner_credit) }}</template>
         </el-table-column>
         <el-table-column prop="created_at" :label="$t('时间')" width="160" />
-      </el-table>
-      <div v-if="!historyLoading && !historyItems.length" class="empty-history">{{ $t('暂无仲裁记录') }}</div>
+      </ScrollTable>
     </el-dialog>
   </div>
 </template>
@@ -423,7 +424,6 @@ onMounted(async () => {
 .row-actions { display: flex; align-items: center; gap: 8px; }
 .rule-hint { margin-top: 10px; font-size: 12px; line-height: 1.6; }
 .history-order { margin-bottom: 10px; }
-.empty-history { padding: 24px; color: var(--el-text-color-secondary); text-align: center; }
 @media (max-width: 768px) {
   .form-row { grid-template-columns: 1fr; }
 }

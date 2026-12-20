@@ -1,5 +1,5 @@
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 
 defineOptions({ inheritAttrs: false });
@@ -24,6 +24,13 @@ const actionsVisible = ref(true);
 const emptyCellClass = 'action-empty';
 // 服务端排序状态：仅在列标记 sortable="custom" 时生效
 const sortState = ref({ prop: '', order: '' });
+// 手机端滚动分页（<=768px），PC 端使用分页组件逐页查询
+const isMobile = ref(typeof window !== 'undefined' && window.innerWidth <= 768);
+const currentPage = ref(1);
+const currentPageSize = ref(props.pageSize);
+const tableLoading = computed(
+  () => (isMobile.value ? initialLoading.value : initialLoading.value || loading.value)
+);
 
 let page = 0;
 let seq = 0;
@@ -33,7 +40,6 @@ let fitTimer = null;
 let fitting = false;
 let resizeHandler = null;
 let observer = null;
-let isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
 let openActionCell = null;
 let backdropEl = null;
 let sheetEl = null;
@@ -124,7 +130,7 @@ function fitActionColumns() {
   const root = table.$el;
   if (!root) return;
   let width;
-  if (isMobile) {
+  if (isMobile.value) {
     // 手机端操作列折叠只显示 ⋯，但列宽需保证表头「操作 / Action」完整显示
     width = 56;
     const headerCell = root.querySelector('th.col-actions .cell');
@@ -231,7 +237,7 @@ function openActionSheet(cell) {
 }
 
 function onTableClick(event) {
-  if (!isMobile) return;
+  if (!isMobile.value) return;
   const cell = event.target.closest('td.col-actions');
   if (!cell) return;
   // 点了面板里的操作按钮后自动收起
@@ -252,19 +258,20 @@ function sortQuery() {
   return { sort_by: prop, sort_order: order === 'ascending' ? 'asc' : 'desc' };
 }
 
+// 手机端：滚动到底部追加下一页
 async function loadMore() {
-  if (loading.value || finished.value) return;
+  if (!isMobile.value || loading.value || finished.value) return;
   const current = ++seq;
   loading.value = true;
   try {
-    const data = await props.loader({ page: page + 1, page_size: props.pageSize, ...sortQuery() });
+    const data = await props.loader({ page: page + 1, page_size: currentPageSize.value, ...sortQuery() });
     if (destroyed || current !== seq) return;
     const items = data?.items || [];
     total.value = Number(data?.total ?? items.length);
     page += 1;
     rows.value = page === 1 ? items : rows.value.concat(items);
-    finished.value = rows.value.length >= total.value || items.length < props.pageSize;
-    emit('loaded', { items: rows.value, total: total.value });
+    finished.value = rows.value.length >= total.value || items.length < currentPageSize.value;
+    emit('loaded', { items: rows.value, total: total.value, page, append: page > 1 });
   } catch (error) {
     if (current === seq) {
       finished.value = true;
@@ -279,16 +286,51 @@ async function loadMore() {
   }
 }
 
+// PC 端：按页码加载当前页，由分页组件切换
+async function loadPage(targetPage) {
+  const current = ++seq;
+  loading.value = true;
+  currentPage.value = targetPage;
+  try {
+    const data = await props.loader({ page: targetPage, page_size: currentPageSize.value, ...sortQuery() });
+    if (destroyed || current !== seq) return;
+    const items = data?.items || [];
+    total.value = Number(data?.total ?? items.length);
+    rows.value = items;
+    emit('loaded', { items: rows.value, total: total.value, page: targetPage, append: false });
+  } catch (error) {
+    if (current === seq) ElMessage.error(error?.message || '加载失败');
+  } finally {
+    if (current === seq) {
+      loading.value = false;
+      initialLoading.value = false;
+      nextTick(() => { measure(); scheduleFit(); });
+    }
+  }
+}
+
+function onPageChange(targetPage) {
+  loadPage(targetPage);
+}
+
+function onPageSizeChange(size) {
+  currentPageSize.value = size;
+  currentPage.value = 1;
+  loadPage(1);
+}
+
 async function reload() {
   seq += 1;
   page = 0;
+  currentPage.value = 1;
   rows.value = [];
   total.value = 0;
   finished.value = false;
   loading.value = false;
   initialLoading.value = true;
   if (wrap) wrap.scrollTop = 0;
-  await loadMore();
+  if (isMobile.value) await loadMore();
+  else await loadPage(1);
 }
 
 // 排序交给服务端：重新从第一页加载，保证排序基于完整数据集
@@ -300,12 +342,13 @@ function onSortChange({ prop, order }) {
 function onScroll() {
   if (!wrap) return;
   if (openActionCell) closeActionSheet();
+  if (!isMobile.value) return;
   const { scrollTop, scrollHeight, clientHeight } = wrap;
   if (scrollHeight - scrollTop - clientHeight < 150) loadMore();
 }
 
 function measure() {
-  if (!wrap || finished.value || loading.value) return;
+  if (!wrap || !isMobile.value || finished.value || loading.value) return;
   // 首屏内容不足一屏时继续补页，保证可滚动
   if (wrap.scrollHeight <= wrap.clientHeight + 4) loadMore();
 }
@@ -320,9 +363,10 @@ function bindScroll() {
   if (el) {
     resizeHandler = () => {
       const nowMobile = window.innerWidth <= 768;
-      if (nowMobile !== isMobile) {
+      if (nowMobile !== isMobile.value) {
         closeActionSheet();
-        isMobile = nowMobile;
+        isMobile.value = nowMobile;
+        reload();
       }
       scheduleFit();
     };
@@ -359,33 +403,66 @@ defineExpose({ reload, rows, total });
 
 <template>
   <div class="scroll-table" :style="{ height }">
-    <el-table
-      ref="tableRef"
-      v-bind="$attrs"
-      v-loading="initialLoading"
-      :data="rows"
-      :row-key="rowKey"
-      border
-      stripe
-      height="100%"
-      show-overflow-tooltip
-      @sort-change="onSortChange"
-    >
-      <slot />
-      <template #append>
-        <div class="scroll-table__append">
-          <span v-if="loading">加载中…</span>
-          <span v-else-if="finished && rows.length">{{ $t('已加载全部') }}</span>
-          <span v-else-if="finished">{{ $t('暂无数据') }}</span>
-        </div>
-      </template>
-    </el-table>
+    <div class="scroll-table__body">
+      <el-table
+        ref="tableRef"
+        v-bind="$attrs"
+        v-loading="tableLoading"
+        :data="rows"
+        :row-key="rowKey"
+        border
+        stripe
+        height="100%"
+        show-overflow-tooltip
+        @sort-change="onSortChange"
+      >
+        <slot />
+        <template #append>
+          <div v-if="isMobile" class="scroll-table__append">
+            <span v-if="loading">加载中…</span>
+            <span v-else-if="finished && rows.length">{{ $t('已加载全部') }}</span>
+            <span v-else-if="finished">{{ $t('暂无数据') }}</span>
+          </div>
+        </template>
+      </el-table>
+    </div>
+    <div v-if="!isMobile" class="scroll-table__pager">
+      <el-pagination
+        v-model:current-page="currentPage"
+        v-model:page-size="currentPageSize"
+        :page-sizes="[10, 20, 50, 100]"
+        :total="total"
+        background
+        layout="total, sizes, prev, pager, next, jumper"
+        @current-change="onPageChange"
+        @size-change="onPageSizeChange"
+      />
+    </div>
   </div>
 </template>
 
 <style scoped>
 .scroll-table {
   width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.scroll-table__body {
+  flex: 1;
+  min-height: 0;
+}
+
+.scroll-table__pager {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 10px;
+}
+
+.scroll-table__pager :deep(.el-pagination) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 6px;
 }
 
 /* 单元格不换行，超出省略；表格超出容器时出现横向滚动条 */

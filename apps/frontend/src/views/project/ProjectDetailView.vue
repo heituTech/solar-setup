@@ -6,6 +6,7 @@ import { get, post, patch, put, fileUrl } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import FileUploader from '@/components/FileUploader.vue';
 import ProductPicker from '@/components/ProductPicker.vue';
+import ScrollTable from '@/components/ScrollTable.vue';
 import ProjectExecutionPanel from './ProjectExecutionPanel.vue';
 import {
   money, STAGE_LABEL, STAGE_TYPE, QUOTE_STATUS, ISSUE_STATUS, PAY_STATUS, paymentMethodLabel,
@@ -38,7 +39,6 @@ const complianceCheck = computed(() => detail.value?.compliance_check || null);
 const changeOrders = computed(() => detail.value?.change_orders || []);
 const followups = computed(() => detail.value?.followups || []);
 const finance = computed(() => detail.value?.finance || { receivables: [], receipts: [], costs: [], totals: {} });
-const issues = computed(() => detail.value?.issues || []);
 const files = computed(() => detail.value?.files || []);
 const audits = computed(() => detail.value?.audits || []);
 
@@ -161,6 +161,7 @@ async function act(path, payload, successText) {
     await post(path, payload);
     ElMessage.success(successText || t('操作成功'));
     await load();
+    if (tab.value === 'issue') issuesTableRef.value?.reload();
   } catch (error) {
     ElMessage.error(workflowError(error));
   }
@@ -697,6 +698,12 @@ async function confirmReceipt(row) {
 }
 
 // ---------------- 领料 ----------------
+const issuesTableRef = ref(null);
+function fetchIssues({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size, project_id: id });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/inventory/issues?${params.toString()}`);
+}
 const issueDialog = ref(false);
 const issueForm = reactive({ items: [], remark: '' });
 function openIssue() { issueForm.items = [{ product_id: null, qty: 1 }]; issueForm.remark = ''; issueDialog.value = true; }
@@ -1347,18 +1354,18 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
             <div class="muted">{{ $t('领料单审批后出库扣减门店库存，并自动归集到项目成本。') }}</div>
             <el-button type="primary" size="small" :disabled="!canSell" @click="openIssue">+ {{ $t('新建领料单') }}</el-button>
           </div>
-          <el-table :data="issues" border size="small">
-            <el-table-column prop="issue_no" :label="$t('领料单号')" width="170" />
-            <el-table-column :label="$t('状态')" width="100">
+          <ScrollTable ref="issuesTableRef" :loader="fetchIssues" height="calc(100vh - 420px)">
+            <el-table-column prop="issue_no" :label="$t('领料单号')" min-width="170" sortable="custom" />
+            <el-table-column prop="status" :label="$t('状态')" width="100" sortable="custom">
               <template #default="{ row }"><el-tag size="small" :type="row.status === 'issued' ? 'success' : row.status === 'approved' ? 'primary' : 'info'">{{ $t(ISSUE_STATUS[row.status]) }}</el-tag></template>
             </el-table-column>
-            <el-table-column :label="$t('成本')" width="120" align="right"><template #default="{ row }">{{ money(row.total_cost) }}</template></el-table-column>
+            <el-table-column prop="total_cost" :label="$t('成本')" width="120" align="right" sortable="custom"><template #default="{ row }">{{ money(row.total_cost) }}</template></el-table-column>
             <el-table-column :label="$t('明细')" min-width="240">
               <template #default="{ row }">
                 <div v-for="line in row.items" :key="line.id" class="muted">{{ line.product_name }} × {{ line.qty }}{{ line.unit }}</div>
               </template>
             </el-table-column>
-            <el-table-column :label="$t('操作')" width="220" fixed="right">
+            <el-table-column :label="$t('操作')" width="220" class-name="col-actions" fixed="right">
               <template #default="{ row }">
                 <div class="row-actions">
                   <el-button v-if="canManage && row.status === 'draft'" size="small" text type="primary" @click="act(`/inventory/issues/${row.id}/approve`, {}, $t('领料已审批'))">{{ $t('审批') }}</el-button>
@@ -1367,7 +1374,7 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                 </div>
               </template>
             </el-table-column>
-          </el-table>
+          </ScrollTable>
         </el-tab-pane>
 
         <el-tab-pane :label="$t('工程执行')" name="execution">

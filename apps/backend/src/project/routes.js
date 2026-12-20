@@ -279,7 +279,7 @@ async function adjustCommission(ctx) {
 
 async function listCommissionAdjustments(ctx) {
   ctx.body = await commissionService.listAdjustments(
-    ctx.app.db, Number(ctx.params.id), ctx.state.user
+    ctx.app.db, Number(ctx.params.id), ctx.query, ctx.state.user
   );
 }
 

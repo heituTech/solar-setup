@@ -5,6 +5,7 @@ import { get } from '@/api/client';
 import { defaultCategoryFor } from '@/utils/pickerCategory';
 import { t } from '@/i18n';
 import { money } from '@/utils/format';
+import ScrollTable from '@/components/ScrollTable.vue';
 
 // 通用产品/服务/套餐选择器：按类型分页签展示，分类、状态与关键字筛选，服务端分页查询
 const props = defineProps({
@@ -22,12 +23,8 @@ const visible = computed({
 });
 
 const filters = reactive({ type: 'material', keyword: '', category: '', status: 'active' });
-const rows = ref([]);
-const total = ref(0);
-const page = ref(1);
-const pageSize = 10;
-const loading = ref(false);
-const selectedId = ref(null);
+const tableRef = ref(null);
+const selectedRow = ref(null);
 const categories = ref([]);
 let timer = null;
 let muted = false;
@@ -53,41 +50,31 @@ function defaultCategory() {
   return defaultCategoryFor(props.selectedItems);
 }
 
-async function fetchRows() {
-  loading.value = true;
-  try {
-    const query = new URLSearchParams({ page: page.value, page_size: pageSize, types: typeParam().join(',') });
-    if (filters.keyword.trim()) query.set('keyword', filters.keyword.trim());
-    // 分类仅对产品页签生效
-    if (filters.category && filters.type === 'material') query.set('category', filters.category);
-    if (filters.status) query.set('status', filters.status);
-    const data = await get(`/pdm/products?${query.toString()}`);
-    rows.value = data.items || [];
-    total.value = Number(data.total || 0);
-    selectedId.value = null;
-  } catch {
-    rows.value = [];
-    total.value = 0;
-  } finally {
-    loading.value = false;
-  }
+function fetchRows({ page, page_size }) {
+  const query = new URLSearchParams({ page, page_size, types: typeParam().join(',') });
+  if (filters.keyword.trim()) query.set('keyword', filters.keyword.trim());
+  // 分类仅对产品页签生效
+  if (filters.category && filters.type === 'material') query.set('category', filters.category);
+  if (filters.status) query.set('status', filters.status);
+  return get(`/pdm/products?${query.toString()}`);
 }
 
 function reload() {
   if (muted) return;
-  page.value = 1;
-  fetchRows();
+  selectedRow.value = null;
+  tableRef.value?.reload();
 }
 
 watch(() => filters.keyword, () => {
   if (muted) return;
   clearTimeout(timer);
   timer = setTimeout(reload, 300);
-});
+}, { flush: 'sync' });
 watch([() => filters.type, () => filters.category, () => filters.status], reload, { flush: 'sync' });
 watch(() => props.modelValue, (open) => {
   if (!open) return;
   clearTimeout(timer);
+  const mounted = Boolean(tableRef.value);
   muted = true;
   filters.keyword = '';
   filters.type = typeOptions.value[0]?.value || 'material';
@@ -95,12 +82,17 @@ watch(() => props.modelValue, (open) => {
   filters.category = filters.type === 'material' ? defaultCategory() : '';
   filters.status = 'active';
   muted = false;
-  page.value = 1;
-  fetchRows();
+  selectedRow.value = null;
+  // 首次打开由 ScrollTable 挂载时自动加载；已挂载则按最新筛选条件重新查询
+  if (mounted) tableRef.value.reload();
 });
 
+function onLoaded({ append }) {
+  if (!append) selectedRow.value = null;
+}
+
 function rowClass({ row }) {
-  return row.id === selectedId.value ? 'product-picker__row--active' : '';
+  return row.id === selectedRow.value?.id ? 'product-picker__row--active' : '';
 }
 function typeLabel(row) {
   if (row.product_type === 'package') return t('套餐');
@@ -110,7 +102,7 @@ function typeLabel(row) {
   return matched ? matched.label : t('产品');
 }
 function confirm() {
-  const row = rows.value.find((item) => item.id === selectedId.value);
+  const row = selectedRow.value;
   if (!row) return ElMessage.warning(t('请选择产品'));
   emit('select', row);
   visible.value = false;
@@ -142,8 +134,8 @@ onMounted(async () => {
       </el-select>
       <el-input v-model="filters.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px" />
     </div>
-    <el-table v-loading="loading" :data="rows" height="360" highlight-current-row
-      :row-class-name="rowClass" @row-click="(row) => { selectedId = row.id; }">
+    <ScrollTable ref="tableRef" :loader="fetchRows" height="400px" highlight-current-row
+      :row-class-name="rowClass" @row-click="(row) => { selectedRow = row; }" @loaded="onLoaded">
       <el-table-column prop="code" :label="$t('编码')" width="110" />
       <el-table-column prop="name" :label="$t('名称')" min-width="220" show-overflow-tooltip />
       <el-table-column :label="$t('类型')" width="110">
@@ -160,13 +152,11 @@ onMounted(async () => {
           </el-tag>
         </template>
       </el-table-column>
-    </el-table>
+    </ScrollTable>
     <div class="product-picker__footer">
-      <el-pagination v-model:current-page="page" :page-size="pageSize" :total="total"
-        layout="total, prev, pager, next" small @current-change="fetchRows" />
       <div>
         <el-button @click="visible = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" :disabled="!selectedId" @click="confirm">{{ $t('确认选择') }}</el-button>
+        <el-button type="primary" :disabled="!selectedRow" @click="confirm">{{ $t('确认选择') }}</el-button>
       </div>
     </div>
   </el-dialog>
@@ -187,7 +177,7 @@ onMounted(async () => {
 .product-picker__footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   margin-top: 10px;
 }
 

@@ -409,8 +409,14 @@ const refundLoading = ref(false);
 const refundSaving = ref(false);
 const refundTarget = ref(null);
 const refundOrders = ref([]);
-const refundList = ref([]);
+const refundTableRef = ref(null);
 const refundForm = reactive({ order_id: null, refund_type: 'partial', amount: 0, reason: '' });
+
+function fetchRefunds({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size, customer_id: refundTarget.value?.id || '' });
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/project/customer-refunds?${params.toString()}`);
+}
 
 function onRefundOrderChange(orderId) {
   const order = refundOrders.value.find((item) => Number(item.id) === Number(orderId));
@@ -421,17 +427,16 @@ function onRefundOrderChange(orderId) {
 }
 
 async function openRefunds(row) {
+  const mounted = Boolean(refundTableRef.value);
   refundTarget.value = row;
   refundDialog.value = true;
   refundLoading.value = true;
   Object.assign(refundForm, { order_id: null, refund_type: 'partial', amount: 0, reason: '' });
+  // 首次打开由 ScrollTable 挂载时自动加载；已挂载则重新查询该客户的退款记录
+  if (mounted) refundTableRef.value.reload();
   try {
-    const [detailData, refundData] = await Promise.all([
-      get(`/project/customers/${row.id}/orders`),
-      get(`/project/customer-refunds?page=1&page_size=50&customer_id=${row.id}`),
-    ]);
+    const detailData = await get(`/project/customers/${row.id}/orders`);
     refundOrders.value = (detailData.orders || []).filter((order) => order.status === 'confirmed');
-    refundList.value = refundData.items || [];
   } catch (error) {
     ElMessage.error(error.message || t('加载失败'));
   } finally {
@@ -876,7 +881,7 @@ onMounted(async () => {
         </el-form>
 
         <div class="detail-title">{{ $t('退款记录') }}</div>
-        <el-table :data="refundList" size="small" border>
+        <ScrollTable ref="refundTableRef" :loader="fetchRefunds" height="320px" size="small">
           <el-table-column prop="refund_no" :label="$t('退款单号')" width="140" />
           <el-table-column prop="order_no" :label="$t('订单号')" width="150" />
           <el-table-column :label="$t('类型')" width="100">
@@ -892,7 +897,7 @@ onMounted(async () => {
           </el-table-column>
           <el-table-column prop="requested_by_name" :label="$t('申请人')" width="110" />
           <el-table-column prop="created_at" :label="$t('申请时间')" width="160" />
-          <el-table-column :label="$t('操作')" width="150">
+          <el-table-column :label="$t('操作')" width="150" class-name="col-actions" fixed="right">
             <template #default="{ row }">
               <template v-if="row.status === 'pending_manager' && auth.isManager">
                 <el-button size="small" text type="success" @click="reviewRefund(row, 'approve')">{{ $t('通过') }}</el-button>
@@ -907,7 +912,7 @@ onMounted(async () => {
               <span v-else class="muted">-</span>
             </template>
           </el-table-column>
-        </el-table>
+        </ScrollTable>
       </div>
       <template #footer>
         <el-button @click="refundDialog = false">{{ $t('关闭') }}</el-button>

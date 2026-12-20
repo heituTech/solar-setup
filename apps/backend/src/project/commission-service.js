@@ -381,14 +381,20 @@ async function adjust(db, id, payload, user) {
   });
 }
 
-async function listAdjustments(db, id, user) {
+async function listAdjustments(db, id, query, user) {
   const [rows] = await db.query('SELECT store_id FROM commission_records WHERE id = ? LIMIT 1', [id]);
   if (!rows.length) notFound('commission_not_found');
   if (!isAdmin(user) && Number(rows[0].store_id) !== Number(user.store_id)) fail('commission_forbidden', 403);
-  const [items] = await db.query(
-    'SELECT * FROM commission_adjustments WHERE commission_id = ? ORDER BY id DESC', [id]
+  const { page, pageSize, offset } = pageParams(query);
+  const [[{ total }]] = await db.query(
+    'SELECT COUNT(*) AS total FROM commission_adjustments WHERE commission_id = ?', [id]
   );
-  return { items };
+  const order = sortClause(query, { id: 'id', created_at: 'created_at' }, 'id DESC');
+  const [items] = await db.query(
+    `SELECT * FROM commission_adjustments WHERE commission_id = ? ${order} LIMIT ? OFFSET ?`,
+    [id, pageSize, offset]
+  );
+  return paged(items, total, page, pageSize);
 }
 
 module.exports = {

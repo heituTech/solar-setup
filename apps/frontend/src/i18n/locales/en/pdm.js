@@ -17,6 +17,14 @@ export default {
   编辑服务: 'Edit Service',
   服务名称: 'Service Name',
   套餐名称: 'Package Name',
+  套餐明细: 'Package Details',
+  套餐编码: 'Package Code',
+  组件编码: 'Component Code',
+  组件名称: 'Component Name',
+  组件售价: 'Component Price',
+  小计: 'Subtotal',
+  套餐暂无组件: 'This package has no components',
+  加载套餐明细失败: 'Failed to load package details',
   产品类型: 'Product Type',
   物料: 'Material',
   服务: 'Service',
@@ -187,9 +195,9 @@ export default {
     'The package goes to the store manager for approval and is locked while pending. Submit "{name}" for sale?',
   '确认作废套餐「{name}」？作废后不可再引用。':
     'Void package "{name}"? It can no longer be referenced once voided.',
-  // 物理删除（仅系统管理员）
-  删除产品: 'Delete Product',
+  // 物理删除（系统管理员 / 套餐创建者）
+  删除套餐: 'Delete Package',
   '确认永久删除「{name}」？删除后不可恢复。': 'Permanently delete "{name}"? This cannot be undone.',
   已删除: 'Deleted',
-  '该产品已被业务单据引用，不能删除': 'This product is referenced by business documents and cannot be deleted',
+  '该套餐已被业务单据引用，不能删除': 'This package is referenced by business documents and cannot be deleted',
 };

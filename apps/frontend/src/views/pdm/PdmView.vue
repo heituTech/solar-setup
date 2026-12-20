@@ -316,6 +316,39 @@ function blankPackage() {
   return { name: '', name_en: '', name_km: '', spec: '' };
 }
 
+// 套餐明细（只读）：在售套餐全员可见，可查看套餐各项内容与各项售价；创建者与管理员另可编辑、删除
+const packageDetailVisible = ref(false);
+const packageDetail = ref(null);
+const packageDetailGroups = computed(() => {
+  const lines = packageDetail.value?.components || [];
+  return PACKAGE_GROUPS
+    .map((group) => ({
+      ...group,
+      lines: lines.filter((line) => groupOfProduct({ product_type: line.component_product_type }) === group.key),
+    }))
+    .filter((group) => group.lines.length);
+});
+
+async function openPackageDetail(row) {
+  try {
+    const detail = await get(`/pdm/products/${row.id}`);
+    // 产品组合展开成员，便于直接看到套餐内实际包含的产品与服务
+    const comboLines = (detail.components || []).filter((line) => line.component_product_type === 'combination');
+    await Promise.all(comboLines.map(async (line) => {
+      try {
+        const combo = await get(`/pdm/products/${line.component_product_id}`);
+        line.members = combo.components || [];
+      } catch {
+        line.members = [];
+      }
+    }));
+    packageDetail.value = detail;
+    packageDetailVisible.value = true;
+  } catch (error) {
+    ElMessage.error(error.message || t('加载套餐明细失败'));
+  }
+}
+
 function openPackageCreate() {
   packageForm.value = blankPackage();
   packageLines.value = [];
@@ -414,7 +447,7 @@ async function deletePackage(row) {
   try {
     await ElMessageBox.confirm(
       t('确认永久删除「{name}」？删除后不可恢复。', { name: row.name }),
-      t('删除产品'), { confirmButtonText: t('删除'), cancelButtonText: t('取消'), type: 'error' }
+      t('删除套餐'), { confirmButtonText: t('删除'), cancelButtonText: t('取消'), type: 'error' }
     );
   } catch { return; }
   try {
@@ -424,7 +457,7 @@ async function deletePackage(row) {
     await loadOptions();
   } catch (error) {
     ElMessage.error(error.code === 'product_in_use'
-      ? t('该产品已被业务单据引用，不能删除')
+      ? t('该套餐已被业务单据引用，不能删除')
       : (error.message || t('操作失败')));
   }
 }
@@ -517,13 +550,10 @@ const pickerGroup = ref('product');
 const pickerCategory = ref('');
 const pickerStatus = ref('active');
 const pickerIndex = ref(-1);
-const pickerSelectedId = ref(null);
-const pickerRows = ref([]);
-const pickerTotal = ref(0);
-const pickerPage = ref(1);
-const pickerPageSize = 10;
-const pickerLoading = ref(false);
+const pickerTableRef = ref(null);
+const pickerSelectedRow = ref(null);
 let pickerTimer = null;
+let pickerMuted = false;
 
 const materialCategories = computed(() => (options.value.product_categories || [])
   .filter((item) => !['package', 'combination'].includes(item.value)));
@@ -542,37 +572,23 @@ function pickerTypes() {
   return ['material'];
 }
 
-async function fetchPicker() {
-  pickerLoading.value = true;
-  try {
-    const query = new URLSearchParams({
-      page: pickerPage.value,
-      page_size: pickerPageSize,
-      types: pickerTypes().join(','),
-    });
-    if (pickerKeyword.value.trim()) query.set('keyword', pickerKeyword.value.trim());
-    if (pickerCategory.value) query.set('category', pickerCategory.value);
-    if (pickerStatus.value) query.set('status', pickerStatus.value);
-    const data = await get(`/pdm/products?${query.toString()}`);
-    pickerRows.value = data.items || [];
-    pickerTotal.value = Number(data.total || 0);
-    pickerSelectedId.value = null;
-  } catch (error) {
-    pickerRows.value = [];
-    pickerTotal.value = 0;
-  } finally {
-    pickerLoading.value = false;
-  }
+function fetchPicker({ page, page_size }) {
+  const query = new URLSearchParams({ page, page_size, types: pickerTypes().join(',') });
+  if (pickerKeyword.value.trim()) query.set('keyword', pickerKeyword.value.trim());
+  if (pickerCategory.value) query.set('category', pickerCategory.value);
+  if (pickerStatus.value) query.set('status', pickerStatus.value);
+  return get(`/pdm/products?${query.toString()}`);
 }
 
 function reloadPicker() {
-  pickerPage.value = 1;
-  fetchPicker();
+  pickerSelectedRow.value = null;
+  pickerTableRef.value?.reload();
 }
 watch(pickerKeyword, () => {
+  if (pickerMuted) return;
   clearTimeout(pickerTimer);
   pickerTimer = setTimeout(reloadPicker, 300);
-});
+}, { flush: 'sync' });
 
 function componentLabel(id) {
   const product = componentMap.value.get(Number(id));
@@ -581,11 +597,13 @@ function componentLabel(id) {
   return `${prefix}${product.code} ${product.name}（${product.unit}）`;
 }
 function openPicker(mode, index) {
+  clearTimeout(pickerTimer);
+  pickerMuted = true;
   pickerMode.value = mode;
   pickerIndex.value = index;
   pickerKeyword.value = '';
   pickerStatus.value = 'active';
-  pickerSelectedId.value = null;
+  pickerSelectedRow.value = null;
   pickerGroup.value = (mode === 'package' && packageLines.value[index]?.group) || 'product';
   // 与门店开单、项目报价共用默认分类逻辑：逆变器 → 光伏板 → 电池，三类齐了就不再限制分类
   const lines = mode === 'package' ? packageLines.value : comboLines.value;
@@ -594,14 +612,19 @@ function openPicker(mode, index) {
     .filter(Boolean);
   pickerCategory.value = pickerTypes().includes('material') ? defaultCategoryFor(picked) : '';
   pickerVisible.value = true;
-  reloadPicker();
+  pickerMuted = false;
+  // 首次打开由 ScrollTable 挂载时自动加载；已挂载则按最新筛选条件重新查询
+  if (pickerTableRef.value) pickerTableRef.value.reload();
 }
-function selectPickerRow(row) { pickerSelectedId.value = row.id; }
+function selectPickerRow(row) { pickerSelectedRow.value = row; }
+function onPickerLoaded({ append }) {
+  if (!append) pickerSelectedRow.value = null;
+}
 function pickerRowClass({ row }) {
-  return row.id === pickerSelectedId.value ? 'picker-selected' : '';
+  return row.id === pickerSelectedRow.value?.id ? 'picker-selected' : '';
 }
 function confirmPicker() {
-  const row = pickerRows.value.find((item) => item.id === pickerSelectedId.value);
+  const row = pickerSelectedRow.value;
   if (!row) return ElMessage.warning(t('请选择组件'));
   choosePicker(row);
 }
@@ -722,8 +745,9 @@ onMounted(loadOptions);
         </el-table-column>
         <el-table-column prop="created_by_name" :label="$t('创建人')" width="110" sortable="custom" />
         <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
-        <el-table-column :label="$t('操作')" width="300" class-name="col-actions" fixed="right">
+        <el-table-column :label="$t('操作')" width="330" class-name="col-actions" fixed="right">
           <template #default="{ row }">
+            <el-button size="small" text type="primary" @click="openPackageDetail(row)">{{ $t('查看') }}</el-button>
             <el-button v-if="row.package_status === 'draft' && row.permissions && row.permissions.edit" size="small" text type="primary"
               @click="openPackageEdit(row)">{{ $t('编辑') }}</el-button>
             <el-button v-if="row.package_status === 'draft' && row.permissions && row.permissions.publish" size="small" text type="success"
@@ -828,8 +852,8 @@ onMounted(loadOptions);
           <el-option :label="$t('全部')" value="" />
         </el-select>
       </div>
-      <el-table v-loading="pickerLoading" :data="pickerRows" height="340" highlight-current-row
-        :row-class-name="pickerRowClass" @row-click="selectPickerRow">
+      <ScrollTable ref="pickerTableRef" :loader="fetchPicker" height="400px" highlight-current-row
+        :row-class-name="pickerRowClass" @row-click="selectPickerRow" @loaded="onPickerLoaded">
         <el-table-column prop="code" :label="$t('编码')" width="110" />
         <el-table-column prop="name" :label="$t('产品名称')" min-width="220" />
         <el-table-column :label="$t('分类')" width="120">
@@ -846,19 +870,11 @@ onMounted(loadOptions);
         <el-table-column :label="$t('单价')" width="110" align="right">
           <template #default="{ row }">{{ money(row.sale_price) }}</template>
         </el-table-column>
-      </el-table>
+      </ScrollTable>
       <div class="picker-footer">
-        <el-pagination
-          v-model:current-page="pickerPage"
-          :page-size="pickerPageSize"
-          :total="pickerTotal"
-          layout="total, prev, pager, next"
-          small
-          @current-change="fetchPicker"
-        />
         <div class="picker-actions">
           <el-button @click="pickerVisible = false">{{ $t('取消') }}</el-button>
-          <el-button type="primary" :disabled="!pickerSelectedId" @click="confirmPicker">{{ $t('确认选择') }}</el-button>
+          <el-button type="primary" :disabled="!pickerSelectedRow" @click="confirmPicker">{{ $t('确认选择') }}</el-button>
         </div>
       </div>
     </el-dialog>
@@ -914,6 +930,55 @@ onMounted(loadOptions);
       </template>
     </el-dialog>
 
+    <!-- 套餐明细（只读）：所有角色均可查看套餐各项内容与各项价格 -->
+    <el-dialog v-model="packageDetailVisible" :title="$t('套餐明细')" width="880px">
+      <template v-if="packageDetail">
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item :label="$t('套餐编码')">{{ packageDetail.code }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('套餐名称')">{{ packageDetail.name }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('状态')">
+            <el-tag size="small" :type="packageStatusType(packageDetail.package_status)">
+              {{ packageStatusLabel(packageDetail.package_status) }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item :label="$t('套餐售价')">{{ money(packageDetail.sale_price) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('产品项数')">{{ packageDetail.component_count }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('创建人')">{{ packageDetail.created_by_name || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('创建时间')">{{ packageDetail.created_at }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('说明')">{{ packageDetail.spec || '-' }}</el-descriptions-item>
+        </el-descriptions>
+        <div v-for="group in packageDetailGroups" :key="group.key" class="pkg-detail-group">
+          <div class="pkg-detail-title">{{ $t(group.label) }}（{{ group.lines.length }}）</div>
+          <el-table :data="group.lines" size="small" border>
+            <el-table-column prop="component_code" :label="$t('组件编码')" width="110" />
+            <el-table-column :label="$t('组件名称')" min-width="240">
+              <template #default="{ row }">
+                <div>{{ row.component_name }}</div>
+                <div v-for="(member, memberIndex) in (row.members || [])" :key="memberIndex" class="muted">
+                  {{ $t('包含组件') }}：{{ member.component_name }} ×
+                  {{ Number(member.qty || 0) * Number(row.qty || 0) }}{{ member.component_unit }}（{{ $t('单价') }}
+                  {{ money(member.component_sale_price) }}，{{ $t('小计') }}
+                  {{ money(Number(member.component_sale_price || 0) * Number(member.qty || 0) * Number(row.qty || 0)) }}）
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="qty" :label="$t('数量')" width="80" align="right" />
+            <el-table-column prop="component_unit" :label="$t('单位')" width="70" />
+            <el-table-column :label="$t('组件售价')" width="110" align="right">
+              <template #default="{ row }">{{ money(row.component_sale_price) }}</template>
+            </el-table-column>
+            <el-table-column :label="$t('小计')" width="110" align="right">
+              <template #default="{ row }">{{ money(Number(row.component_sale_price || 0) * Number(row.qty || 0)) }}</template>
+            </el-table-column>
+          </el-table>
+        </div>
+        <div v-if="!packageDetailGroups.length" class="muted" style="margin-top:12px">{{ $t('套餐暂无组件') }}</div>
+      </template>
+      <template #footer>
+        <el-button @click="packageDetailVisible = false">{{ $t('关闭') }}</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 套餐编辑 -->
     <el-dialog v-model="packageDialog" :title="$t(`${packageEditingId ? '编辑' : '新增'}套餐`)" width="820px">
       <el-form label-width="110px">
@@ -959,6 +1024,8 @@ onMounted(loadOptions);
 </template>
 
 <style scoped>
+.pkg-detail-group { margin-top: 12px; }
+.pkg-detail-title { font-weight: 600; font-size: 13px; color: #606266; margin-bottom: 6px; }
 .pkg-group { margin-bottom: 10px; }
 .pkg-group-title { font-weight: 600; font-size: 13px; color: #606266; margin-bottom: 6px; }
 .component-lines .line-row { display: grid; grid-template-columns: minmax(0, 1fr) 130px 110px 30px; gap: 8px; margin-bottom: 8px; align-items: center; }
@@ -979,7 +1046,6 @@ onMounted(loadOptions);
   .picker-filters > .el-input { grid-column: 1 / -1; width: 100% !important; }
   .picker-filters > .el-select { width: 100% !important; min-width: 0; }
   .picker-footer { flex-direction: column; align-items: stretch; }
-  .picker-footer .el-pagination { justify-content: center; }
   .picker-actions { width: 100%; margin-left: 0; }
   .picker-actions .el-button { flex: 1; min-height: 40px; margin: 0; }
   .component-lines .line-row { grid-template-columns: 110px minmax(0, 1fr) 30px; }

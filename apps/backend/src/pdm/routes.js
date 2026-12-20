@@ -103,10 +103,11 @@ function mount(router, app) {
   router.post('/pv/api/erp/pdm/products/:id/package-status', app.auth,
     roles('admin', 'store_manager', 'store_clerk'), setPackageStatus);
 
-  // 产品组合与启停仍仅管理员维护；物理删除仅系统管理员，已被业务单据引用的产品会被拦截
+  // 产品组合与启停仍仅管理员维护；物理删除：管理员可删任意产品，套餐创建者可删本人套餐
   router.put('/pv/api/erp/pdm/products/:id/combination', app.auth, roles('admin'), saveCombination);
   router.post('/pv/api/erp/pdm/products/:id/status', app.auth, roles('admin'), setStatus);
-  router.delete('/pv/api/erp/pdm/products/:id', app.auth, roles('admin'), deleteProduct);
+  router.delete('/pv/api/erp/pdm/products/:id', app.auth,
+    roles('admin', 'store_manager', 'store_clerk'), deleteProduct);
 }
 
 module.exports = { mount };

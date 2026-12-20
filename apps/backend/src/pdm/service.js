@@ -133,6 +133,13 @@ function canRestorePackage(user, product) {
   return isAdmin(user) || Number(product.created_by) === Number(user.id);
 }
 
+/** 物理删除权限：系统管理员可删除任意产品；套餐创建者可删除本人创建的套餐。 */
+function canDeleteProduct(user, product) {
+  if (!user) return false;
+  if (isAdmin(user)) return true;
+  return isPackage(product) && Number(product.created_by) === Number(user.id);
+}
+
 async function assertPackageVisible(db, product, user) {
   if (isPackageVisible(product, user)) return;
   // 审批期间店长可只读查看本店待审批套餐明细
@@ -508,13 +515,13 @@ async function setStatus(db, id, status, user) {
 }
 
 /**
- * 物理删除产品（仅系统管理员）：先扫描库内所有业务表对产品的引用。
+ * 物理删除产品（系统管理员可删任意产品；创建者可删本人套餐）：先扫描库内所有业务表对产品的引用。
  * 已被销售、库存、领料、报价等单据引用的产品禁止删除，避免台账追溯断链；
  * 无引用的产品连同自身 BOM、上架申请记录一并清除。
  */
 async function deleteProduct(db, id, user) {
-  if (!isAdmin(user)) fail('product_delete_forbidden', 403);
   const product = await rawProduct(db, id);
+  if (!canDeleteProduct(user, product)) fail('product_delete_forbidden', 403);
   const actor = { id: user && user.id, name: user && user.name };
 
   const [columns] = await db.query(
@@ -743,7 +750,7 @@ async function listPackages(db, query = {}, user) {
         publish: canEditPackage(user, row) && !row.pending_request_status,
         void: canVoidPackage(user, row) && !row.pending_request_status,
         restore: canRestorePackage(user, row),
-        delete: isAdmin(user),
+        delete: canDeleteProduct(user, row),
       };
     }
   }

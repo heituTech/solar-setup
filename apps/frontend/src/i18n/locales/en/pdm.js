@@ -144,6 +144,8 @@ export default {
   套餐售价: 'Package Price',
   毛利: 'Gross Profit',
   毛利率: 'Margin',
+  毛利润率: 'Gross Margin Rate',
+  '售价 = 成本价 ÷（1 - 毛利润率）': 'Sale Price = Cost Price ÷ (1 - Gross Margin Rate)',
   新增产品物料: 'Add Product',
   编辑产品物料: 'Edit Product',
   新增套餐: 'Add Package',

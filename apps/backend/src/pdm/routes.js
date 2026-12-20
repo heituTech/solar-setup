@@ -6,7 +6,7 @@ const service = require('./service');
 
 // 非管理员隐藏成本相关字段：cost_price / component_cost_price / bom_cost / margin / cost
 // margin 与 bom_cost 可反推出进价，随成本一并隐藏；components 与分页 items 递归处理
-const COST_KEYS = ['cost_price', 'component_cost_price', 'bom_cost', 'margin', 'cost'];
+const COST_KEYS = ['cost_price', 'component_cost_price', 'bom_cost', 'margin', 'gross_margin', 'cost'];
 
 function stripCost(value) {
   if (Array.isArray(value)) return value.map(stripCost);

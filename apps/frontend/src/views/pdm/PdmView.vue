@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { ArrowDown, Close } from '@element-plus/icons-vue';
 import { get, post, patch, put, del } from '@/api/client';
 import { money } from '@/utils/format';
-import { askSyncSalePrice } from '@/utils/pricing';
+import { salePriceByMargin, DEFAULT_GROSS_MARGIN } from '@/utils/pricing';
 import { defaultCategoryFor } from '@/utils/pickerCategory';
 import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
@@ -184,15 +184,17 @@ function loadPackages() { packageTableRef.value?.reload(); }
 const productDialog = ref(false);
 const productEditingId = ref(null);
 const productForm = ref({});
-const lastCostPrice = ref(null);
 const specForm = ref({});
 const specFields = computed(() => SPEC_SCHEMA[productForm.value.category] || []);
+// 售价 = 成本价 ÷（1 - 毛利润率），售价不可直接编辑，由系统管理员维护的毛利润率与成本价联动计算
+const productSalePrice = computed(() => salePriceByMargin(productForm.value.cost_price, productForm.value.gross_margin));
 
 function blankProduct(productType = 'material') {
   return {
     product_type: productType, name: '', name_en: '', name_km: '',
     category: productType === 'service' ? 'other' : 'module',
-    brand: '', model: '', spec: '', unit: 'pcs', sale_price: 0, cost_price: 0, supplier_id: null,
+    brand: '', model: '', spec: '', unit: 'pcs', sale_price: 0, cost_price: 0,
+    gross_margin: DEFAULT_GROSS_MARGIN, supplier_id: null,
   };
 }
 
@@ -200,7 +202,6 @@ function openProductCreate(productType = 'material') {
   productForm.value = blankProduct(productType);
   specForm.value = {};
   productEditingId.value = null;
-  lastCostPrice.value = 0;
   productDialog.value = true;
 }
 
@@ -212,26 +213,18 @@ async function openProductEdit(row) {
     category: detail.category || 'other', brand: detail.brand || '', model: detail.model || '',
     spec: detail.spec || '', unit: detail.unit || 'pcs',
     sale_price: Number(detail.sale_price || 0), cost_price: Number(detail.cost_price || 0),
+    gross_margin: Number(detail.gross_margin === null || detail.gross_margin === undefined
+      ? DEFAULT_GROSS_MARGIN : detail.gross_margin),
     supplier_id: detail.supplier_id || null,
   };
   specForm.value = detail.spec_json || {};
   productEditingId.value = row.id;
-  lastCostPrice.value = Number(detail.cost_price || 0);
   productDialog.value = true;
-}
-
-/** 成本价变更后询问是否按 30% 毛利率同步售价；手动改售价不触发。 */
-async function onCostPriceChange(value) {
-  const cost = Number(value) || 0;
-  if (cost === Number(lastCostPrice.value || 0)) return;
-  lastCostPrice.value = cost;
-  const suggested = await askSyncSalePrice(cost);
-  if (suggested !== null) productForm.value.sale_price = suggested;
 }
 
 async function saveProduct() {
   if (!productForm.value.name) return ElMessage.warning(t('请填写产品名称'));
-  const payload = { ...productForm.value, spec_json: specForm.value };
+  const payload = { ...productForm.value, sale_price: productSalePrice.value, spec_json: specForm.value };
   try {
     if (productEditingId.value) await patch(`/pdm/products/${productEditingId.value}`, payload);
     else await post('/pdm/products', payload);
@@ -689,6 +682,9 @@ onMounted(loadOptions);
         <el-table-column v-if="canMaintain" prop="cost_price" :label="$t('成本')" min-width="110" align="right" sortable="custom">
           <template #default="{ row }">{{ money(row.cost_price) }}</template>
         </el-table-column>
+        <el-table-column v-if="canMaintain" prop="gross_margin" :label="$t('毛利润率')" min-width="110" align="right" sortable="custom">
+          <template #default="{ row }">{{ Number(row.gross_margin || 0) }}%</template>
+        </el-table-column>
         <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
           <template #default="{ row }">
             <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
@@ -911,9 +907,11 @@ onMounted(loadOptions);
         </el-row>
         <el-form-item :label="$t('规格')"><el-input v-model="productForm.spec" /></el-form-item>
         <el-row :gutter="12">
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('销售价')"><el-input-number v-model="productForm.sale_price" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('成本价')"><el-input-number v-model="productForm.cost_price" :min="0" :precision="2" style="width:100%" @change="onCostPriceChange" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="8"><el-form-item :label="$t('成本价')"><el-input-number v-model="productForm.cost_price" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="8"><el-form-item :label="$t('毛利润率')"><el-input-number v-model="productForm.gross_margin" :min="0" :max="99.99" :precision="2" style="width:100%" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="8"><el-form-item :label="$t('销售价')"><el-input-number :model-value="productSalePrice" disabled :precision="2" style="width:100%" /></el-form-item></el-col>
         </el-row>
+        <div class="muted" style="margin:0 0 12px 120px">{{ $t('售价 = 成本价 ÷（1 - 毛利润率）') }}</div>
         <el-form-item v-if="specFields.length" :label="$t('规格参数')">
           <el-row :gutter="12" style="width:100%;max-height:320px;overflow:auto">
             <el-col v-for="field in specFields" :key="field.key" :xs="24" :sm="12" :lg="8">

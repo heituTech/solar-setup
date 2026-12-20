@@ -67,6 +67,12 @@ function buildPayload(body, { partial }) {
   if (has('spec_json')) payload.spec_json = normalizeSpec(body.spec_json);
   if (has('sale_price')) payload.sale_price = money(body.sale_price, 0);
   if (has('cost_price')) payload.cost_price = money(body.cost_price, 0);
+  if (has('gross_margin')) {
+    const value = Number(body.gross_margin);
+    if (body.gross_margin === null || body.gross_margin === '' || !Number.isFinite(value)
+      || value < 0 || value >= 100) badRequest('invalid_gross_margin');
+    payload.gross_margin = Math.round(value * 100) / 100;
+  }
   if (has('supplier_id')) {
     payload.supplier_id = body.supplier_id === null || body.supplier_id === '' ? null : Number(body.supplier_id) || null;
   }
@@ -163,6 +169,13 @@ async function assertNoPendingPublish(db, productId) {
 
 const roundMoney = (value) => Math.round(Number(value) * 100) / 100;
 
+/** 售价 = 成本价 ÷（1 - 毛利润率）。 */
+function salePriceByMargin(costPrice, grossMargin) {
+  const margin = Number(grossMargin);
+  if (!Number.isFinite(margin) || margin >= 100) return 0;
+  return roundMoney(Number(costPrice || 0) / (1 - margin / 100));
+}
+
 function sumBomPrice(lines, field) {
   return roundMoney(lines.reduce(
     (sum, line) => sum + Number(line[field]) * Number(line.qty), 0
@@ -179,6 +192,7 @@ function applyPackagePricing(row, lines) {
   row.margin = row.sale_price > 0
     ? Math.round((row.sale_price - row.cost_price) / row.sale_price * 10000) / 100
     : 0;
+  row.gross_margin = row.margin;
   return row;
 }
 
@@ -191,9 +205,12 @@ async function recalcPackagePricing(conn, packageId) {
     [packageId]
   );
   const pricing = { sale_price: roundMoney(row.sale), cost_price: roundMoney(row.cost) };
+  pricing.gross_margin = pricing.sale_price > 0
+    ? Math.round((pricing.sale_price - pricing.cost_price) / pricing.sale_price * 10000) / 100
+    : 0;
   await conn.query(
-    'UPDATE products SET sale_price = ?, cost_price = ? WHERE id = ?',
-    [pricing.sale_price, pricing.cost_price, packageId]
+    'UPDATE products SET sale_price = ?, cost_price = ?, gross_margin = ? WHERE id = ?',
+    [pricing.sale_price, pricing.cost_price, pricing.gross_margin, packageId]
   );
   return pricing;
 }
@@ -208,9 +225,12 @@ async function recalcCombinationPricing(conn, combinationId) {
     [combinationId]
   );
   const pricing = { sale_price: roundMoney(row.sale), cost_price: roundMoney(row.cost) };
+  pricing.gross_margin = pricing.sale_price > 0
+    ? Math.round((pricing.sale_price - pricing.cost_price) / pricing.sale_price * 10000) / 100
+    : 0;
   await conn.query(
-    'UPDATE products SET sale_price = ?, cost_price = ? WHERE id = ?',
-    [pricing.sale_price, pricing.cost_price, combinationId]
+    'UPDATE products SET sale_price = ?, cost_price = ?, gross_margin = ? WHERE id = ?',
+    [pricing.sale_price, pricing.cost_price, pricing.gross_margin, combinationId]
   );
   return pricing;
 }
@@ -268,6 +288,7 @@ async function listProducts(db, query = {}, user) {
     unit: 'p.unit',
     sale_price: 'p.sale_price',
     cost_price: 'p.cost_price',
+    gross_margin: 'p.gross_margin',
     status: 'p.status',
     created_at: 'p.created_at',
   }, 'p.id DESC');
@@ -344,6 +365,7 @@ async function createProduct(db, body, user) {
     // 套餐价格由组件自动汇总，忽略人工传值；新建即模拟态，仅创建者可见
     delete payload.sale_price;
     delete payload.cost_price;
+    delete payload.gross_margin;
     payload.category = 'package';
     payload.unit = payload.unit || 'set';
     payload.package_status = 'draft';
@@ -351,6 +373,10 @@ async function createProduct(db, body, user) {
     payload.created_by_name = user.name || null;
     payload.store_id = user.store_id || null;
     payload.status = 'inactive';
+  } else if (payload.product_type !== 'combination') {
+    // 售价 = 成本价 ÷（1 - 毛利润率）；新建产品默认毛利润率 30%
+    if (payload.gross_margin === undefined) payload.gross_margin = 30;
+    payload.sale_price = salePriceByMargin(payload.cost_price, payload.gross_margin);
   }
   const id = await withTransaction(db, async (conn) => {
     await assertProductUnique(conn, payload);
@@ -384,7 +410,22 @@ async function updateProduct(db, id, body, user) {
   const payload = buildPayload(body, { partial: true });
   if (isPackage(before)) {
     // 套餐的类型、分类、状态与价格均不允许人工维护
-    for (const field of ['product_type', 'category', 'status', 'sale_price', 'cost_price']) delete payload[field];
+    for (const field of ['product_type', 'category', 'status', 'sale_price', 'cost_price', 'gross_margin']) {
+      delete payload[field];
+    }
+  } else if (before.product_type === 'combination') {
+    // 组合价格与毛利率由成员自动汇总，不允许人工维护
+    delete payload.gross_margin;
+  } else {
+    // 售价 = 成本价 ÷（1 - 毛利润率）；成本价或毛利润率变化时同步重算售价
+    delete payload.sale_price;
+    if (payload.cost_price !== undefined || payload.gross_margin !== undefined) {
+      const cost = payload.cost_price !== undefined ? payload.cost_price : Number(before.cost_price);
+      const margin = payload.gross_margin !== undefined
+        ? payload.gross_margin
+        : Number(before.gross_margin === null || before.gross_margin === undefined ? 30 : before.gross_margin);
+      payload.sale_price = salePriceByMargin(cost, margin);
+    }
   }
   const columns = Object.keys(payload);
   if (!columns.length) badRequest('nothing_to_update');
@@ -394,8 +435,8 @@ async function updateProduct(db, id, body, user) {
       [...columns.map((c) => payload[c]), id]
     );
     // 组件价格变更后，同步刷新引用它的组合与套餐价格
-    if (!isPackage(before) && (Object.prototype.hasOwnProperty.call(body, 'sale_price')
-      || Object.prototype.hasOwnProperty.call(body, 'cost_price'))) {
+    if (!isPackage(before) && (Object.prototype.hasOwnProperty.call(body, 'cost_price')
+      || Object.prototype.hasOwnProperty.call(body, 'gross_margin'))) {
       await recalcParentsForComponent(conn, id);
     }
     const [rows] = await conn.query('SELECT * FROM products WHERE id = ?', [id]);

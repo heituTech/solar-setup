@@ -1113,7 +1113,9 @@ onMounted(loadOptions);
         </el-row>
         <el-row :gutter="12">
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="productForm.name_km" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('单位')"><el-input v-model="productForm.unit" /></el-form-item></el-col>
+          <el-col v-if="productForm.product_type !== 'service'" :xs="24" :sm="12">
+            <el-form-item :label="$t('单位')"><el-input v-model="productForm.unit" /></el-form-item>
+          </el-col>
         </el-row>
 
         <template v-if="productForm.product_type === 'service'">

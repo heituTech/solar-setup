@@ -555,6 +555,19 @@ const servicePackageAutoPrice = computed(() => {
   }, 0);
   return Math.round(total * 100) / 100;
 });
+const servicePackageEffectivePrice = computed(() => (
+  servicePackageForm.value.service_package_pricing_mode === 'manual'
+    ? Number(servicePackageForm.value.sale_price || 0)
+    : servicePackageAutoPrice.value
+));
+function servicePackageLineAmount(service) {
+  const qty = Math.max(1, Math.floor(Number(servicePackageForm.value.service_qtys?.[String(service.id)] || 1)));
+  return Math.round(Number(service.sale_price || 0) * qty * 100) / 100;
+}
+function onServicePackagePricingModeChange(mode) {
+  // 切换手动定价时默认带出明细累加价，便于在此基础上调整
+  if (mode === 'manual') servicePackageForm.value.sale_price = servicePackageAutoPrice.value;
+}
 const servicePackageComponentNames = (row) => (row.components || [])
   .map((item) => {
     const name = item.component_name || '';
@@ -1394,13 +1407,33 @@ onMounted(loadOptions);
               <span v-else>{{ $t('固定价格') }}</span>
             </template>
           </el-table-column>
-          <el-table-column :label="$t('价格')" width="110" align="right">
+          <el-table-column :label="$t('单价')" width="110" align="right">
             <template #default="{ row }">
-              <span v-if="row.component_service_pricing_mode === 'ratio'">{{ $t('按比例计价') }}</span>
-              <span v-else>{{ money(row.component_sale_price) }}</span>
+              <span v-if="row.component_service_pricing_mode === 'ratio'">{{ $t('按比例') }}</span>
+              <span v-else>{{ money(row.unit_price) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column :label="$t('金额')" width="110" align="right">
+            <template #default="{ row }">
+              <span v-if="row.component_service_pricing_mode === 'ratio'">{{ $t('按比例') }}</span>
+              <span v-else>{{ money(row.amount) }}</span>
             </template>
           </el-table-column>
         </el-table>
+        <div class="service-pkg-summary">
+          <span>
+            {{ $t('明细累加价') }}：
+            <b>{{ money(servicePackageDetail.auto_sale_price) }}</b>
+            <span v-if="servicePackageDetail.has_ratio_pricing" class="muted"> · {{ $t('含按比例计价服务，实际以套餐/项目为准') }}</span>
+          </span>
+          <span>
+            {{ $t('服务组合售价') }}：
+            <b v-if="servicePackageDetail.service_package_pricing_mode !== 'manual' && servicePackageDetail.has_ratio_pricing">
+              {{ $t('按比例计价') }}
+            </b>
+            <b v-else>{{ money(servicePackageDetail.sale_price) }}</b>
+          </span>
+        </div>
       </template>
       <template #footer>
         <el-button @click="servicePackageDetailVisible = false">{{ $t('关闭') }}</el-button>
@@ -1421,7 +1454,7 @@ onMounted(loadOptions);
         <el-row :gutter="12">
           <el-col :xs="24" :sm="12">
             <el-form-item :label="$t('定价方式')">
-              <el-radio-group v-model="servicePackageForm.service_package_pricing_mode">
+              <el-radio-group v-model="servicePackageForm.service_package_pricing_mode" @change="onServicePackagePricingModeChange">
                 <el-radio-button value="auto">{{ $t('明细累加') }}</el-radio-button>
                 <el-radio-button value="manual">{{ $t('手动定价') }}</el-radio-button>
               </el-radio-group>
@@ -1445,21 +1478,43 @@ onMounted(loadOptions);
               :label="`${item.code} ${item.name}`" />
           </el-select>
         </el-form-item>
+        <div v-if="servicePackageSelectedServices.length" class="service-pkg-price-title">{{ $t('价格明细') }}</div>
         <div v-for="service in servicePackageSelectedServices" :key="service.id" class="service-pkg-preview">
           <div class="service-pkg-row">
-            <div>
+            <div class="service-pkg-name">
               <b>{{ service.code }} {{ service.name }}</b>
               <el-tag size="small" style="margin-left:8px" :type="service.service_pricing_mode === 'ratio' ? 'warning' : 'info'">
                 {{ service.service_pricing_mode === 'ratio' ? $t('按比例计算') : $t('固定价格') }}
               </el-tag>
             </div>
-            <div class="service-pkg-qty">
-              <span class="muted">{{ $t('数量') }}</span>
-              <el-input-number v-model="servicePackageForm.service_qtys[String(service.id)]"
-                :min="1" :precision="0" :step="1" size="small" style="width:110px" />
+            <div class="service-pkg-pricing">
+              <div class="service-pkg-field">
+                <span class="muted">{{ $t('单价') }}</span>
+                <span v-if="service.service_pricing_mode === 'ratio'">{{ $t('按比例') }}</span>
+                <span v-else>{{ money(service.sale_price) }}</span>
+              </div>
+              <div class="service-pkg-qty">
+                <span class="muted">{{ $t('数量') }}</span>
+                <el-input-number v-model="servicePackageForm.service_qtys[String(service.id)]"
+                  :min="1" :precision="0" :step="1" size="small" style="width:110px" />
+              </div>
+              <div class="service-pkg-field">
+                <span class="muted">{{ $t('金额') }}</span>
+                <b v-if="service.service_pricing_mode !== 'ratio'">{{ money(servicePackageLineAmount(service)) }}</b>
+                <b v-else>{{ $t('按比例') }}</b>
+              </div>
             </div>
           </div>
           <div class="muted">{{ service.service_description || '-' }}</div>
+        </div>
+        <div v-if="servicePackageSelectedServices.length" class="service-pkg-summary">
+          <span>
+            {{ $t('明细累加价') }}：<b>{{ money(servicePackageAutoPrice) }}</b>
+            <span v-if="servicePackageHasRatio" class="muted"> · {{ $t('含按比例计价服务，实际以套餐/项目为准') }}</span>
+          </span>
+          <span>
+            {{ $t('服务组合售价') }}：<b>{{ money(servicePackageEffectivePrice) }}</b>
+          </span>
         </div>
       </el-form>
       <template #footer>
@@ -1483,9 +1538,15 @@ onMounted(loadOptions);
 .component-lines .line-price { width: 110px; text-align: right; }
 .component-lines .line-delete { width: 30px; height: 30px; min-height: 30px; padding: 0; margin: 0; justify-self: end; }
 .package-pricing-note { margin-left: 110px; }
+.service-pkg-price-title { margin: 4px 0 8px 110px; font-size: 13px; font-weight: 600; color: #606266; }
 .service-pkg-preview { margin: 0 0 10px 110px; padding: 8px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; font-size: 12px; line-height: 1.6; }
-.service-pkg-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.service-pkg-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.service-pkg-name { min-width: 0; }
+.service-pkg-pricing { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; flex: none; }
+.service-pkg-field { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .service-pkg-qty { display: flex; align-items: center; gap: 6px; flex: none; }
+.service-pkg-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px 110px; padding: 8px 10px; border-radius: 6px; background: var(--el-fill-color-light); font-size: 13px; }
+.service-pkg-summary b { color: var(--el-color-primary); }
 .picker-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
 .picker-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .picker-actions .el-button { margin-left: 0; }
@@ -1505,5 +1566,7 @@ onMounted(loadOptions);
   .component-lines .line-delete { grid-column: 3; }
   .package-pricing-note { margin-left: 0; }
   .service-pkg-preview { margin-left: 0; }
+  .service-pkg-price-title { margin-left: 0; }
+  .service-pkg-summary { margin-left: 0; }
 }
 </style>

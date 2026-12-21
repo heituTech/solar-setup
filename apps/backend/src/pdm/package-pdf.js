@@ -27,6 +27,9 @@ const COLUMNS = [
   { key: 'subtotal', width: 60, align: 'right' },
 ];
 
+// 优先单页展示：从常规字号开始逐级缩小，首个单页方案即采用；仍超出时取最小字号的方案
+const SCALES = [1, 0.92, 0.85, 0.78, 0.72, 0.68];
+
 const TEXT = {
   zh: {
     title: '套餐明细',
@@ -34,6 +37,8 @@ const TEXT = {
     code: '套餐编码',
     name: '套餐名称',
     status: '状态',
+    salePrice: '套餐售价',
+    itemCount: '产品项数',
     createdBy: '创建人',
     createdAt: '创建时间',
     spec: '说明',
@@ -55,6 +60,8 @@ const TEXT = {
     code: 'Package Code',
     name: 'Package Name',
     status: 'Status',
+    salePrice: 'Package Price',
+    itemCount: 'Items',
     createdBy: 'Created By',
     createdAt: 'Created At',
     spec: 'Description',
@@ -76,6 +83,8 @@ const TEXT = {
     code: 'លេខកូដកញ្ចប់',
     name: 'ឈ្មោះកញ្ចប់',
     status: 'ស្ថានភាព',
+    salePrice: 'តម្លៃកញ្ចប់',
+    itemCount: 'ចំនួនធាតុ',
     createdBy: 'អ្នកបង្កើត',
     createdAt: 'ពេលបង្កើត',
     spec: 'ការពិពណ៌នា',
@@ -300,16 +309,32 @@ function groupKeyOf(line) {
   return 'product';
 }
 
-function buildRowCells(line, L) {
+function buildMetaPairs(detail, L, packageName) {
+  const count = detail.component_count !== undefined && detail.component_count !== null
+    ? detail.component_count
+    : (Array.isArray(detail.components) ? detail.components.length : 0);
+  return [
+    [L.code, detail.code || '-'],
+    [L.name, packageName],
+    [L.status, L.statusLabels[detail.package_status] || detail.package_status || '-'],
+    [L.salePrice, formatMoney(detail.sale_price)],
+    [L.itemCount, String(count)],
+    [L.createdBy, detail.created_by_name || '-'],
+    [L.createdAt, formatDate(detail.created_at)],
+    [L.spec, detail.spec || '-'],
+  ];
+}
+
+function buildRowCells(line, L, k = 1) {
   const qty = Number(line.qty) || 0;
   const unitPrice = Number(line.component_sale_price ?? line.unit_price ?? 0) || 0;
   const amount = line.amount !== undefined ? Number(line.amount) || 0 : unitPrice * qty;
   const codeWidth = COLUMNS[0].width - 8;
   const nameWidth = COLUMNS[1].width - 8;
 
-  const code = wrapText(line.component_code || '-', codeWidth, 8.5);
-  const name = wrapText(line.component_name || '-', nameWidth, 9.5)
-    .map((text) => ({ text, size: 9.5, color: [0.12, 0.12, 0.12], indent: 0 }));
+  const code = wrapText(line.component_code || '-', codeWidth, 8.5 * k);
+  const name = wrapText(line.component_name || '-', nameWidth, 9.5 * k)
+    .map((text) => ({ text, size: 9.5 * k, lineH: 12 * k, color: [0.12, 0.12, 0.12], indent: 0 }));
 
   for (const member of line.component_members || []) {
     const memberQty = (Number(member.qty) || 1) * qty;
@@ -319,8 +344,8 @@ function buildRowCells(line, L) {
       member.product_name || '-', formatQty(memberQty), member.unit || '',
       formatMoney(memberPrice), formatMoney(subtotal)
     );
-    for (const text of wrapText(desc, nameWidth - 8, 8)) {
-      name.push({ text, size: 8, color: [0.42, 0.42, 0.42], indent: 8 });
+    for (const text of wrapText(desc, nameWidth - 8, 8 * k)) {
+      name.push({ text, size: 8 * k, lineH: 10.5 * k, color: [0.42, 0.42, 0.42], indent: 8 });
     }
   }
   for (const service of line.service_members || []) {
@@ -331,8 +356,8 @@ function buildRowCells(line, L) {
       service.product_name || '-', formatQty(serviceQty), '',
       formatMoney(servicePrice), formatMoney(subtotal), service.pricing_mode === 'ratio'
     );
-    for (const text of wrapText(desc, nameWidth - 8, 8)) {
-      name.push({ text, size: 8, color: [0.42, 0.42, 0.42], indent: 8 });
+    for (const text of wrapText(desc, nameWidth - 8, 8 * k)) {
+      name.push({ text, size: 8 * k, lineH: 10.5 * k, color: [0.42, 0.42, 0.42], indent: 8 });
     }
   }
 
@@ -346,16 +371,17 @@ function buildRowCells(line, L) {
   };
 }
 
-function rowHeightOf(cells) {
-  const nameHeight = cells.name.reduce((sum, line) => sum + (line.size <= 8.5 ? 10.5 : 12), 0);
-  const codeHeight = cells.code.length * 11;
-  return Math.max(18, Math.max(nameHeight, codeHeight, 12) + 8);
+function rowHeightOf(cells, k = 1) {
+  const nameHeight = cells.name.reduce((sum, line) => sum + line.lineH, 0);
+  const codeHeight = cells.code.length * 11 * k;
+  return Math.max(18 * k, Math.max(nameHeight, codeHeight, 12 * k) + 8 * k);
 }
 
-function layoutPackage(detail, lang) {
+function layoutPackage(detail, lang, scale = 1) {
   const resolved = resolveLang(lang);
   const isZh = resolved === 'zh';
   const L = TEXT[resolved] || TEXT.zh;
+  const k = scale;
   const pages = [];
   let ops = [];
   let y = MARGIN;
@@ -366,16 +392,17 @@ function layoutPackage(detail, lang) {
   };
 
   const drawTableHeader = () => {
-    ops.push(rectOp(MARGIN, y, CONTENT_W, 20, [0.87, 0.91, 0.95]));
+    const height = 20 * k;
+    ops.push(rectOp(MARGIN, y, CONTENT_W, height, [0.87, 0.91, 0.95]));
     let x = MARGIN;
     for (const col of COLUMNS) {
       const align = col.align;
       const tx = align === 'right' ? x + col.width - 5 : align === 'center' ? x + col.width / 2 : x + 5;
-      add(tx, y + 13.5, L.cols[col.key], { size: 9, bold: true, align, color: [0.15, 0.22, 0.32] });
+      add(tx, y + height * 0.675, L.cols[col.key], { size: 9 * k, bold: true, align, color: [0.15, 0.22, 0.32] });
       x += col.width;
     }
-    ops.push(lineOp(MARGIN, y + 20, MARGIN + CONTENT_W, y + 20, [0.7, 0.75, 0.82], 0.6));
-    y += 20;
+    ops.push(lineOp(MARGIN, y + height, MARGIN + CONTENT_W, y + height, [0.7, 0.75, 0.82], 0.6));
+    y += height;
   };
 
   const startPage = () => {
@@ -385,18 +412,19 @@ function layoutPackage(detail, lang) {
   };
 
   const drawRunningHeader = () => {
-    add(MARGIN, y + 12, L.continued, { size: 11, bold: true, color: [0.18, 0.32, 0.48] });
-    y += 18;
+    add(MARGIN, y + 12 * k, L.continued, { size: 11 * k, bold: true, color: [0.18, 0.32, 0.48] });
+    y += 18 * k;
     ops.push(lineOp(MARGIN, y, PAGE_W - MARGIN, y, [0.8, 0.84, 0.88], 0.5));
-    y += 8;
+    y += 8 * k;
   };
 
   const drawGroupTitle = (group) => {
-    ops.push(rectOp(MARGIN, y, CONTENT_W, 20, [0.93, 0.95, 0.98]));
-    add(MARGIN + 6, y + 13.8, `${L.groups[group.key]} (${group.lines.length})`, {
-      size: 10.5, bold: true, color: [0.12, 0.28, 0.46],
+    const height = 20 * k;
+    ops.push(rectOp(MARGIN, y, CONTENT_W, height, [0.93, 0.95, 0.98]));
+    add(MARGIN + 6, y + 13.8 * k, `${L.groups[group.key]} (${group.lines.length})`, {
+      size: 10.5 * k, bold: true, color: [0.12, 0.28, 0.46],
     });
-    y += 20;
+    y += height;
     drawTableHeader();
   };
 
@@ -404,25 +432,25 @@ function layoutPackage(detail, lang) {
     let x = MARGIN;
     // code
     cells.code.forEach((text, index) => {
-      add(x + 5, y + 12 + index * 11, text, { size: 8.5, color: [0.25, 0.25, 0.25] });
+      add(x + 5, y + 12 * k + index * 11 * k, text, { size: 8.5 * k, color: [0.25, 0.25, 0.25] });
     });
     // name + nested members
     let nameX = x + COLUMNS[0].width + 5;
-    let lineY = y + 12;
+    let lineY = y + 12 * k;
     for (const item of cells.name) {
       add(nameX + item.indent, lineY, item.text, { size: item.size, color: item.color });
-      lineY += item.size <= 8.5 ? 10.5 : 12;
+      lineY += item.lineH;
     }
     // numeric columns
-    const centerY = y + height / 2 + 3.5;
+    const centerY = y + height / 2 + 3.5 * k;
     x += COLUMNS[0].width + COLUMNS[1].width;
-    add(x + COLUMNS[2].width - 5, centerY, cells.qty, { size: 9, align: 'right' });
+    add(x + COLUMNS[2].width - 5, centerY, cells.qty, { size: 9 * k, align: 'right' });
     x += COLUMNS[2].width;
-    add(x + COLUMNS[3].width / 2, centerY, cells.unit, { size: 9, align: 'center' });
+    add(x + COLUMNS[3].width / 2, centerY, cells.unit, { size: 9 * k, align: 'center' });
     x += COLUMNS[3].width;
-    add(x + COLUMNS[4].width - 5, centerY, cells.price, { size: 9, align: 'right' });
+    add(x + COLUMNS[4].width - 5, centerY, cells.price, { size: 9 * k, align: 'right' });
     x += COLUMNS[4].width;
-    add(x + COLUMNS[5].width - 5, centerY, cells.subtotal, { size: 9, align: 'right' });
+    add(x + COLUMNS[5].width - 5, centerY, cells.subtotal, { size: 9 * k, align: 'right' });
 
     // grid
     let gx = MARGIN;
@@ -437,37 +465,74 @@ function layoutPackage(detail, lang) {
 
   // 首页标题
   startPage();
-  add(MARGIN, y + 20, L.title, { size: 18, bold: true, color: [0.1, 0.22, 0.38] });
-  y += 30;
+  add(MARGIN, y + 20 * k, L.title, { size: 18 * k, bold: true, color: [0.1, 0.22, 0.38] });
+  y += 30 * k;
   ops.push(lineOp(MARGIN, y, PAGE_W - MARGIN, y, [0.2, 0.4, 0.6], 1.1));
-  y += 12;
+  y += 12 * k;
 
-  // 套餐基本信息
+  // 套餐基本信息：两列字段并排的网格表，节约纵向空间
   const packageName = resolved === 'km'
     ? (detail.name_km || detail.name_en || detail.name || '-')
     : (isZh ? (detail.name || detail.name_en || '-') : (detail.name_en || detail.name || '-'));
-  const metaRows = [
-    [L.code, detail.code || '-'],
-    [L.name, packageName],
-    [L.status, L.statusLabels[detail.package_status] || detail.package_status || '-'],
-    [L.createdBy, detail.created_by_name || '-'],
-    [L.createdAt, formatDate(detail.created_at)],
-    [L.spec, detail.spec || '-'],
-  ];
-  const labelWidth = 82;
-  const valueWidth = CONTENT_W - labelWidth;
-  for (const [label, value] of metaRows) {
-    const lines = wrapText(value, valueWidth, 9.5);
-    const rowHeight = Math.max(16, lines.length * 13 + 4);
+  const metaPairs = buildMetaPairs(detail, L, packageName);
+  const metaLabelW = 78;
+  const metaValueW = (CONTENT_W - metaLabelW * 2) / 2;
+  const metaCols = [metaLabelW, metaValueW, metaLabelW, metaValueW];
+  const metaLabelSize = 9 * k;
+  const metaValueSize = 9 * k;
+  const metaLineH = 12 * k;
+  const metaPadX = 5;
+  const metaPadY = 4 * k;
+  for (let index = 0; index < metaPairs.length; index += 2) {
+    const pairs = [metaPairs[index], metaPairs[index + 1] || ['', '']];
+    const cells = [];
+    let rowHeight = 20 * k;
+    let cellX = 0;
+    for (let col = 0; col < 4; col += 1) {
+      const isLabel = col % 2 === 0;
+      const pair = pairs[Math.floor(col / 2)];
+      const value = String(isLabel ? pair[0] : (pair[1] ?? '-'));
+      const cellW = metaCols[col];
+      const lines = wrapText(value, cellW - metaPadX * 2, isLabel ? metaLabelSize : metaValueSize);
+      rowHeight = Math.max(rowHeight, lines.length * metaLineH + metaPadY * 2);
+      cells.push({ isLabel, lines, x: cellX, width: cellW });
+      cellX += cellW;
+    }
     if (y + rowHeight > BOTTOM) {
       startPage();
       drawRunningHeader();
     }
-    add(MARGIN, y + 11, label, { size: 9.5, bold: true, color: [0.28, 0.28, 0.28] });
-    lines.forEach((line, index) => add(MARGIN + labelWidth, y + 11 + index * 13, line, { size: 9.5 }));
+    // 标签单元格底色
+    let bgX = MARGIN;
+    for (let col = 0; col < 4; col += 1) {
+      if (col % 2 === 0) ops.push(rectOp(bgX, y, metaCols[col], rowHeight, [0.96, 0.97, 0.99]));
+      bgX += metaCols[col];
+    }
+    for (const cell of cells) {
+      const blockHeight = cell.lines.length * metaLineH;
+      const startY = y + (rowHeight - blockHeight) / 2 + metaLineH - 3 * k;
+      cell.lines.forEach((line, lineIndex) => {
+        add(MARGIN + cell.x + metaPadX, startY + lineIndex * metaLineH, line, {
+          size: cell.isLabel ? metaLabelSize : metaValueSize,
+          bold: cell.isLabel,
+          color: cell.isLabel ? [0.28, 0.28, 0.28] : [0.1, 0.1, 0.1],
+        });
+      });
+    }
+    // 表格边框
+    const borderColor = [0.85, 0.87, 0.9];
+    ops.push(lineOp(MARGIN, y, MARGIN + CONTENT_W, y, borderColor, 0.5));
+    ops.push(lineOp(MARGIN, y + rowHeight, MARGIN + CONTENT_W, y + rowHeight, borderColor, 0.5));
+    let vx = MARGIN;
+    ops.push(lineOp(vx, y, vx, y + rowHeight, borderColor, 0.5));
+    for (let col = 0; col < 3; col += 1) {
+      vx += metaCols[col];
+      ops.push(lineOp(vx, y, vx, y + rowHeight, borderColor, 0.5));
+    }
+    ops.push(lineOp(MARGIN + CONTENT_W, y, MARGIN + CONTENT_W, y + rowHeight, borderColor, 0.5));
     y += rowHeight;
   }
-  y += 6;
+  y += 6 * k;
 
   // 分组明细
   const components = Array.isArray(detail.components) ? detail.components : [];
@@ -480,19 +545,19 @@ function layoutPackage(detail, lang) {
     .filter((group) => group.lines.length);
 
   if (!groups.length) {
-    add(MARGIN, y + 14, L.empty, { size: 10, color: [0.45, 0.45, 0.45] });
-    y += 28;
+    add(MARGIN, y + 14 * k, L.empty, { size: 10 * k, color: [0.45, 0.45, 0.45] });
+    y += 28 * k;
   }
 
   for (const group of groups) {
-    if (y + 86 > BOTTOM) {
+    if (y + 86 * k > BOTTOM) {
       startPage();
       drawRunningHeader();
     }
     drawGroupTitle(group);
     for (const line of group.lines) {
-      const cells = buildRowCells(line, L);
-      const height = rowHeightOf(cells);
+      const cells = buildRowCells(line, L, k);
+      const height = rowHeightOf(cells, k);
       if (y + height > BOTTOM) {
         startPage();
         drawRunningHeader();
@@ -500,11 +565,11 @@ function layoutPackage(detail, lang) {
       }
       drawRow(cells, height);
     }
-    y += 10;
+    y += 10 * k;
   }
 
   // 汇总：小计 + 总售价
-  if (y + 66 > BOTTOM) {
+  if (y + 66 * k > BOTTOM) {
     startPage();
     drawRunningHeader();
   }
@@ -518,16 +583,17 @@ function layoutPackage(detail, lang) {
     : subtotal;
   const boxWidth = 250;
   const boxX = PAGE_W - MARGIN - boxWidth;
-  y += 4;
-  ops.push(rectOp(boxX, y, boxWidth, 48, [0.95, 0.97, 1]));
-  add(boxX + 10, y + 18, L.subtotal, { size: 9.5, color: [0.3, 0.3, 0.3] });
-  add(boxX + boxWidth - 10, y + 18, formatMoney(subtotal), { size: 9.5, align: 'right' });
-  ops.push(lineOp(boxX + 10, y + 25, boxX + boxWidth - 10, y + 25, [0.82, 0.86, 0.92], 0.5));
-  add(boxX + 10, y + 40, L.total, { size: 11.5, bold: true, color: [0.08, 0.22, 0.4] });
-  add(boxX + boxWidth - 10, y + 40, formatMoney(total), {
-    size: 12.5, bold: true, align: 'right', color: [0.05, 0.25, 0.45],
+  const boxHeight = 48 * k;
+  y += 4 * k;
+  ops.push(rectOp(boxX, y, boxWidth, boxHeight, [0.95, 0.97, 1]));
+  add(boxX + 10, y + 18 * k, L.subtotal, { size: 9.5 * k, color: [0.3, 0.3, 0.3] });
+  add(boxX + boxWidth - 10, y + 18 * k, formatMoney(subtotal), { size: 9.5 * k, align: 'right' });
+  ops.push(lineOp(boxX + 10, y + 25 * k, boxX + boxWidth - 10, y + 25 * k, [0.82, 0.86, 0.92], 0.5));
+  add(boxX + 10, y + 40 * k, L.total, { size: 11.5 * k, bold: true, color: [0.08, 0.22, 0.4] });
+  add(boxX + boxWidth - 10, y + 40 * k, formatMoney(total), {
+    size: 12.5 * k, bold: true, align: 'right', color: [0.05, 0.25, 0.45],
   });
-  y += 48;
+  y += boxHeight;
 
   // 页码
   const totalPages = pages.length;
@@ -607,11 +673,13 @@ function safeFilePart(value) {
 const KHMER_FONT_PATH = path.join(__dirname, 'fonts', 'NotoSansKhmer-Regular.ttf');
 
 // 高棉文需要嵌入 Khmer 字体并做 OpenType 整形，使用 pdfkit（内部 fontkit）生成
-function writeKhmerPdf(filePath, detail) {
+// 在内存中渲染并返回 PDF Buffer 与页数，便于按单页优先原则重试不同字号
+function renderKhmerPdf(detail, scale = 1) {
   const PDFDocument = require('pdfkit');
   const L = TEXT.km;
   const contentW = CONTENT_W;
   const bottom = BOTTOM;
+  const k = scale;
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
       size: 'A4',
@@ -619,72 +687,99 @@ function writeKhmerPdf(filePath, detail) {
       bufferPages: true,
       info: { Title: L.title },
     });
-    const stream = fs.createWriteStream(filePath);
-    let settled = false;
-    const fail = (error) => {
-      if (settled) return;
-      settled = true;
-      reject(error);
-    };
-    stream.on('finish', () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    });
-    stream.on('error', fail);
-    doc.on('error', fail);
-    doc.pipe(stream);
+    const chunks = [];
+    let pageCount = 1;
+    doc.on('data', (chunk) => chunks.push(chunk));
+    doc.on('end', () => resolve({ buffer: Buffer.concat(chunks), pageCount }));
+    doc.on('error', reject);
     doc.registerFont('km', KHMER_FONT_PATH);
-    const font = (size, color = '#1f1f1f') => doc.font('km').fontSize(size).fillColor(color);
+    const font = (size, color = '#1f1f1f') => doc.font('km').fontSize(size * k).fillColor(color);
     const stroke = (color, width) => doc.strokeColor(color).lineWidth(width);
     let y = MARGIN;
 
     const drawRunningHeader = () => {
       font(11, '#2e527a');
       doc.text(L.continued, MARGIN, y, { lineBreak: false });
-      y += 18;
+      y += 18 * k;
       stroke('#ccd6e0', 0.5).moveTo(MARGIN, y).lineTo(PAGE_W - MARGIN, y).stroke();
-      y += 8;
+      y += 8 * k;
     };
 
     const drawTableHeader = () => {
-      doc.save().rect(MARGIN, y, contentW, 20).fill('#dee8f2').restore();
+      const height = 20 * k;
+      doc.save().rect(MARGIN, y, contentW, height).fill('#dee8f2').restore();
       let x = MARGIN;
       for (const col of COLUMNS) {
         font(9, '#26384f');
-        doc.text(L.cols[col.key], x + 5, y + 6, {
+        doc.text(L.cols[col.key], x + 5, y + height * 0.3, {
           width: col.width - 10, align: col.align, lineBreak: false,
         });
         x += col.width;
       }
-      stroke('#b3bfd1', 0.6).moveTo(MARGIN, y + 20).lineTo(MARGIN + contentW, y + 20).stroke();
-      y += 20;
+      stroke('#b3bfd1', 0.6).moveTo(MARGIN, y + height).lineTo(MARGIN + contentW, y + height).stroke();
+      y += height;
     };
 
     const drawGroupTitle = (group) => {
-      doc.save().rect(MARGIN, y, contentW, 20).fill('#edf2fa').restore();
+      const height = 20 * k;
+      doc.save().rect(MARGIN, y, contentW, height).fill('#edf2fa').restore();
       font(10.5, '#1f4775');
-      doc.text(`${L.groups[group.key]} (${group.lines.length})`, MARGIN + 6, y + 5, { lineBreak: false });
-      y += 20;
+      doc.text(`${L.groups[group.key]} (${group.lines.length})`, MARGIN + 6, y + 5 * k, { lineBreak: false });
+      y += height;
       drawTableHeader();
     };
 
-    const drawMeta = (label, value) => {
-      const labelWidth = 82;
-      const valueWidth = contentW - labelWidth - 8;
-      const textValue = String(value === null || value === undefined || value === '' ? '-' : value);
-      font(9.5);
-      const rowHeight = Math.max(16, doc.heightOfString(textValue, { width: valueWidth }) + 4);
-      if (y + rowHeight > bottom) {
-        doc.addPage();
-        y = MARGIN;
-        drawRunningHeader();
+    const drawMetaTable = (packageName) => {
+      const pairs = buildMetaPairs(detail, L, packageName);
+      const labelW = 78;
+      const valueW = (contentW - labelW * 2) / 2;
+      const colWidths = [labelW, valueW, labelW, valueW];
+      const padX = 5;
+      const padY = 4 * k;
+      for (let index = 0; index < pairs.length; index += 2) {
+        const rowPairs = [pairs[index], pairs[index + 1] || ['', '']];
+        const cells = [];
+        let rowHeight = 20 * k;
+        let cellX = 0;
+        for (let col = 0; col < 4; col += 1) {
+          const isLabel = col % 2 === 0;
+          const pair = rowPairs[Math.floor(col / 2)];
+          const value = String(isLabel ? pair[0] : (pair[1] ?? '-'));
+          const cellW = colWidths[col];
+          const size = isLabel ? 9 : 9;
+          font(size);
+          const height = doc.heightOfString(value, { width: cellW - padX * 2 });
+          rowHeight = Math.max(rowHeight, height + padY * 2);
+          cells.push({ isLabel, value, textHeight: height, x: cellX, width: cellW });
+          cellX += cellW;
+        }
+        if (y + rowHeight > bottom) {
+          doc.addPage();
+          y = MARGIN;
+          drawRunningHeader();
+        }
+        let bgX = MARGIN;
+        for (let col = 0; col < 4; col += 1) {
+          if (col % 2 === 0) {
+            doc.save().rect(bgX, y, colWidths[col], rowHeight).fill('#f5f7fa').restore();
+          }
+          bgX += colWidths[col];
+        }
+        for (const cell of cells) {
+          font(9, cell.isLabel ? '#4d4d4d' : '#1f1f1f');
+          doc.text(cell.value, MARGIN + cell.x + padX, y + (rowHeight - cell.textHeight) / 2, {
+            width: cell.width - padX * 2,
+          });
+        }
+        // 表格边框
+        stroke('#d9dde5', 0.5).rect(MARGIN, y, contentW, rowHeight).stroke();
+        let vx = MARGIN;
+        for (let col = 0; col < 3; col += 1) {
+          vx += colWidths[col];
+          stroke('#d9dde5', 0.5).moveTo(vx, y).lineTo(vx, y + rowHeight).stroke();
+        }
+        y += rowHeight;
       }
-      font(9.5, '#474747');
-      doc.text(label, MARGIN, y + 3, { width: labelWidth - 6, lineBreak: false });
-      font(9.5, '#1f1f1f');
-      doc.text(textValue, MARGIN + labelWidth, y + 3, { width: valueWidth });
-      y += rowHeight;
     };
 
     const buildRow = (line) => {
@@ -693,7 +788,7 @@ function writeKhmerPdf(filePath, detail) {
       const amount = line.amount !== undefined ? Number(line.amount) || 0 : unitPrice * qty;
       const codeText = String(line.component_code || '-');
       const nameParts = [{
-        text: String(line.component_name || '-'), size: 9.5, color: '#1f1f1f', indent: 0,
+        text: String(line.component_name || '-'), size: 9.5 * k, color: '#1f1f1f', indent: 0,
       }];
       for (const member of line.component_members || []) {
         const memberQty = (Number(member.qty) || 1) * qty;
@@ -703,7 +798,7 @@ function writeKhmerPdf(filePath, detail) {
             member.product_name || '-', formatQty(memberQty), member.unit || '',
             formatMoney(memberPrice), formatMoney(memberPrice * memberQty)
           ),
-          size: 8, color: '#6b6b6b', indent: 8,
+          size: 8 * k, color: '#6b6b6b', indent: 8,
         });
       }
       for (const service of line.service_members || []) {
@@ -715,7 +810,7 @@ function writeKhmerPdf(filePath, detail) {
             formatMoney(servicePrice), formatMoney(servicePrice * serviceQty),
             service.pricing_mode === 'ratio'
           ),
-          size: 8, color: '#6b6b6b', indent: 8,
+          size: 8 * k, color: '#6b6b6b', indent: 8,
         });
       }
       const codeWidth = COLUMNS[0].width - 10;
@@ -734,7 +829,7 @@ function writeKhmerPdf(filePath, detail) {
         unit: line.component_unit || '',
         price: formatMoney(unitPrice),
         subtotal: formatMoney(amount),
-        rowHeight: Math.max(20, Math.max(codeHeight, nameHeight) + 8),
+        rowHeight: Math.max(20 * k, Math.max(codeHeight, nameHeight) + 8 * k),
       };
     };
 
@@ -748,9 +843,9 @@ function writeKhmerPdf(filePath, detail) {
       const rowY = y;
       const height = row.rowHeight;
       font(8.5, '#404040');
-      doc.text(row.codeText, MARGIN + 5, rowY + 6, { width: row.codeWidth });
+      doc.text(row.codeText, MARGIN + 5, rowY + 6 * k, { width: row.codeWidth });
       const nameX = MARGIN + COLUMNS[0].width + 5;
-      let lineY = rowY + 6;
+      let lineY = rowY + 6 * k;
       for (const part of row.nameParts) {
         font(part.size, part.color);
         doc.text(part.text, nameX + part.indent, lineY, {
@@ -758,7 +853,7 @@ function writeKhmerPdf(filePath, detail) {
         });
         lineY += part.height + 1;
       }
-      const centerY = rowY + height / 2 - 4;
+      const centerY = rowY + height / 2 - 4 * k;
       let x = MARGIN + COLUMNS[0].width + COLUMNS[1].width;
       const cells = [
         { text: row.qty, col: COLUMNS[2] },
@@ -785,22 +880,14 @@ function writeKhmerPdf(filePath, detail) {
 
     try {
       font(18, '#1a385f');
-      doc.text(L.title, MARGIN, y + 8, { lineBreak: false });
-      y += 30;
+      doc.text(L.title, MARGIN, y + 8 * k, { lineBreak: false });
+      y += 30 * k;
       stroke('#336699', 1.1).moveTo(MARGIN, y).lineTo(PAGE_W - MARGIN, y).stroke();
-      y += 12;
+      y += 12 * k;
 
       const packageName = detail.name_km || detail.name_en || detail.name || '-';
-      const metaRows = [
-        [L.code, detail.code || '-'],
-        [L.name, packageName],
-        [L.status, L.statusLabels[detail.package_status] || detail.package_status || '-'],
-        [L.createdBy, detail.created_by_name || '-'],
-        [L.createdAt, formatDate(detail.created_at)],
-        [L.spec, detail.spec || '-'],
-      ];
-      for (const [label, value] of metaRows) drawMeta(label, value);
-      y += 6;
+      drawMetaTable(packageName);
+      y += 6 * k;
 
       const components = Array.isArray(detail.components) ? detail.components : [];
       const groupOrder = ['product', 'combination', 'service', 'service_package'];
@@ -812,21 +899,21 @@ function writeKhmerPdf(filePath, detail) {
         .filter((group) => group.lines.length);
       if (!groups.length) {
         font(10, '#737373');
-        doc.text(L.empty, MARGIN, y + 8, { lineBreak: false });
-        y += 28;
+        doc.text(L.empty, MARGIN, y + 8 * k, { lineBreak: false });
+        y += 28 * k;
       }
       for (const group of groups) {
-        if (y + 86 > bottom) {
+        if (y + 86 * k > bottom) {
           doc.addPage();
           y = MARGIN;
           drawRunningHeader();
         }
         drawGroupTitle(group);
         for (const line of group.lines) drawRow(buildRow(line), group);
-        y += 10;
+        y += 10 * k;
       }
 
-      if (y + 66 > bottom) {
+      if (y + 66 * k > bottom) {
         doc.addPage();
         y = MARGIN;
         drawRunningHeader();
@@ -841,23 +928,25 @@ function writeKhmerPdf(filePath, detail) {
         : subtotal;
       const boxWidth = 250;
       const boxX = PAGE_W - MARGIN - boxWidth;
-      y += 4;
-      doc.save().rect(boxX, y, boxWidth, 48).fill('#f2f7ff').restore();
+      const boxHeight = 48 * k;
+      y += 4 * k;
+      doc.save().rect(boxX, y, boxWidth, boxHeight).fill('#f2f7ff').restore();
       font(9.5, '#4d4d4d');
-      doc.text(L.subtotal, boxX + 10, y + 12, { lineBreak: false });
-      doc.text(formatMoney(subtotal), boxX + 10, y + 12, {
+      doc.text(L.subtotal, boxX + 10, y + 12 * k, { lineBreak: false });
+      doc.text(formatMoney(subtotal), boxX + 10, y + 12 * k, {
         width: boxWidth - 20, align: 'right', lineBreak: false,
       });
-      stroke('#d1dbe8', 0.5).moveTo(boxX + 10, y + 25).lineTo(boxX + boxWidth - 10, y + 25).stroke();
+      stroke('#d1dbe8', 0.5).moveTo(boxX + 10, y + 25 * k).lineTo(boxX + boxWidth - 10, y + 25 * k).stroke();
       font(11, '#0f3866');
-      doc.text(L.total, boxX + 10, y + 32, { lineBreak: false });
+      doc.text(L.total, boxX + 10, y + 32 * k, { lineBreak: false });
       font(12.5, '#0d406f');
-      doc.text(formatMoney(total), boxX + 10, y + 31, {
+      doc.text(formatMoney(total), boxX + 10, y + 31 * k, {
         width: boxWidth - 20, align: 'right', lineBreak: false,
       });
-      y += 48;
+      y += boxHeight;
 
       const range = doc.bufferedPageRange();
+      pageCount = range.count;
       for (let index = 0; index < range.count; index += 1) {
         doc.switchToPage(range.start + index);
         font(8, '#808080');
@@ -867,7 +956,7 @@ function writeKhmerPdf(filePath, detail) {
       }
       doc.end();
     } catch (error) {
-      fail(error);
+      reject(error);
     }
   });
 }
@@ -887,9 +976,18 @@ async function buildPackagePdfFile(detail, lang = 'zh') {
   );
   try {
     if (resolved === 'km') {
-      await writeKhmerPdf(filePath, detail);
+      let result = null;
+      for (const scale of SCALES) {
+        result = await renderKhmerPdf(detail, scale);
+        if (result.pageCount === 1) break;
+      }
+      fs.writeFileSync(filePath, result.buffer);
     } else {
-      const pages = layoutPackage(detail, resolved);
+      let pages = null;
+      for (const scale of SCALES) {
+        pages = layoutPackage(detail, resolved, scale);
+        if (pages.length === 1) break;
+      }
       writePdf(filePath, pages);
     }
     const size = fs.statSync(filePath).size;

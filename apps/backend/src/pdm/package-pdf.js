@@ -42,7 +42,7 @@ const TEXT = {
     total: '总售价',
     page: (n, total) => `第 ${n} / ${total} 页`,
     statusLabels: { draft: '模拟', on_sale: '在售', void: '作废' },
-    groups: { product: '产品', combination: '产品组合', service: '服务', service_package: '服务包' },
+    groups: { product: '产品', combination: '产品组合', service: '服务', service_package: '服务组合' },
     cols: { code: '组件编码', name: '组件名称', qty: '数量', unit: '单位', price: '组件售价', subtotal: '小计' },
     comboMember: (name, qty, unit, price, subtotal) =>
       `包含组件：${name} × ${qty}${unit ? ` ${unit}` : ''}（单价 ${price}，小计 ${subtotal}）`,
@@ -63,7 +63,7 @@ const TEXT = {
     total: 'Total Sale Price',
     page: (n, total) => `Page ${n} / ${total}`,
     statusLabels: { draft: 'Draft', on_sale: 'On Sale', void: 'Void' },
-    groups: { product: 'Products', combination: 'Product Combos', service: 'Services', service_package: 'Service Packages' },
+    groups: { product: 'Products', combination: 'Product Combos', service: 'Services', service_package: 'Service Combos' },
     cols: { code: 'Code', name: 'Item', qty: 'Qty', unit: 'Unit', price: 'Unit Price', subtotal: 'Subtotal' },
     comboMember: (name, qty, unit, price, subtotal) =>
       `Included: ${name} x ${qty}${unit ? ` ${unit}` : ''} (Unit price ${price}, Subtotal ${subtotal})`,

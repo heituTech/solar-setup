@@ -7,12 +7,12 @@ import { money } from '@/utils/format';
 import { t } from '@/i18n';
 import ProductPicker from '@/components/ProductPicker.vue';
 
-// 套餐模拟器：产品主数据与项目订单共用，支持产品、产品组合、服务、服务包
+// 套餐模拟器：产品主数据与项目订单共用，支持产品、产品组合、服务、服务组合
 const PACKAGE_GROUPS = [
   { key: 'product', label: '产品' },
   { key: 'combination', label: '产品组合' },
   { key: 'service', label: '服务' },
-  { key: 'service_package', label: '服务包' },
+  { key: 'service_package', label: '服务组合' },
 ];
 const GROUP_TYPES = {
   product: ['material'],
@@ -58,7 +58,7 @@ function componentLabel(id) {
   if (!product) return '';
   let prefix = '';
   if (product.product_type === 'combination') prefix = `【${t('产品组合')}】`;
-  else if (product.product_type === 'service_package') prefix = `【${t('服务包')}】`;
+  else if (product.product_type === 'service_package') prefix = `【${t('服务组合')}】`;
   return `${prefix}${product.code} ${product.name}（${product.unit}）`;
 }
 

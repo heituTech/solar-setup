@@ -600,7 +600,7 @@ function packageStockItems(pkg, multiplier = 1) {
         stock.push({ product_id: Number(member.product_id), qty: Number(member.qty || 0) * lineQty });
       }
     } else if (['service', 'service_package'].includes(type)) {
-      // 服务与服务包不占库存
+      // 服务与服务组合不占库存
     } else if (line.component_product_id) {
       stock.push({ product_id: Number(line.component_product_id), qty: lineQty });
     }

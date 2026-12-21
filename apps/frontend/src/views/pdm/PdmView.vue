@@ -289,7 +289,7 @@ const PACKAGE_GROUPS = [
   { key: 'product', label: '产品' },
   { key: 'combination', label: '产品组合' },
   { key: 'service', label: '服务' },
-  { key: 'service_package', label: '服务包' },
+  { key: 'service_package', label: '服务组合' },
 ];
 const packageDialog = ref(false);
 const packageEditingId = ref(null);
@@ -489,7 +489,7 @@ async function deletePackage(row) {
   }
 }
 
-// ---------------- 服务包（仅管理员维护，销售/店长可查看） ----------------
+// ---------------- 服务组合（仅管理员维护，销售/店长可查看） ----------------
 const servicePackageTableRef = ref(null);
 const servicePackageState = reactive({ keyword: '', status: '' });
 const servicePackageDialog = ref(false);
@@ -553,16 +553,16 @@ async function openServicePackageEdit(row) {
     };
     servicePackageEditingId.value = row.id;
     servicePackageDialog.value = true;
-  } catch (error) { ElMessage.error(error.message || t('加载服务包失败')); }
+  } catch (error) { ElMessage.error(error.message || t('加载服务组合失败')); }
 }
 async function openServicePackageDetail(row) {
   try {
     servicePackageDetail.value = await get(`/pdm/service-packages/${row.id}`);
     servicePackageDetailVisible.value = true;
-  } catch (error) { ElMessage.error(error.message || t('加载服务包失败')); }
+  } catch (error) { ElMessage.error(error.message || t('加载服务组合失败')); }
 }
 async function saveServicePackage() {
-  if (!servicePackageForm.value.name) return ElMessage.warning(t('请填写服务包名称'));
+  if (!servicePackageForm.value.name) return ElMessage.warning(t('请填写服务组合名称'));
   if (!servicePackageForm.value.service_ids.length) return ElMessage.warning(t('请至少选择一个服务项'));
   const payload = {
     name: servicePackageForm.value.name,
@@ -587,7 +587,7 @@ async function toggleServicePackage(row) {
   const next = row.status === 'active' ? 'inactive' : 'active';
   try {
     if (next === 'inactive') {
-      await ElMessageBox.confirm(t('确认停用服务包「{name}」？', { name: row.name }), t('提示'), {
+      await ElMessageBox.confirm(t('确认停用服务组合「{name}」？', { name: row.name }), t('提示'), {
         confirmButtonText: t('确认停用'), cancelButtonText: t('取消'), type: 'warning',
       });
     }
@@ -600,7 +600,7 @@ async function toggleServicePackage(row) {
 async function deleteServicePackage(row) {
   try {
     await ElMessageBox.confirm(
-      t('确认永久删除服务包「{name}」？删除后不可恢复。', { name: row.name }), t('删除服务包'),
+      t('确认永久删除服务组合「{name}」？删除后不可恢复。', { name: row.name }), t('删除服务组合'),
       { confirmButtonText: t('删除'), cancelButtonText: t('取消'), type: 'error' }
     );
   } catch { return; }
@@ -611,7 +611,7 @@ async function deleteServicePackage(row) {
     await loadOptions();
   } catch (error) {
     ElMessage.error(error.code === 'service_package_in_use'
-      ? t('该服务包已被套餐引用，不能删除')
+      ? t('该服务组合已被套餐引用，不能删除')
       : (error.message || t('操作失败')));
   }
 }
@@ -799,7 +799,7 @@ onMounted(loadOptions);
     <div class="page-header">
       <div class="page-title">{{ $t('产品主数据（PDM）') }}</div>
       <el-button v-if="active === 'packages' && canMaintainPackages" type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>
-      <el-button v-else-if="active === 'service_packages' && canMaintain" type="primary" @click="openServicePackageCreate">+ {{ $t('新增服务包') }}</el-button>
+      <el-button v-else-if="active === 'service_packages' && canMaintain" type="primary" @click="openServicePackageCreate">+ {{ $t('新增服务组合') }}</el-button>
       <template v-else-if="canMaintain">
         <el-button v-if="active === 'products'" type="primary" @click="openProductCreate('material')">+ {{ $t('新增产品') }}</el-button>
         <el-button v-else-if="active === 'combinations'" type="primary" @click="openComboCreate">+ {{ $t('新增产品组合') }}</el-button>
@@ -811,7 +811,7 @@ onMounted(loadOptions);
       <el-tab-pane :label="$t('产品')" name="products" />
       <el-tab-pane :label="$t('产品组合')" name="combinations" />
       <el-tab-pane :label="$t('服务')" name="services" />
-      <el-tab-pane :label="$t('服务包')" name="service_packages" />
+      <el-tab-pane :label="$t('服务组合')" name="service_packages" />
       <el-tab-pane :label="$t('套餐')" name="packages" />
     </el-tabs>
 
@@ -886,7 +886,7 @@ onMounted(loadOptions);
       </ScrollTable>
     </template>
 
-    <!-- 服务包：所有角色可查看，仅系统管理员可新增/编辑/停用/删除 -->
+    <!-- 服务组合：所有角色可查看，仅系统管理员可新增/编辑/停用/删除 -->
     <template v-else-if="active === 'service_packages'">
       <div class="filters mt12">
         <el-input v-model="servicePackageState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:220px"
@@ -899,7 +899,7 @@ onMounted(loadOptions);
       </div>
       <ScrollTable ref="servicePackageTableRef" :loader="fetchServicePackages" height="calc(100vh - 360px)">
         <el-table-column prop="code" :label="$t('编码')" min-width="110" sortable="custom" />
-        <el-table-column prop="name" :label="$t('服务包名称')" min-width="180" sortable="custom" />
+        <el-table-column prop="name" :label="$t('服务组合名称')" min-width="180" sortable="custom" />
         <el-table-column :label="$t('包含服务')" min-width="260" show-overflow-tooltip>
           <template #default="{ row }">{{ servicePackageComponentNames(row) || '-' }}</template>
         </el-table-column>
@@ -1262,12 +1262,12 @@ onMounted(loadOptions);
       </template>
     </el-dialog>
 
-    <!-- 服务包查看 -->
-    <el-dialog v-model="servicePackageDetailVisible" :title="$t('服务包明细')" width="820px">
+    <!-- 服务组合查看 -->
+    <el-dialog v-model="servicePackageDetailVisible" :title="$t('服务组合明细')" width="820px">
       <template v-if="servicePackageDetail">
         <el-descriptions :column="2" border size="small">
-          <el-descriptions-item :label="$t('服务包编码')">{{ servicePackageDetail.code }}</el-descriptions-item>
-          <el-descriptions-item :label="$t('服务包名称')">{{ servicePackageDetail.name }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('服务组合编码')">{{ servicePackageDetail.code }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('服务组合名称')">{{ servicePackageDetail.name }}</el-descriptions-item>
           <el-descriptions-item :label="$t('服务项数')">{{ servicePackageDetail.component_count }}</el-descriptions-item>
           <el-descriptions-item :label="$t('状态')">
             <el-tag size="small" :type="servicePackageDetail.status === 'active' ? 'success' : 'info'">
@@ -1307,11 +1307,11 @@ onMounted(loadOptions);
       </template>
     </el-dialog>
 
-    <!-- 服务包编辑（仅系统管理员） -->
-    <el-dialog v-model="servicePackageDialog" :title="$t(`${servicePackageEditingId ? '编辑' : '新增'}服务包`)" width="760px">
+    <!-- 服务组合编辑（仅系统管理员） -->
+    <el-dialog v-model="servicePackageDialog" :title="$t(`${servicePackageEditingId ? '编辑' : '新增'}服务组合`)" width="760px">
       <el-form label-width="110px">
         <el-row :gutter="12">
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('服务包名称')" required><el-input v-model="servicePackageForm.name" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('服务组合名称')" required><el-input v-model="servicePackageForm.name" /></el-form-item></el-col>
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="servicePackageForm.name_en" /></el-form-item></el-col>
         </el-row>
         <el-row :gutter="12">

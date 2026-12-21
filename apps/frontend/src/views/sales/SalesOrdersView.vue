@@ -114,7 +114,7 @@ const orderTotal = computed(() => form.items.reduce((sum, item) => sum + Number(
 
 const LINE_TYPE_LABELS = {
   material: '产品', service: '服务', package: '套餐', combination: '产品组合',
-  service_package: '服务包', project_package: '项目套餐',
+  service_package: '服务组合', project_package: '项目套餐',
 };
 function lineTypeLabel(type) { return t(LINE_TYPE_LABELS[type] || '产品'); }
 

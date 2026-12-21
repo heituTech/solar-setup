@@ -35,7 +35,7 @@ const typeOptions = computed(() => {
     { value: 'material', label: t('产品') },
     { value: 'combination', label: t('产品组合') },
     { value: 'service', label: t('服务') },
-    { value: 'service_package', label: t('服务包') },
+    { value: 'service_package', label: t('服务组合') },
     { value: 'package', label: t('套餐') },
   ].filter((item) => allowed.has(item.value));
 });
@@ -99,7 +99,7 @@ function typeLabel(row) {
   if (row.product_type === 'package') return t('套餐');
   if (row.product_type === 'combination') return t('产品组合');
   if (row.product_type === 'service') return t('服务');
-  if (row.product_type === 'service_package') return t('服务包');
+  if (row.product_type === 'service_package') return t('服务组合');
   const matched = categories.value.find((item) => item.value === row.category);
   return matched ? matched.label : t('产品');
 }

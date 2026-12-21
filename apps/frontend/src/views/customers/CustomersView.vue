@@ -173,7 +173,14 @@ async function save() {
     dialog.value = false;
     await load();
   } catch (error) {
-    ElMessage.error(error.message || t('保存失败'));
+    if (error.code === 'customer_phone_exists') {
+      const detail = error.details && error.details.customer_code
+        ? `（${[error.details.customer_code, error.details.customer_name].filter(Boolean).join(' ')}）`
+        : '';
+      ElMessage.error(t('该手机号已存在客户档案{detail}，请勿重复添加', { detail }));
+    } else {
+      ElMessage.error(error.message || t('保存失败'));
+    }
   } finally {
     saving.value = false;
   }

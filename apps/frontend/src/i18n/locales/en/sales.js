@@ -838,4 +838,14 @@ export default {
     'System administrators only. Physical deletion is forbidden when financial, contract, material, construction, acceptance, warranty, or after-sales traceability exists.',
   '店长可作废本店工单；店员仅限本人负责销售（无销售负责人时限创建人），且须先完成资金、库存、施工与售后补偿。':
     'Store managers may void work orders in their store. Clerks may only void their assigned sales work orders (or ones they created if unassigned), after financial, inventory, construction, and after-sales compensation.',
+
+  // 线索同步客户档案与电话号码查重
+  同步: 'Sync',
+  '已同步并新建客户档案「{name}」（{code}）': 'Synced and created customer profile "{name}" ({code})',
+  '已同步客户档案「{name}」（{code}），补齐缺失信息': 'Synced customer profile "{name}" ({code}) and filled missing fields',
+  '客户档案「{name}」（{code}）信息已完整，无需更新': 'Customer profile "{name}" ({code}) is already complete; no update needed',
+  同步失败: 'Sync failed',
+  '该手机号已存在客户档案，无法新建': 'This phone number already exists in a customer profile; cannot create',
+  '该手机号已存在客户档案{detail}，请勿重复添加': 'This phone number already exists in customer profile{detail}; do not add it again',
+  该手机号已被其他账号使用: 'This phone number is already used by another account',
 };

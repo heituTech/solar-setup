@@ -12,6 +12,7 @@ const commissionService = require('../project/commission-service');
 const financeService = require('../finance/service');
 const pdmService = require('../pdm/service');
 const inventoryService = require('../inventory/service');
+const { phoneKeywordCondition } = require('../common/phone');
 
 /** 列表查询是否显式要求包含已作废订单 */
 const includesCancelled = (query = {}) =>
@@ -37,9 +38,15 @@ async function listOrders(db, query, user) {
   // 默认只查未作废订单；需要查看已作废时显式传 status=cancelled 或 include_cancelled=1
   else if (!includesCancelled(query)) { where.push('o.status <> ?'); params.push('cancelled'); }
   if (query.keyword) {
-    where.push('(o.order_no LIKE ? OR o.customer_name LIKE ? OR o.customer_phone LIKE ?)');
     const like = `%${query.keyword}%`;
-    params.push(like, like, like);
+    const phoneCond = phoneKeywordCondition('o.customer_phone', query.keyword);
+    if (phoneCond) {
+      where.push(`(o.order_no LIKE ? OR o.customer_name LIKE ? OR o.customer_phone LIKE ? OR ${phoneCond.sql})`);
+      params.push(like, like, like, ...phoneCond.params);
+    } else {
+      where.push('(o.order_no LIKE ? OR o.customer_name LIKE ? OR o.customer_phone LIKE ?)');
+      params.push(like, like, like);
+    }
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const order = sortClause(query, {

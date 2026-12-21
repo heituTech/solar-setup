@@ -204,6 +204,60 @@ export default {
   已删除: 'Deleted',
   '该数据已被业务单据或主数据引用，不能删除': 'This data is referenced by business documents or master data and cannot be deleted',
   '该套餐已被业务单据引用，不能删除': 'This package is referenced by business documents and cannot be deleted',
+  // 物理删除被引用：原因与前提条件
+  '无法删除「{name}」': 'Cannot delete "{name}"',
+  '该产品仍被以下数据引用，请先满足前提条件后再删除：': 'This product is still referenced by the following data. Meet the prerequisites before deleting:',
+  '原因：': 'Reason: ',
+  '前提条件：': 'Prerequisite: ',
+  知道了: 'Got it',
+  '、': ', ',
+  '门店「{store}」库存 {qty}{unit}': 'Store "{store}" stock {qty}{unit}',
+  '存在门店库存记录：{refs}': 'Store stock record exists: {refs}',
+  '存在门店库存记录': 'Store stock record exists',
+  '请先在「库存领料 → 门店库存」中删除该产品的库存记录（删除库存会同时清理该门店该产品的出入库流水），再删除。':
+    'Delete the stock record for this product in Inventory & Material → Store Inventory first (deleting the stock also removes its stock movements for that store), then delete the product.',
+  '门店「{store}」{count} 条': 'Store "{store}": {count} records',
+  '存在出入库流水记录：{refs}': 'Stock movement records exist: {refs}',
+  '存在出入库流水记录': 'Stock movement records exist',
+  '请先在「库存领料 → 出入库流水」中删除该产品的流水记录，或删除对应门店的库存记录，再删除。':
+    'Delete the stock movement records for this product in Inventory & Material → Stock Movements, or delete the stock record of that store first, then delete the product.',
+  '被销售订单引用：{refs}': 'Referenced by sales orders: {refs}',
+  '被销售订单引用': 'Referenced by sales orders',
+  '请先取消并删除这些销售订单（仅系统管理员可删除已取消、未收款且无退款的订单），再删除。':
+    'Cancel and delete these sales orders first (admins can only delete cancelled orders with no payment and no refund), then delete the product.',
+  '被领料单引用：{refs}': 'Referenced by material issues: {refs}',
+  '被领料单引用': 'Referenced by material issues',
+  '未出库且无退料的领料单可由系统管理员在「库存领料 → 领料单」删除；已出库领料单需保留追溯，无法删除，相应产品不能硬删除。':
+    'Material issues that are not issued and have no returns can be deleted by an admin in Inventory & Material → Material Issue; issued issues must be retained for traceability and cannot be deleted, so the product cannot be hard-deleted.',
+  '被其他产品/组合/套餐/服务组合引用：{refs}': 'Referenced by other products/combos/packages/service combos: {refs}',
+  '被其他产品/组合/套餐/服务组合引用': 'Referenced by other products/combos/packages/service combos',
+  '请先在对应套餐、产品组合或服务组合的明细中移除该产品，再删除。':
+    'Remove this product from the corresponding package, product combo, or service combo first, then delete it.',
+  '存在 {count} 条供货价变更申请记录': '{count} supply price change request record(s) exist',
+  '请先在「供货价变更审批」处理完该产品的申请记录；历史申请记录当前无删除入口，需在数据库中清理后再删除产品。':
+    'Process this product\'s requests in Supply Price Approvals first; historical request records have no delete entry yet and must be cleaned in the database before deleting the product.',
+  '被项目电气报价明细引用：{refs}': 'Referenced by project electrical quote items: {refs}',
+  '被项目电气报价明细引用': 'Referenced by project electrical quote items',
+  '请先在对应项目的电气报价中移除该产品明细（或删除对应项目），再删除。':
+    'Remove this product from the electrical quote of the corresponding project (or delete the project) first, then delete it.',
+  '被项目结构报价明细引用：{refs}': 'Referenced by project structural quote items: {refs}',
+  '被项目结构报价明细引用': 'Referenced by project structural quote items',
+  '请先在对应项目的结构报价中移除该产品明细（或删除对应项目），再删除。':
+    'Remove this product from the structural quote of the corresponding project (or delete the project) first, then delete it.',
+  '被项目装配任务引用：{refs}': 'Referenced by project assembly tasks: {refs}',
+  '被项目装配任务引用': 'Referenced by project assembly tasks',
+  '请先在项目执行 → 装配任务中删除引用该产品的装配记录，或更换箱体产品，再删除。':
+    'Delete the assembly record referencing this product (or change the box product) in project execution → assembly tasks first, then delete it.',
+  '被项目方案确认引用：{refs}': 'Referenced by project solution confirmations: {refs}',
+  '被项目方案确认引用': 'Referenced by project solution confirmations',
+  '请先更新项目方案确认，更换为该产品以外的方案（或删除尚未开工的项目），再删除。':
+    'Update the project solution confirmation to a solution without this product (or delete the project that has not started) first, then delete it.',
+  '被项目勘测线缆选型引用：{refs}': 'Referenced by project survey cable selection: {refs}',
+  '被项目勘测线缆选型引用': 'Referenced by project survey cable selection',
+  '请先在项目勘测中修改交流/直流线缆产品，取消对该产品的引用，再删除。':
+    'Change the AC/DC cable product in the project survey to remove the reference first, then delete it.',
+  '被数据表 {table} 引用（{count} 条）': 'Referenced by table {table} ({count} records)',
+  '请先清理该表的引用记录后再删除。': 'Clean up the reference records in this table first, then delete.',
   输出功率: 'Output Power',
   并离网类型: 'Grid Type',
   'MPPT 通道数': 'MPPT Trackers',

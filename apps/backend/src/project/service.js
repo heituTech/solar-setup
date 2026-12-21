@@ -4,6 +4,9 @@ const { withTransaction } = require('../common/db');
 const { nextCode, dayPeriod, monthPeriod } = require('../common/codes');
 const { record } = require('../common/audit');
 const {
+  normalizePhone, phoneMatchCondition, phoneKeywordCondition,
+} = require('../common/phone');
+const {
   badRequest, notFound, fail, conflict, money, qty, str, pageParams, paged, today, sortClause,
 } = require('../common/http');
 const {
@@ -63,9 +66,16 @@ async function listCustomers(db, query, user) {
   if (query.risk_level) { where.push('c.risk_level = ?'); params.push(String(query.risk_level)); }
   if (query.owner_user_id) { where.push('c.owner_user_id = ?'); params.push(Number(query.owner_user_id)); }
   if (query.keyword) {
-    where.push('(c.code LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)');
-    const like = `%${query.keyword}%`;
-    params.push(like, like, like);
+    const keyword = String(query.keyword);
+    const like = `%${keyword}%`;
+    const phoneCond = phoneKeywordCondition('c.phone', keyword);
+    if (phoneCond) {
+      where.push(`(c.code LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR ${phoneCond.sql})`);
+      params.push(like, like, like, ...phoneCond.params);
+    } else {
+      where.push('(c.code LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)');
+      params.push(like, like, like);
+    }
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const order = sortClause(query, {
@@ -450,6 +460,15 @@ async function createCustomer(conn, payload, actor) {
   const gridType = tagValue(payload, 'grid_type', GRID_TYPES, {}, 'invalid_grid_type');
   const riskLevel = tagValue(payload, 'risk_level', RISK_LEVELS, {}, 'invalid_risk_level');
   const partnerType = tagValue(payload, 'partner_type', PARTNER_TYPES, { partner_type: 'none' }, 'invalid_partner_type');
+  const phone = normalizePhone(payload.phone);
+  if (phone) {
+    const existing = await findCustomerByPhone(conn, phone);
+    if (existing) {
+      fail('customer_phone_exists', 409, {
+        customer_id: Number(existing.id), customer_code: existing.code, customer_name: existing.name,
+      });
+    }
+  }
   const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
   const [inserted] = await conn.query(
     `INSERT INTO customers
@@ -458,7 +477,7 @@ async function createCustomer(conn, payload, actor) {
       customer_type, partner_type, grid_type, risk_level,
       owner_user_id, owner_user_name, created_by, created_by_name, remark)
      VALUES (?,?,?,?,?,?,?,?,?,?,'dormant','沉睡客户',NOW(),?,?,?,?,?,?,?,?,?)`,
-    [code, storeId, name, str(payload.phone, { max: 40 }), str(payload.email, { max: 120 }),
+    [code, storeId, name, phone, str(payload.email, { max: 120 }),
       str(payload.telegram, { max: 120 }),
       str(payload.whatsapp, { max: 120 }),
       str(payload.wechat, { max: 120 }),
@@ -479,7 +498,11 @@ async function createCustomer(conn, payload, actor) {
 const CUSTOMER_PROFILE_FIELDS = ['name', 'phone', 'email', 'telegram', 'whatsapp', 'wechat', 'address'];
 
 function normalizeProfileValue(field, value) {
-  const max = field === 'phone' ? 40 : (field === 'address' ? 255 : 120);
+  if (field === 'phone') {
+    const raw = str(value, { max: 40 });
+    return raw ? (normalizePhone(raw) || raw) : null;
+  }
+  const max = field === 'address' ? 255 : 120;
   return str(value, { max });
 }
 
@@ -578,6 +601,120 @@ async function syncLeadCustomerProfile(conn, lead, actor, extra = {}) {
   return result;
 }
 
+/**
+ * 线索管理「同步」：将线索客户信息同步到客户档案。
+ * 查重：优先按规范化手机号全局查重（电话号码唯一），其次按线索已关联的客户；
+ * 已有客户只补齐缺失字段，不覆盖已有内容；查无客户则新建并回写线索关联。
+ */
+async function syncLeadToCustomerProfile(db, id, user) {
+  const lead = await getLeadRaw(db, id);
+  assertLeadWritable(user, lead);
+  const actor = { id: user.id || null, name: user.name || null };
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM leads WHERE id = ? FOR UPDATE', [lead.id]);
+    if (!rows.length) notFound('lead_not_found');
+    const current = rows[0];
+    const storeId = Number(current.store_id || user.store_id || 0);
+    if (!storeId) badRequest('store_required');
+    const phone = normalizePhone(current.phone);
+    const incoming = {
+      name: normalizeProfileValue('name', current.contact_name),
+      phone,
+      telegram: normalizeProfileValue('telegram', current.telegram),
+      whatsapp: normalizeProfileValue('whatsapp', current.whatsapp),
+      wechat: normalizeProfileValue('wechat', current.wechat),
+    };
+    let customer = null;
+    let matchedBy = null;
+    if (phone) {
+      customer = await findCustomerByPhone(conn, phone, storeId);
+      if (customer) matchedBy = 'phone';
+    }
+    if (!customer && current.customer_id) {
+      const [linked] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [current.customer_id]);
+      if (linked.length) {
+        customer = linked[0];
+        matchedBy = 'id';
+      }
+    }
+    let action;
+    let customerRow;
+    let filledFields = [];
+    if (customer) {
+      const sets = [];
+      const params = [];
+      const profileFields = ['name', 'phone', 'telegram', 'whatsapp', 'wechat'];
+      for (const field of profileFields) {
+        const value = field === 'phone' ? normalizePhone(incoming.phone) : incoming[field];
+        if (!value) continue;
+        const currentValue = field === 'phone'
+          ? normalizeProfileValue('phone', customer.phone)
+          : normalizeProfileValue(field, customer[field]);
+        if (!currentValue) {
+          sets.push(`${field} = ?`);
+          params.push(value);
+          filledFields.push(field);
+        } else if (field === 'phone') {
+          // 已有电话仅统一为国际格式，号码本身不变，且避免与其他客户档案冲突
+          const normalizedExisting = normalizePhone(currentValue);
+          if (normalizedExisting && normalizedExisting !== customer.phone) {
+            const conflictCustomer = await findCustomerByPhone(conn, normalizedExisting, storeId, customer.id);
+            if (!conflictCustomer) {
+              sets.push('phone = ?');
+              params.push(normalizedExisting);
+            }
+          }
+        }
+      }
+      if (sets.length) {
+        params.push(customer.id);
+        await conn.query(
+          `UPDATE customers SET ${sets.join(', ')}, updated_at = NOW() WHERE id = ?`, params
+        );
+        const [updated] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customer.id]);
+        customerRow = updated[0];
+        action = 'updated';
+        await record(conn, {
+          module: 'project', entity: 'customer', entityId: customer.id, action: 'profile_sync',
+          actor, before: customer, after: customerRow,
+          remark: `线索 ${current.lead_no || current.id} 同步补齐`,
+        });
+      } else {
+        customerRow = customer;
+        action = 'unchanged';
+      }
+    } else {
+      const ownerId = current.owner_user_id || (isAdmin(user) ? null : user.id);
+      const ownerName = current.owner_user_id
+        ? current.owner_user_name || null
+        : (isAdmin(user) ? null : user.name || null);
+      customerRow = await createCustomerProfile(conn, {
+        ...incoming,
+        store_id: storeId,
+        source: 'lead',
+        owner_user_id: ownerId,
+        owner_user_name: ownerName,
+      }, actor);
+      action = 'created';
+      filledFields = ['name', 'phone', 'telegram', 'whatsapp', 'wechat']
+        .filter((field) => Boolean(incoming[field]));
+    }
+    if (Number(current.customer_id || 0) !== Number(customerRow.id)) {
+      await conn.query('UPDATE leads SET customer_id = ? WHERE id = ?', [customerRow.id, current.id]);
+    }
+    return {
+      action,
+      matched_by: matchedBy,
+      filled_fields: filledFields,
+      lead_id: Number(current.id),
+      customer_id: Number(customerRow.id),
+      customer_code: customerRow.code,
+      customer_name: customerRow.name,
+      customer_phone: customerRow.phone || null,
+    };
+  });
+}
+
 async function upsertOwnerChangeRequest(conn, customer, owner, user) {
   const [existing] = await conn.query(
     "SELECT id FROM customer_owner_change_requests WHERE customer_id = ? AND status = 'pending_admin' LIMIT 1",
@@ -632,10 +769,25 @@ async function updateCustomer(db, id, payload, user) {
   const allow = ['name', 'phone', 'email', 'telegram', 'whatsapp', 'wechat', 'address', 'remark'];
   const sets = [];
   const params = [];
+  let normalizedPhone = null;
   for (const field of allow) {
     if (payload[field] !== undefined) {
-      sets.push(`${field} = ?`);
-      params.push(str(payload[field], { max: field === 'address' ? 255 : 120, field }));
+      if (field === 'phone') {
+        normalizedPhone = normalizePhone(payload.phone);
+        sets.push('phone = ?');
+        params.push(normalizedPhone);
+      } else {
+        sets.push(`${field} = ?`);
+        params.push(str(payload[field], { max: field === 'address' ? 255 : 120, field }));
+      }
+    }
+  }
+  if (normalizedPhone) {
+    const existing = await findCustomerByPhone(db, normalizedPhone, before.store_id, id);
+    if (existing) {
+      fail('customer_phone_exists', 409, {
+        customer_id: Number(existing.id), customer_code: existing.code, customer_name: existing.name,
+      });
     }
   }
   if (ownerChanged) {
@@ -1228,7 +1380,7 @@ async function resolveLeadStore(conn, storeId, user) {
  */
 async function createLead(db, payload, user) {
   const contactName = str(payload.contact_name, { required: true, max: 120, field: 'contact_name' });
-  const phone = str(payload.phone, { max: 40 });
+  const phone = normalizePhone(payload.phone);
   const telegram = str(payload.telegram, { max: 120 });
   const whatsapp = str(payload.whatsapp, { max: 120 });
   const wechat = str(payload.wechat, { max: 120 });
@@ -1487,9 +1639,16 @@ async function listLeads(db, query, user) {
   where.push(...quizCond.conds);
   params.push(...quizCond.params);
   if (query.keyword) {
-    where.push('(l.lead_no LIKE ? OR l.contact_name LIKE ? OR l.phone LIKE ? OR l.intent LIKE ?)');
-    const like = `%${query.keyword}%`;
-    params.push(like, like, like, like);
+    const keyword = String(query.keyword);
+    const like = `%${keyword}%`;
+    const phoneCond = phoneKeywordCondition('l.phone', keyword);
+    if (phoneCond) {
+      where.push(`(l.lead_no LIKE ? OR l.contact_name LIKE ? OR l.phone LIKE ? OR l.intent LIKE ? OR ${phoneCond.sql})`);
+      params.push(like, like, like, like, ...phoneCond.params);
+    } else {
+      where.push('(l.lead_no LIKE ? OR l.contact_name LIKE ? OR l.phone LIKE ? OR l.intent LIKE ?)');
+      params.push(like, like, like, like);
+    }
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const order = sortClause(query, {
@@ -1540,9 +1699,11 @@ async function checkDuplicateLeads(db, query, user) {
   where.push("l.status NOT IN ('lost_lead', 'disqualified')");
   const matches = [];
   if (phoneRaw) {
-    const digits = String(phoneRaw).replace(/\D/g, '');
-    matches.push("REPLACE(REPLACE(REPLACE(COALESCE(l.phone, ''), '+', ''), '-', ''), ' ', '') = ?");
-    params.push(digits || phoneRaw);
+    const phoneCond = phoneMatchCondition('l.phone', phoneRaw);
+    if (phoneCond) {
+      matches.push(phoneCond.sql);
+      params.push(...phoneCond.params);
+    }
   }
   if (contactName) {
     matches.push('l.contact_name = ?');
@@ -1635,15 +1796,39 @@ async function resolveLeadCustomer(db, customerId, user) {
   return customer;
 }
 
-/** 按同门店手机号匹配唯一客户档案，用于录线索时自动回填客户资料。 */
-async function matchCustomerByPhone(db, storeId, phone) {
-  const normalized = str(phone, { max: 40 });
-  if (!normalized) return null;
+/**
+ * 按规范化手机号查重客户档案（电话号码唯一）：兼容本地 0 开头与国际 +855 写法。
+ * storeId 仅作为多门店命中时的优先排序，不限制跨门店查重。
+ */
+async function findCustomerByPhone(db, phone, storeId = null, excludeId = null) {
+  const condition = phoneMatchCondition('phone', phone);
+  if (!condition) return null;
+  const where = [condition.sql];
+  const params = [...condition.params];
+  if (excludeId) { where.push('id <> ?'); params.push(Number(excludeId)); }
+  let order = 'ORDER BY id';
+  if (storeId) {
+    order = 'ORDER BY (store_id = ?) DESC, id';
+    params.push(Number(storeId));
+  }
   const [rows] = await db.query(
     `SELECT id, code, name, phone, email, telegram, whatsapp, wechat, address,
-            store_id, owner_user_id
-     FROM customers WHERE store_id = ? AND phone = ? ORDER BY id LIMIT 1`,
-    [storeId, normalized]
+            store_id, owner_user_id, created_by
+     FROM customers WHERE ${where.join(' AND ')} ${order} LIMIT 1`,
+    params
+  );
+  return rows[0] || null;
+}
+
+/** 按同门店手机号匹配唯一客户档案，用于录线索时自动回填客户资料。 */
+async function matchCustomerByPhone(db, storeId, phone) {
+  const condition = phoneMatchCondition('phone', phone);
+  if (!condition) return null;
+  const [rows] = await db.query(
+    `SELECT id, code, name, phone, email, telegram, whatsapp, wechat, address,
+            store_id, owner_user_id, created_by
+     FROM customers WHERE store_id = ? AND ${condition.sql} ORDER BY id LIMIT 1`,
+    [storeId, ...condition.params]
   );
   return rows[0] || null;
 }
@@ -1887,7 +2072,7 @@ async function updateLead(db, id, payload, user) {
   }
   if (payload.phone !== undefined) {
     sets.push('phone = ?');
-    params.push(str(payload.phone, { max: 40 }));
+    params.push(normalizePhone(payload.phone));
   }
   if (payload.telegram !== undefined) {
     sets.push('telegram = ?');
@@ -2173,9 +2358,15 @@ async function listProjects(db, query, user) {
   else if (!includesCancelled(query)) { where.push('p.status <> ?'); params.push(STATUS.CANCELLED); }
   if (query.store_id && isAdmin(user)) { where.push('p.store_id = ?'); params.push(Number(query.store_id)); }
   if (query.keyword) {
-    where.push('(p.project_no LIKE ? OR p.customer_name LIKE ? OR p.customer_phone LIKE ?)');
     const like = `%${query.keyword}%`;
-    params.push(like, like, like);
+    const phoneCond = phoneKeywordCondition('p.customer_phone', query.keyword);
+    if (phoneCond) {
+      where.push(`(p.project_no LIKE ? OR p.customer_name LIKE ? OR p.customer_phone LIKE ? OR ${phoneCond.sql})`);
+      params.push(like, like, like, ...phoneCond.params);
+    } else {
+      where.push('(p.project_no LIKE ? OR p.customer_name LIKE ? OR p.customer_phone LIKE ?)');
+      params.push(like, like, like);
+    }
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const order = sortClause(query, {
@@ -5573,7 +5764,7 @@ async function openProjectStage(db, projectId, stageKey, payload, user) {
 module.exports = {
   STATUS,
   openProjectStage,  listCustomers, createCustomer, updateCustomer, deleteCustomer, getCustomerOrders,
-  syncLeadCustomerProfile, createCustomerProfile, updateCustomerProfile,
+  syncLeadCustomerProfile, syncLeadToCustomerProfile, createCustomerProfile, updateCustomerProfile,
   requestCustomerDelete, listCustomerDeleteRequests, reviewCustomerDeleteRequest,
   listCustomerOwners,
   listCustomerLevelChangeRequests, reviewCustomerLevelChangeRequest,

@@ -134,6 +134,7 @@ async function save() {
       engineer_stores_required: t('请选择服务门店'),
       supplier_required: t('请选择供应商'), supplier_not_found: t('请选择供应商'),
       username_required: t('请输入登录账号'), username_exists: t('登录账号已存在'),
+      phone_exists: t('该手机号已被其他账号使用'),
       invalid_username: t('登录账号需为 3-60 位字母、数字或 _ . -'),
       cannot_modify_protected_account: t('admin 账号不可修改登录账号'),
     };

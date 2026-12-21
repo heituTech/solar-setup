@@ -19,6 +19,7 @@ const {
   syncLeadCustomerProfile, createCustomerProfile, updateCustomerProfile,
 } = require('./service');
 const { resolveProspectLevelByScore } = require('./level');
+const { normalizePhone, phoneKeywordCondition } = require('../common/phone');
 
 const PROSPECT_STATUS = ['in_progress', 'quoted', 'negotiating', 'won', 'lost', 'on_hold'];
 const QUIZ_FIELDS = [
@@ -168,7 +169,7 @@ async function qualifyLead(db, leadId, payload, user) {
         owner_user_id, owner_user_name, expected_amount, qualified_at, created_by, created_by_name)
        VALUES (?,?,?,?,?,?,?,?,'in_progress',?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?)`,
       [prospectNo, lead.id, customer.id, customer.store_id || lead.store_id,
-        customer.name || lead.contact_name, customer.phone || lead.phone || null,
+        customer.name || lead.contact_name, normalizePhone(customer.phone || lead.phone) || null,
         email || customer.email || null, lead.source,
         levelInfo.id, levelInfo.name, levelInfo.score,
         quiz.quiz_willingness, quiz.quiz_requirement, quiz.quiz_budget,
@@ -229,9 +230,15 @@ async function listProspects(db, query, user) {
   if (query.level_id) { where.push('pr.level_id = ?'); params.push(Number(query.level_id)); }
   if (query.store_id && isAdmin(user)) { where.push('pr.store_id = ?'); params.push(Number(query.store_id)); }
   if (query.keyword) {
-    where.push('(pr.prospect_no LIKE ? OR pr.name LIKE ? OR pr.phone LIKE ?)');
     const like = `%${query.keyword}%`;
-    params.push(like, like, like);
+    const phoneCond = phoneKeywordCondition('pr.phone', query.keyword);
+    if (phoneCond) {
+      where.push(`(pr.prospect_no LIKE ? OR pr.name LIKE ? OR pr.phone LIKE ? OR ${phoneCond.sql})`);
+      params.push(like, like, like, ...phoneCond.params);
+    } else {
+      where.push('(pr.prospect_no LIKE ? OR pr.name LIKE ? OR pr.phone LIKE ?)');
+      params.push(like, like, like);
+    }
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const order = sortClause(query, {
@@ -299,7 +306,7 @@ async function updateProspect(db, id, payload, user) {
   }
   if (payload.phone !== undefined) {
     sets.push('phone = ?');
-    params.push(str(payload.phone, { max: 40 }));
+    params.push(normalizePhone(payload.phone));
   }
   if (payload.email !== undefined) {
     sets.push('email = ?');

@@ -6,6 +6,7 @@ const {
   badRequest, conflict, fail, notFound, str, pageParams, paged, sortClause,
 } = require('../common/http');
 const { sendMail } = require('../common/mailer');
+const { normalizePhone, phoneMatchCondition, phoneKeywordCondition } = require('../common/phone');
 
 // 角色分层：门店角色只看本店；公司职能角色（财务、仓库）跨门店；工程角色按指派项目；
 // 供应商角色绑定单个供应商，仅可维护自己供应产品的成本价
@@ -83,7 +84,29 @@ async function findByAccount(db, account) {
     'SELECT * FROM users WHERE username = ? OR phone = ? OR email = ? ORDER BY id LIMIT 1',
     [key, key, key]
   );
-  return rows[0] || null;
+  if (rows[0]) return rows[0];
+  // 手机号兼容本地 0 开头与国际 +855 写法
+  const phoneCond = phoneMatchCondition('phone', key);
+  if (phoneCond) {
+    const [phoneRows] = await db.query(
+      `SELECT * FROM users WHERE ${phoneCond.sql} ORDER BY id LIMIT 1`, phoneCond.params
+    );
+    if (phoneRows[0]) return phoneRows[0];
+  }
+  return null;
+}
+
+async function assertPhoneAvailable(db, phone, excludeId = null) {
+  if (!phone) return;
+  const cond = phoneMatchCondition('phone', phone);
+  if (!cond) return;
+  const where = [cond.sql];
+  const params = [...cond.params];
+  if (excludeId) { where.push('id <> ?'); params.push(Number(excludeId)); }
+  const [rows] = await db.query(
+    `SELECT id FROM users WHERE ${where.join(' AND ')} LIMIT 1`, params
+  );
+  if (rows.length) conflict('phone_exists');
 }
 
 async function list(db, query = {}) {
@@ -94,9 +117,15 @@ async function list(db, query = {}) {
   if (query.supplier_id) { where.push('supplier_id = ?'); params.push(Number(query.supplier_id)); }
   if (query.status) { where.push('status = ?'); params.push(query.status); }
   if (query.keyword) {
-    where.push('(username LIKE ? OR name LIKE ? OR phone LIKE ?)');
     const like = `%${query.keyword}%`;
-    params.push(like, like, like);
+    const phoneCond = phoneKeywordCondition('phone', query.keyword);
+    if (phoneCond) {
+      where.push(`(username LIKE ? OR name LIKE ? OR phone LIKE ? OR ${phoneCond.sql})`);
+      params.push(like, like, like, ...phoneCond.params);
+    } else {
+      where.push('(username LIKE ? OR name LIKE ? OR phone LIKE ?)');
+      params.push(like, like, like);
+    }
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const order = sortClause(query, {
@@ -146,12 +175,14 @@ async function create(db, payload, actor) {
 
   const [exists] = await db.query('SELECT id FROM users WHERE username = ? LIMIT 1', [username]);
   if (exists.length) conflict('username_exists');
+  const phone = normalizePhone(payload.phone);
+  await assertPhoneAvailable(db, phone);
 
   const [inserted] = await db.query(
     `INSERT INTO users (username, password_hash, name, role, store_id, supplier_id, phone, email, status)
      VALUES (?,?,?,?,?,?,?,?,?)`,
     [username, bcrypt.hashSync(password, 10), name, role, storeId, supplierId,
-      str(payload.phone, { max: 40 }), str(payload.email, { max: 120 }), 'active']
+      phone, str(payload.email, { max: 120 }), 'active']
   );
   for (const scopeId of engineerStores) {
     await db.query('INSERT IGNORE INTO user_stores (user_id, store_id) VALUES (?,?)', [inserted.insertId, scopeId]);
@@ -224,7 +255,12 @@ async function update(db, id, payload, actor) {
       : null;
     sets.push('supplier_id = ?'); params.push(supplierId);
   }
-  if (payload.phone !== undefined) { sets.push('phone = ?'); params.push(str(payload.phone, { max: 40 })); }
+  if (payload.phone !== undefined) {
+    const phone = normalizePhone(payload.phone);
+    await assertPhoneAvailable(db, phone, id);
+    sets.push('phone = ?');
+    params.push(phone);
+  }
   if (payload.email !== undefined) { sets.push('email = ?'); params.push(str(payload.email, { max: 120 })); }
   if (payload.status !== undefined) {
     const status = ['active', 'disabled'].includes(payload.status) ? payload.status : 'active';
@@ -430,7 +466,7 @@ async function register(db, payload) {
   if (password.length < 6) badRequest('password_too_short');
   const email = String(str(payload.email, { required: true, max: 120, field: 'email' })).toLowerCase();
   if (!EMAIL_RE.test(email)) badRequest('invalid_email');
-  const phone = str(payload.phone, { max: 40 });
+  const phone = normalizePhone(payload.phone);
   const input = String(payload.code || '').trim();
   if (!/^\d{6}$/.test(input)) badRequest('code_required');
 
@@ -438,10 +474,7 @@ async function register(db, payload) {
   if (dupUsername.length) conflict('username_exists');
   const [dupEmail] = await db.query('SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1', [email]);
   if (dupEmail.length) conflict('email_exists');
-  if (phone) {
-    const [dupPhone] = await db.query('SELECT id FROM users WHERE phone = ? LIMIT 1', [phone]);
-    if (dupPhone.length) conflict('phone_exists');
-  }
+  await assertPhoneAvailable(db, phone);
 
   const [rows] = await db.query(
     'SELECT * FROM register_codes WHERE email = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1', [email]

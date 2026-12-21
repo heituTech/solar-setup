@@ -273,6 +273,120 @@ async function saveProduct() {
   }
 }
 
+// 物理删除被引用时：弹窗列出不能删除的原因与需先满足的前提条件
+const deleteBlockedVisible = ref(false);
+const deleteBlockedName = ref('');
+const deleteBlockedItems = ref([]);
+
+function joinDeleteRefs(refs, formatter) {
+  const list = Array.isArray(refs) ? refs : [];
+  return list.map(formatter).filter(Boolean).join(t('、'));
+}
+
+function describeDeleteBlocker(blocker) {
+  const refs = Array.isArray(blocker.refs) ? blocker.refs : [];
+  const count = Number(blocker.count) || 0;
+  switch (blocker.kind) {
+    case 'stock': {
+      const text = joinDeleteRefs(refs, (ref) => t('门店「{store}」库存 {qty}{unit}', {
+        store: ref.store || '-',
+        qty: Number(ref.qty || 0),
+        unit: ref.unit ? ` ${ref.unit}` : '',
+      }));
+      return {
+        reason: text ? t('存在门店库存记录：{refs}', { refs: text }) : t('存在门店库存记录'),
+        prerequisite: t('请先在「库存领料 → 门店库存」中删除该产品的库存记录（删除库存会同时清理该门店该产品的出入库流水），再删除。'),
+      };
+    }
+    case 'stock_movement': {
+      const text = joinDeleteRefs(refs, (ref) => t('门店「{store}」{count} 条', {
+        store: ref.store || '-',
+        count: Number(ref.count || 0),
+      }));
+      return {
+        reason: text ? t('存在出入库流水记录：{refs}', { refs: text }) : t('存在出入库流水记录'),
+        prerequisite: t('请先在「库存领料 → 出入库流水」中删除该产品的流水记录，或删除对应门店的库存记录，再删除。'),
+      };
+    }
+    case 'sales_order': {
+      const text = joinDeleteRefs(refs, (ref) => ref.order_no || '');
+      return {
+        reason: text ? t('被销售订单引用：{refs}', { refs: text }) : t('被销售订单引用'),
+        prerequisite: t('请先取消并删除这些销售订单（仅系统管理员可删除已取消、未收款且无退款的订单），再删除。'),
+      };
+    }
+    case 'material_issue': {
+      const text = joinDeleteRefs(refs, (ref) => ref.issue_no || '');
+      return {
+        reason: text ? t('被领料单引用：{refs}', { refs: text }) : t('被领料单引用'),
+        prerequisite: t('未出库且无退料的领料单可由系统管理员在「库存领料 → 领料单」删除；已出库领料单需保留追溯，无法删除，相应产品不能硬删除。'),
+      };
+    }
+    case 'bom_component': {
+      const text = joinDeleteRefs(refs, (ref) => [ref.code, ref.name].filter(Boolean).join(' '));
+      return {
+        reason: text ? t('被其他产品/组合/套餐/服务组合引用：{refs}', { refs: text }) : t('被其他产品/组合/套餐/服务组合引用'),
+        prerequisite: t('请先在对应套餐、产品组合或服务组合的明细中移除该产品，再删除。'),
+      };
+    }
+    case 'supplier_price_request':
+      return {
+        reason: t('存在 {count} 条供货价变更申请记录', { count }),
+        prerequisite: t('请先在「供货价变更审批」处理完该产品的申请记录；历史申请记录当前无删除入口，需在数据库中清理后再删除产品。'),
+      };
+    case 'electrical_quote': {
+      const text = joinDeleteRefs(refs, (ref) => ref.project_no || '');
+      return {
+        reason: text ? t('被项目电气报价明细引用：{refs}', { refs: text }) : t('被项目电气报价明细引用'),
+        prerequisite: t('请先在对应项目的电气报价中移除该产品明细（或删除对应项目），再删除。'),
+      };
+    }
+    case 'structural_quote': {
+      const text = joinDeleteRefs(refs, (ref) => ref.project_no || '');
+      return {
+        reason: text ? t('被项目结构报价明细引用：{refs}', { refs: text }) : t('被项目结构报价明细引用'),
+        prerequisite: t('请先在对应项目的结构报价中移除该产品明细（或删除对应项目），再删除。'),
+      };
+    }
+    case 'assembly_task': {
+      const text = joinDeleteRefs(refs, (ref) => ref.project_no || '');
+      return {
+        reason: text ? t('被项目装配任务引用：{refs}', { refs: text }) : t('被项目装配任务引用'),
+        prerequisite: t('请先在项目执行 → 装配任务中删除引用该产品的装配记录，或更换箱体产品，再删除。'),
+      };
+    }
+    case 'solution_confirmation': {
+      const text = joinDeleteRefs(refs, (ref) => ref.project_no || '');
+      return {
+        reason: text ? t('被项目方案确认引用：{refs}', { refs: text }) : t('被项目方案确认引用'),
+        prerequisite: t('请先更新项目方案确认，更换为该产品以外的方案（或删除尚未开工的项目），再删除。'),
+      };
+    }
+    case 'survey_cable': {
+      const text = joinDeleteRefs(refs, (ref) => ref.project_no || '');
+      return {
+        reason: text ? t('被项目勘测线缆选型引用：{refs}', { refs: text }) : t('被项目勘测线缆选型引用'),
+        prerequisite: t('请先在项目勘测中修改交流/直流线缆产品，取消对该产品的引用，再删除。'),
+      };
+    }
+    default:
+      return {
+        reason: t('被数据表 {table} 引用（{count} 条）', { table: blocker.table || '-', count }),
+        prerequisite: t('请先清理该表的引用记录后再删除。'),
+      };
+  }
+}
+
+function showDeleteBlocked(name, error, fallbackMessage) {
+  const blockers = error && error.details && Array.isArray(error.details.blockers)
+    ? error.details.blockers : [];
+  deleteBlockedName.value = name || '';
+  deleteBlockedItems.value = blockers.length
+    ? blockers.map(describeDeleteBlocker)
+    : [{ reason: fallbackMessage, prerequisite: '' }];
+  deleteBlockedVisible.value = true;
+}
+
 /** 系统管理员物理删除主数据：产品、服务、产品组合（套餐/服务组合使用各自删除入口）。 */
 async function deleteMasterRow(row) {
   try {
@@ -288,9 +402,11 @@ async function deleteMasterRow(row) {
     else await loadProducts();
     await loadOptions();
   } catch (error) {
-    ElMessage.error(error.code === 'product_in_use'
-      ? t('该数据已被业务单据或主数据引用，不能删除')
-      : (error.message || t('操作失败')));
+    if (error.code === 'product_in_use') {
+      showDeleteBlocked(row.name, error, t('该数据已被业务单据或主数据引用，不能删除'));
+    } else {
+      ElMessage.error(error.message || t('操作失败'));
+    }
   }
 }
 
@@ -523,9 +639,11 @@ async function deletePackage(row) {
     await loadPackages();
     await loadOptions();
   } catch (error) {
-    ElMessage.error(error.code === 'product_in_use'
-      ? t('该套餐已被业务单据引用，不能删除')
-      : (error.message || t('操作失败')));
+    if (error.code === 'product_in_use') {
+      showDeleteBlocked(row.name, error, t('该套餐已被业务单据引用，不能删除'));
+    } else {
+      ElMessage.error(error.message || t('操作失败'));
+    }
   }
 }
 
@@ -1548,6 +1666,18 @@ onMounted(loadOptions);
         <el-button type="primary" @click="saveServicePackage">{{ $t('保存') }}</el-button>
       </template>
     </el-dialog>
+
+    <!-- 物理删除被引用：列出不能删除的原因与前提条件 -->
+    <el-dialog v-model="deleteBlockedVisible" :title="$t('无法删除「{name}」', { name: deleteBlockedName })" width="640px">
+      <div class="delete-blocked-intro">{{ $t('该产品仍被以下数据引用，请先满足前提条件后再删除：') }}</div>
+      <div v-for="(item, index) in deleteBlockedItems" :key="index" class="delete-blocked-item">
+        <div><b>{{ $t('原因：') }}</b>{{ item.reason }}</div>
+        <div v-if="item.prerequisite"><b>{{ $t('前提条件：') }}</b>{{ item.prerequisite }}</div>
+      </div>
+      <template #footer>
+        <el-button type="primary" @click="deleteBlockedVisible = false">{{ $t('知道了') }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1580,6 +1710,9 @@ onMounted(loadOptions);
 .picker-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .picker-actions .el-button { margin-left: 0; }
 :deep(.el-table .picker-selected td) { background: var(--el-color-primary-light-9); }
+.delete-blocked-intro { margin-bottom: 10px; color: #606266; font-size: 13px; }
+.delete-blocked-item { padding: 10px 12px; margin-bottom: 8px; border-radius: 6px; background: var(--el-fill-color-light); font-size: 13px; line-height: 1.7; }
+.delete-blocked-item b { color: #303133; }
 
 @media (max-width: 768px) {
   .picker-filters { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); }

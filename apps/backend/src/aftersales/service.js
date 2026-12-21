@@ -8,6 +8,7 @@ const {
 } = require('../common/http');
 const { storeFilter, assertStore, isAdmin } = require('../common/scope');
 const projectService = require('../project/service');
+const { phoneKeywordCondition } = require('../common/phone');
 
 const MODULE = 'aftersales';
 const ENGINEER_ROLES = ['electrical_engineer', 'structural_engineer', 'construction_captain'];
@@ -78,9 +79,15 @@ async function listRequests(db, query, user) {
   if (query.status) { where.push('r.status = ?'); params.push(query.status); }
   if (query.category) { where.push('r.category = ?'); params.push(query.category); }
   if (query.keyword) {
-    where.push('(r.request_no LIKE ? OR r.customer_name LIKE ? OR r.customer_phone LIKE ?)');
     const like = `%${query.keyword}%`;
-    params.push(like, like, like);
+    const phoneCond = phoneKeywordCondition('r.customer_phone', query.keyword);
+    if (phoneCond) {
+      where.push(`(r.request_no LIKE ? OR r.customer_name LIKE ? OR r.customer_phone LIKE ? OR ${phoneCond.sql})`);
+      params.push(like, like, like, ...phoneCond.params);
+    } else {
+      where.push('(r.request_no LIKE ? OR r.customer_name LIKE ? OR r.customer_phone LIKE ?)');
+      params.push(like, like, like);
+    }
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const order = sortClause(query, {
@@ -224,9 +231,15 @@ async function listCustomerOptions(db, query, user) {
   }
   const keyword = str(query.keyword, { max: 80 });
   if (keyword) {
-    where.push('(c.code LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)');
     const like = `%${keyword}%`;
-    params.push(like, like, like);
+    const phoneCond = phoneKeywordCondition('c.phone', keyword);
+    if (phoneCond) {
+      where.push(`(c.code LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR ${phoneCond.sql})`);
+      params.push(like, like, like, ...phoneCond.params);
+    } else {
+      where.push('(c.code LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)');
+      params.push(like, like, like);
+    }
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const [rows] = await db.query(

@@ -276,6 +276,12 @@ async function deleteLead(ctx) {
   ctx.body = await projectService.deleteLead(ctx.app.db, ctx.params.id, ctx.state.user);
 }
 
+async function syncLeadCustomer(ctx) {
+  ctx.body = await projectService.syncLeadToCustomerProfile(
+    ctx.app.db, ctx.params.id, ctx.state.user
+  );
+}
+
 async function addLeadFollowup(ctx) {
   ctx.body = await projectService.addLeadFollowup(
     ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
@@ -1055,6 +1061,7 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/leads/:id', app.auth, storeTeam, getLeadDetail);
   router.patch('/pv/api/erp/project/leads/:id', app.auth, storeTeam, updateLead);
   router.delete('/pv/api/erp/project/leads/:id', app.auth, storeTeam, deleteLead);
+  router.post('/pv/api/erp/project/leads/:id/sync-customer', app.auth, storeTeam, syncLeadCustomer);
   router.post('/pv/api/erp/project/leads/:id/followups', app.auth, storeTeam, addLeadFollowup);
   router.post('/pv/api/erp/project/leads/:id/convert', app.auth, storeTeam, convertLead);
   router.post('/pv/api/erp/project/leads/:id/qualify', app.auth, storeTeam, qualifyLead);

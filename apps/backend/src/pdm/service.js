@@ -908,6 +908,226 @@ async function setStatus(db, id, status, user) {
   return { id: Number(id), status: next };
 }
 
+// 产品删除阻断：按引用来源归类，并补充可供管理员定位业务数据的摘要信息
+const PRODUCT_DELETE_BLOCKER_KINDS = {
+  'stocks.product_id': 'stock',
+  'stock_movements.product_id': 'stock_movement',
+  'sales_order_items.product_id': 'sales_order',
+  'material_issue_items.product_id': 'material_issue',
+  'product_bom_items.component_product_id': 'bom_component',
+  'supplier_price_requests.product_id': 'supplier_price_request',
+  'electrical_quote_items.product_id': 'electrical_quote',
+  'structural_quote_items.product_id': 'structural_quote',
+  'project_assembly_tasks.box_product_id': 'assembly_task',
+  'project_solution_confirmations.product_id': 'solution_confirmation',
+  'surveys.ac_cable_product_id': 'survey_cable',
+  'surveys.dc_cable_product_id': 'survey_cable',
+};
+
+const PRODUCT_DELETE_BLOCKER_INFO = {
+  async stock(db, id) {
+    const [rows] = await db.query(
+      `SELECT s.qty, s.store_id, st.name AS store_name, p.unit
+       FROM stocks s
+       LEFT JOIN stores st ON st.id = s.store_id
+       LEFT JOIN products p ON p.id = s.product_id
+       WHERE s.product_id = ? ORDER BY s.id`,
+      [id]
+    );
+    return {
+      count: rows.length,
+      refs: rows.map((row) => ({
+        store: row.store_name || `#${row.store_id}`,
+        qty: Number(row.qty) || 0,
+        unit: row.unit || '',
+      })),
+    };
+  },
+  async stock_movement(db, id) {
+    const [rows] = await db.query(
+      `SELECT COALESCE(st.name, CONCAT('#', m.store_id)) AS store, COUNT(*) AS total
+       FROM stock_movements m
+       LEFT JOIN stores st ON st.id = m.store_id
+       WHERE m.product_id = ?
+       GROUP BY m.store_id, st.name ORDER BY total DESC`,
+      [id]
+    );
+    return {
+      count: rows.reduce((sum, row) => sum + Number(row.total || 0), 0),
+      refs: rows.slice(0, 5).map((row) => ({ store: row.store, count: Number(row.total) || 0 })),
+    };
+  },
+  async sales_order(db, id) {
+    const [[{ total }]] = await db.query(
+      'SELECT COUNT(DISTINCT order_id) AS total FROM sales_order_items WHERE product_id = ?', [id]
+    );
+    const [rows] = await db.query(
+      `SELECT DISTINCT o.id, o.order_no
+       FROM sales_order_items i JOIN sales_orders o ON o.id = i.order_id
+       WHERE i.product_id = ? ORDER BY o.id DESC LIMIT 5`,
+      [id]
+    );
+    return { count: Number(total) || 0, refs: rows.map((row) => ({ order_no: row.order_no })) };
+  },
+  async material_issue(db, id) {
+    const [[{ total }]] = await db.query(
+      'SELECT COUNT(DISTINCT issue_id) AS total FROM material_issue_items WHERE product_id = ?', [id]
+    );
+    const [rows] = await db.query(
+      `SELECT DISTINCT mi.id, mi.issue_no, mi.status
+       FROM material_issue_items i JOIN material_issues mi ON mi.id = i.issue_id
+       WHERE i.product_id = ? ORDER BY mi.id DESC LIMIT 5`,
+      [id]
+    );
+    return {
+      count: Number(total) || 0,
+      refs: rows.map((row) => ({ issue_no: row.issue_no, status: row.status })),
+    };
+  },
+  async bom_component(db, id) {
+    const [[{ total }]] = await db.query(
+      'SELECT COUNT(DISTINCT parent_product_id) AS total FROM product_bom_items WHERE component_product_id = ?',
+      [id]
+    );
+    const [rows] = await db.query(
+      `SELECT DISTINCT p.id, p.code, p.name, p.product_type
+       FROM product_bom_items b JOIN products p ON p.id = b.parent_product_id
+       WHERE b.component_product_id = ? ORDER BY p.id DESC LIMIT 5`,
+      [id]
+    );
+    return {
+      count: Number(total) || 0,
+      refs: rows.map((row) => ({ code: row.code, name: row.name, product_type: row.product_type })),
+    };
+  },
+  async supplier_price_request(db, id) {
+    const [[{ total }]] = await db.query(
+      'SELECT COUNT(*) AS total FROM supplier_price_requests WHERE product_id = ?', [id]
+    );
+    return { count: Number(total) || 0, refs: [] };
+  },
+  async electrical_quote(db, id) {
+    const [[{ total }]] = await db.query(
+      `SELECT COUNT(DISTINCT p.id) AS total
+       FROM electrical_quote_items i
+       JOIN electrical_quotes q ON q.id = i.electrical_quote_id
+       JOIN projects p ON p.id = q.project_id
+       WHERE i.product_id = ?`,
+      [id]
+    );
+    const [rows] = await db.query(
+      `SELECT DISTINCT p.id, p.project_no
+       FROM electrical_quote_items i
+       JOIN electrical_quotes q ON q.id = i.electrical_quote_id
+       JOIN projects p ON p.id = q.project_id
+       WHERE i.product_id = ? ORDER BY p.id DESC LIMIT 5`,
+      [id]
+    );
+    return { count: Number(total) || 0, refs: rows.map((row) => ({ project_no: row.project_no })) };
+  },
+  async structural_quote(db, id) {
+    const [[{ total }]] = await db.query(
+      `SELECT COUNT(DISTINCT p.id) AS total
+       FROM structural_quote_items i
+       JOIN structural_quotes q ON q.id = i.structural_quote_id
+       JOIN projects p ON p.id = q.project_id
+       WHERE i.product_id = ?`,
+      [id]
+    );
+    const [rows] = await db.query(
+      `SELECT DISTINCT p.id, p.project_no
+       FROM structural_quote_items i
+       JOIN structural_quotes q ON q.id = i.structural_quote_id
+       JOIN projects p ON p.id = q.project_id
+       WHERE i.product_id = ? ORDER BY p.id DESC LIMIT 5`,
+      [id]
+    );
+    return { count: Number(total) || 0, refs: rows.map((row) => ({ project_no: row.project_no })) };
+  },
+  async assembly_task(db, id) {
+    const [[{ total }]] = await db.query(
+      `SELECT COUNT(DISTINCT p.id) AS total
+       FROM project_assembly_tasks t JOIN projects p ON p.id = t.project_id
+       WHERE t.box_product_id = ?`,
+      [id]
+    );
+    const [rows] = await db.query(
+      `SELECT DISTINCT p.id, p.project_no
+       FROM project_assembly_tasks t JOIN projects p ON p.id = t.project_id
+       WHERE t.box_product_id = ? ORDER BY p.id DESC LIMIT 5`,
+      [id]
+    );
+    return { count: Number(total) || 0, refs: rows.map((row) => ({ project_no: row.project_no })) };
+  },
+  async solution_confirmation(db, id) {
+    const [[{ total }]] = await db.query(
+      `SELECT COUNT(DISTINCT p.id) AS total
+       FROM project_solution_confirmations c JOIN projects p ON p.id = c.project_id
+       WHERE c.product_id = ?`,
+      [id]
+    );
+    const [rows] = await db.query(
+      `SELECT DISTINCT p.id, p.project_no
+       FROM project_solution_confirmations c JOIN projects p ON p.id = c.project_id
+       WHERE c.product_id = ? ORDER BY p.id DESC LIMIT 5`,
+      [id]
+    );
+    return { count: Number(total) || 0, refs: rows.map((row) => ({ project_no: row.project_no })) };
+  },
+  async survey_cable(db, id) {
+    const [[{ total }]] = await db.query(
+      `SELECT COUNT(DISTINCT p.id) AS total
+       FROM surveys s JOIN projects p ON p.id = s.project_id
+       WHERE s.ac_cable_product_id = ? OR s.dc_cable_product_id = ?`,
+      [id, id]
+    );
+    const [rows] = await db.query(
+      `SELECT DISTINCT p.id, p.project_no
+       FROM surveys s JOIN projects p ON p.id = s.project_id
+       WHERE s.ac_cable_product_id = ? OR s.dc_cable_product_id = ?
+       ORDER BY p.id DESC LIMIT 5`,
+      [id, id]
+    );
+    return { count: Number(total) || 0, refs: rows.map((row) => ({ project_no: row.project_no })) };
+  },
+};
+
+/**
+ * 扫描库内所有业务表对产品的引用，返回带业务摘要的阻断项：
+ * [{ table, column, kind, count, refs }]，供前端展示不能删除的原因与前提条件。
+ */
+async function collectProductDeleteBlockers(db, id) {
+  const [columns] = await db.query(
+    `SELECT table_name AS tbl, column_name AS col
+     FROM information_schema.columns
+     WHERE table_schema = DATABASE() AND column_name LIKE '%product_id'`
+  );
+  const ownBomColumn = 'product_bom_items.parent_product_id';
+  const blockers = [];
+  const resolvedKinds = new Set();
+  for (const { tbl, col } of columns) {
+    if (`${tbl}.${col}` === ownBomColumn) continue;
+    // 上架申请随套餐一并删除，不作为引用阻断
+    if (tbl === 'package_publish_requests') continue;
+    const kind = PRODUCT_DELETE_BLOCKER_KINDS[`${tbl}.${col}`] || null;
+    if (kind && resolvedKinds.has(kind)) continue;
+    const [[{ total }]] = await db.query(
+      `SELECT COUNT(*) AS total FROM \`${tbl}\` WHERE \`${col}\` = ?`, [id]
+    );
+    if (!Number(total)) continue;
+    if (kind) {
+      resolvedKinds.add(kind);
+      const info = await PRODUCT_DELETE_BLOCKER_INFO[kind](db, id);
+      if (info && info.count > 0) {
+        blockers.push({ table: tbl, column: col, kind, count: info.count, refs: info.refs || [] });
+      }
+    } else {
+      blockers.push({ table: tbl, column: col, kind: 'generic', count: Number(total), refs: [] });
+    }
+  }
+  return blockers;
+}
+
 /**
  * 物理删除产品（系统管理员可删任意产品；创建者可删本人套餐）：先扫描库内所有业务表对产品的引用。
  * 已被销售、库存、领料、报价等单据引用的产品禁止删除，避免台账追溯断链；
@@ -918,23 +1138,13 @@ async function deleteProduct(db, id, user) {
   if (!canDeleteProduct(user, product)) fail('product_delete_forbidden', 403);
   const actor = { id: user && user.id, name: user && user.name };
 
-  const [columns] = await db.query(
-    `SELECT table_name AS tbl, column_name AS col
-     FROM information_schema.columns
-     WHERE table_schema = DATABASE() AND column_name LIKE '%product_id'`
-  );
-  const ownBomColumn = 'product_bom_items.parent_product_id';
-  const blockers = [];
-  for (const { tbl, col } of columns) {
-    if (`${tbl}.${col}` === ownBomColumn) continue;
-    // 上架申请随套餐一并删除，不作为引用阻断
-    if (tbl === 'package_publish_requests') continue;
-    const [[{ total }]] = await db.query(
-      `SELECT COUNT(*) AS total FROM \`${tbl}\` WHERE \`${col}\` = ?`, [id]
-    );
-    if (Number(total) > 0) blockers.push(tbl);
+  const blockers = await collectProductDeleteBlockers(db, id);
+  if (blockers.length) {
+    fail('product_in_use', 409, {
+      tables: [...new Set(blockers.map((item) => item.table))],
+      blockers,
+    });
   }
-  if (blockers.length) fail('product_in_use', 409, { tables: [...new Set(blockers)] });
 
   await withTransaction(db, async (conn) => {
     await conn.query('DELETE FROM product_bom_items WHERE parent_product_id = ?', [id]);

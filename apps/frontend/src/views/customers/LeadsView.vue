@@ -383,6 +383,34 @@ async function submitQualify() {
   }
 }
 
+const syncingId = ref(null);
+
+async function syncCustomer(row) {
+  if (syncingId.value) return;
+  syncingId.value = row.id;
+  try {
+    const result = await post(`/project/leads/${row.id}/sync-customer`);
+    const name = result?.customer_name || row.contact_name || '';
+    const code = result?.customer_code || '';
+    if (result?.action === 'created') {
+      ElMessage.success(t('已同步并新建客户档案「{name}」（{code}）', { name, code }));
+    } else if (result?.action === 'updated') {
+      ElMessage.success(t('已同步客户档案「{name}」（{code}），补齐缺失信息', { name, code }));
+    } else {
+      ElMessage.success(t('客户档案「{name}」（{code}）信息已完整，无需更新', { name, code }));
+    }
+    await load();
+  } catch (error) {
+    ElMessage.error(
+      error.code === 'customer_phone_exists'
+        ? t('该手机号已存在客户档案，无法新建')
+        : (error.message || t('同步失败')),
+    );
+  } finally {
+    syncingId.value = null;
+  }
+}
+
 async function removeLead(row) {
   try {
     await ElMessageBox.confirm(
@@ -625,9 +653,13 @@ onMounted(async () => {
       </el-table-column>
       <el-table-column prop="created_by_name" :label="$t('创建人')" width="110" />
       <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
-      <el-table-column :label="$t('操作')" width="300" class-name="col-actions" fixed="right">
+      <el-table-column :label="$t('操作')" width="370" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('详情') }}</el-button>
+          <el-button
+            v-if="canWriteRow(row)"
+            size="small" text type="info" :loading="syncingId === row.id" @click="syncCustomer(row)"
+          >{{ $t('同步') }}</el-button>
           <el-button
             v-if="!row.owner_user_id && !row.pending_claim_request_id
               && !['qualified', 'lost_lead', 'disqualified'].includes(row.status)

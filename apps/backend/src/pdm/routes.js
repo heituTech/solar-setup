@@ -50,7 +50,7 @@ async function exportPackagePdf(ctx) {
   const detail = await service.getProduct(ctx.app.db, ctx.params.id, ctx.state.user);
   if (detail.product_type !== 'package') notFound('package_not_found');
   const lang = String(ctx.query.lang || 'zh').toLowerCase();
-  const { filePath, size, filename } = buildPackagePdfFile(detail, lang);
+  const { filePath, size, filename } = await buildPackagePdfFile(detail, lang);
   ctx.status = 200;
   ctx.type = 'application/pdf';
   ctx.set('Content-Disposition', `attachment; filename="${filename}"`);

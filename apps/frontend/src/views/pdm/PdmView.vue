@@ -1331,15 +1331,21 @@ onMounted(loadOptions);
               <template #default="{ row }">
                 <div>{{ row.component_name }}</div>
                 <div v-for="(member, memberIndex) in (row.members || [])" :key="memberIndex" class="muted">
-                  {{ $t('包含组件') }}：{{ member.component_name }} ×
-                  {{ Number(member.qty || 0) * Number(row.qty || 0) }}{{ member.component_unit }}（{{ $t('单价') }}
-                  {{ money(member.component_sale_price) }}，{{ $t('小计') }}
-                  {{ money(Number(member.component_sale_price || 0) * Number(member.qty || 0) * Number(row.qty || 0)) }}）
+                  {{ $t('包含组件：{name} × {qty}{unit}（单价 {price}，小计 {subtotal}）', {
+                    name: member.component_name,
+                    qty: Number(member.qty || 0) * Number(row.qty || 0),
+                    unit: member.component_unit || '',
+                    price: money(member.component_sale_price),
+                    subtotal: money(Number(member.component_sale_price || 0) * Number(member.qty || 0) * Number(row.qty || 0)),
+                  }) }}
                 </div>
                 <div v-for="(service, serviceIndex) in (row.service_members || [])" :key="`s-${serviceIndex}`" class="muted">
-                  {{ $t('包含服务') }}：{{ service.product_name }} ×
-                  {{ Number(service.qty || 0) * Number(row.qty || 0) }}（{{ $t('服务单价') }}
-                  {{ money(service.unit_price) }}{{ service.pricing_mode === 'ratio' ? `，${$t('按比例计算')}` : '' }}）
+                  {{ $t('包含服务：{name} × {qty}（服务单价 {price}{ratio}）', {
+                    name: service.product_name,
+                    qty: Number(service.qty || 0) * Number(row.qty || 0),
+                    price: money(service.unit_price),
+                    ratio: service.pricing_mode === 'ratio' ? $t('，按比例计算') : '',
+                  }) }}
                 </div>
               </template>
             </el-table-column>

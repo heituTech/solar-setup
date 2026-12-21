@@ -70,7 +70,35 @@ const TEXT = {
     serviceMember: (name, qty, unit, price, subtotal, ratio) =>
       `Included service: ${name} x ${qty}${unit ? ` ${unit}` : ''} (Service price ${price}${ratio ? ', by ratio' : ''}, Subtotal ${subtotal})`,
   },
+  km: {
+    title: 'ព័ត៌មានលម្អិតកញ្ចប់',
+    continued: 'ព័ត៌មានលម្អិតកញ្ចប់ (បន្ត)',
+    code: 'លេខកូដកញ្ចប់',
+    name: 'ឈ្មោះកញ្ចប់',
+    status: 'ស្ថានភាព',
+    createdBy: 'អ្នកបង្កើត',
+    createdAt: 'ពេលបង្កើត',
+    spec: 'ការពិពណ៌នា',
+    empty: 'កញ្ចប់នេះមិនមានគ្រឿងបន្លាស់ទេ',
+    subtotal: 'សរុបរង',
+    total: 'តម្លៃលក់សរុប',
+    page: (n, total) => `ទំព័រ ${n} / ${total}`,
+    statusLabels: { draft: 'សាកល្បង', on_sale: 'កំពុងលក់', void: 'លុបចោល' },
+    groups: { product: 'ផលិតផល', combination: 'ការផ្សំផលិតផល', service: 'សេវាកម្ម', service_package: 'កញ្ចប់សេវាកម្ម' },
+    cols: { code: 'លេខកូដគ្រឿងបន្លាស់', name: 'ឈ្មោះគ្រឿងបន្លាស់', qty: 'បរិមាណ', unit: 'ឯកតា', price: 'តម្លៃលក់គ្រឿងបន្លាស់', subtotal: 'សរុបរង' },
+    comboMember: (name, qty, unit, price, subtotal) =>
+      `គ្រឿងបន្លាស់រួមបញ្ចូល៖ ${name} × ${qty}${unit ? ` ${unit}` : ''} (តម្លៃឯកតា ${price}, សរុបរង ${subtotal})`,
+    serviceMember: (name, qty, unit, price, subtotal, ratio) =>
+      `សេវាកម្មរួមបញ្ចូល៖ ${name} × ${qty}${unit ? ` ${unit}` : ''} (តម្លៃសេវាកម្ម ${price}${ratio ? ', គណនាតាមសមាមាត្រ' : ''}, សរុបរង ${subtotal})`,
+  },
 };
+
+function resolveLang(lang) {
+  const code = String(lang || 'zh').toLowerCase();
+  if (code.startsWith('km')) return 'km';
+  if (code.startsWith('en')) return 'en';
+  return 'zh';
+}
 
 // Helvetica 32-126 字符宽度（千分之一字号）
 const ASCII_WIDTHS = [
@@ -325,8 +353,9 @@ function rowHeightOf(cells) {
 }
 
 function layoutPackage(detail, lang) {
-  const isZh = String(lang || '').toLowerCase().startsWith('zh');
-  const L = isZh ? TEXT.zh : TEXT.en;
+  const resolved = resolveLang(lang);
+  const isZh = resolved === 'zh';
+  const L = TEXT[resolved] || TEXT.zh;
   const pages = [];
   let ops = [];
   let y = MARGIN;
@@ -414,9 +443,9 @@ function layoutPackage(detail, lang) {
   y += 12;
 
   // 套餐基本信息
-  const packageName = isZh
-    ? (detail.name || detail.name_en || '-')
-    : (detail.name_en || detail.name || '-');
+  const packageName = resolved === 'km'
+    ? (detail.name_km || detail.name_en || detail.name || '-')
+    : (isZh ? (detail.name || detail.name_en || '-') : (detail.name_en || detail.name || '-'));
   const metaRows = [
     [L.code, detail.code || '-'],
     [L.name, packageName],
@@ -575,11 +604,280 @@ function safeFilePart(value) {
   return normalizeText(value).replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 60) || 'package';
 }
 
+const KHMER_FONT_PATH = path.join(__dirname, 'fonts', 'NotoSansKhmer-Regular.ttf');
+
+// 高棉文需要嵌入 Khmer 字体并做 OpenType 整形，使用 pdfkit（内部 fontkit）生成
+function writeKhmerPdf(filePath, detail) {
+  const PDFDocument = require('pdfkit');
+  const L = TEXT.km;
+  const contentW = CONTENT_W;
+  const bottom = BOTTOM;
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({
+      size: 'A4',
+      margins: { top: MARGIN, left: MARGIN, right: MARGIN, bottom: 0 },
+      bufferPages: true,
+      info: { Title: L.title },
+    });
+    const stream = fs.createWriteStream(filePath);
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    stream.on('finish', () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    });
+    stream.on('error', fail);
+    doc.on('error', fail);
+    doc.pipe(stream);
+    doc.registerFont('km', KHMER_FONT_PATH);
+    const font = (size, color = '#1f1f1f') => doc.font('km').fontSize(size).fillColor(color);
+    const stroke = (color, width) => doc.strokeColor(color).lineWidth(width);
+    let y = MARGIN;
+
+    const drawRunningHeader = () => {
+      font(11, '#2e527a');
+      doc.text(L.continued, MARGIN, y, { lineBreak: false });
+      y += 18;
+      stroke('#ccd6e0', 0.5).moveTo(MARGIN, y).lineTo(PAGE_W - MARGIN, y).stroke();
+      y += 8;
+    };
+
+    const drawTableHeader = () => {
+      doc.save().rect(MARGIN, y, contentW, 20).fill('#dee8f2').restore();
+      let x = MARGIN;
+      for (const col of COLUMNS) {
+        font(9, '#26384f');
+        doc.text(L.cols[col.key], x + 5, y + 6, {
+          width: col.width - 10, align: col.align, lineBreak: false,
+        });
+        x += col.width;
+      }
+      stroke('#b3bfd1', 0.6).moveTo(MARGIN, y + 20).lineTo(MARGIN + contentW, y + 20).stroke();
+      y += 20;
+    };
+
+    const drawGroupTitle = (group) => {
+      doc.save().rect(MARGIN, y, contentW, 20).fill('#edf2fa').restore();
+      font(10.5, '#1f4775');
+      doc.text(`${L.groups[group.key]} (${group.lines.length})`, MARGIN + 6, y + 5, { lineBreak: false });
+      y += 20;
+      drawTableHeader();
+    };
+
+    const drawMeta = (label, value) => {
+      const labelWidth = 82;
+      const valueWidth = contentW - labelWidth - 8;
+      const textValue = String(value === null || value === undefined || value === '' ? '-' : value);
+      font(9.5);
+      const rowHeight = Math.max(16, doc.heightOfString(textValue, { width: valueWidth }) + 4);
+      if (y + rowHeight > bottom) {
+        doc.addPage();
+        y = MARGIN;
+        drawRunningHeader();
+      }
+      font(9.5, '#474747');
+      doc.text(label, MARGIN, y + 3, { width: labelWidth - 6, lineBreak: false });
+      font(9.5, '#1f1f1f');
+      doc.text(textValue, MARGIN + labelWidth, y + 3, { width: valueWidth });
+      y += rowHeight;
+    };
+
+    const buildRow = (line) => {
+      const qty = Number(line.qty) || 0;
+      const unitPrice = Number(line.component_sale_price ?? line.unit_price ?? 0) || 0;
+      const amount = line.amount !== undefined ? Number(line.amount) || 0 : unitPrice * qty;
+      const codeText = String(line.component_code || '-');
+      const nameParts = [{
+        text: String(line.component_name || '-'), size: 9.5, color: '#1f1f1f', indent: 0,
+      }];
+      for (const member of line.component_members || []) {
+        const memberQty = (Number(member.qty) || 1) * qty;
+        const memberPrice = Number(member.unit_price) || 0;
+        nameParts.push({
+          text: L.comboMember(
+            member.product_name || '-', formatQty(memberQty), member.unit || '',
+            formatMoney(memberPrice), formatMoney(memberPrice * memberQty)
+          ),
+          size: 8, color: '#6b6b6b', indent: 8,
+        });
+      }
+      for (const service of line.service_members || []) {
+        const serviceQty = (Number(service.qty) || 1) * qty;
+        const servicePrice = Number(service.unit_price) || 0;
+        nameParts.push({
+          text: L.serviceMember(
+            service.product_name || '-', formatQty(serviceQty), '',
+            formatMoney(servicePrice), formatMoney(servicePrice * serviceQty),
+            service.pricing_mode === 'ratio'
+          ),
+          size: 8, color: '#6b6b6b', indent: 8,
+        });
+      }
+      const codeWidth = COLUMNS[0].width - 10;
+      const nameWidth = COLUMNS[1].width - 10;
+      font(8.5);
+      const codeHeight = doc.heightOfString(codeText, { width: codeWidth });
+      let nameHeight = 0;
+      for (const part of nameParts) {
+        font(part.size);
+        part.height = doc.heightOfString(part.text, { width: nameWidth - part.indent });
+        nameHeight += part.height + 1;
+      }
+      return {
+        codeText, nameParts, codeWidth, nameWidth,
+        qty: formatQty(qty),
+        unit: line.component_unit || '',
+        price: formatMoney(unitPrice),
+        subtotal: formatMoney(amount),
+        rowHeight: Math.max(20, Math.max(codeHeight, nameHeight) + 8),
+      };
+    };
+
+    const drawRow = (row, group) => {
+      if (y + row.rowHeight > bottom) {
+        doc.addPage();
+        y = MARGIN;
+        drawRunningHeader();
+        drawGroupTitle(group);
+      }
+      const rowY = y;
+      const height = row.rowHeight;
+      font(8.5, '#404040');
+      doc.text(row.codeText, MARGIN + 5, rowY + 6, { width: row.codeWidth });
+      const nameX = MARGIN + COLUMNS[0].width + 5;
+      let lineY = rowY + 6;
+      for (const part of row.nameParts) {
+        font(part.size, part.color);
+        doc.text(part.text, nameX + part.indent, lineY, {
+          width: row.nameWidth - part.indent,
+        });
+        lineY += part.height + 1;
+      }
+      const centerY = rowY + height / 2 - 4;
+      let x = MARGIN + COLUMNS[0].width + COLUMNS[1].width;
+      const cells = [
+        { text: row.qty, col: COLUMNS[2] },
+        { text: row.unit, col: COLUMNS[3] },
+        { text: row.price, col: COLUMNS[4] },
+        { text: row.subtotal, col: COLUMNS[5] },
+      ];
+      for (const cell of cells) {
+        font(9, '#1f1f1f');
+        doc.text(cell.text, x + 5, centerY, {
+          width: cell.col.width - 10, align: cell.col.align, lineBreak: false,
+        });
+        x += cell.col.width;
+      }
+      let gx = MARGIN;
+      for (const col of COLUMNS) {
+        stroke('#dbe0e8', 0.4).moveTo(gx, rowY).lineTo(gx, rowY + height).stroke();
+        gx += col.width;
+      }
+      stroke('#dbe0e8', 0.4).moveTo(MARGIN + contentW, rowY).lineTo(MARGIN + contentW, rowY + height).stroke();
+      stroke('#c8d2dc', 0.5).moveTo(MARGIN, rowY + height).lineTo(MARGIN + contentW, rowY + height).stroke();
+      y = rowY + height;
+    };
+
+    try {
+      font(18, '#1a385f');
+      doc.text(L.title, MARGIN, y + 8, { lineBreak: false });
+      y += 30;
+      stroke('#336699', 1.1).moveTo(MARGIN, y).lineTo(PAGE_W - MARGIN, y).stroke();
+      y += 12;
+
+      const packageName = detail.name_km || detail.name_en || detail.name || '-';
+      const metaRows = [
+        [L.code, detail.code || '-'],
+        [L.name, packageName],
+        [L.status, L.statusLabels[detail.package_status] || detail.package_status || '-'],
+        [L.createdBy, detail.created_by_name || '-'],
+        [L.createdAt, formatDate(detail.created_at)],
+        [L.spec, detail.spec || '-'],
+      ];
+      for (const [label, value] of metaRows) drawMeta(label, value);
+      y += 6;
+
+      const components = Array.isArray(detail.components) ? detail.components : [];
+      const groupOrder = ['product', 'combination', 'service', 'service_package'];
+      const groups = groupOrder
+        .map((key) => ({
+          key,
+          lines: components.filter((line) => groupKeyOf(line) === key),
+        }))
+        .filter((group) => group.lines.length);
+      if (!groups.length) {
+        font(10, '#737373');
+        doc.text(L.empty, MARGIN, y + 8, { lineBreak: false });
+        y += 28;
+      }
+      for (const group of groups) {
+        if (y + 86 > bottom) {
+          doc.addPage();
+          y = MARGIN;
+          drawRunningHeader();
+        }
+        drawGroupTitle(group);
+        for (const line of group.lines) drawRow(buildRow(line), group);
+        y += 10;
+      }
+
+      if (y + 66 > bottom) {
+        doc.addPage();
+        y = MARGIN;
+        drawRunningHeader();
+      }
+      const subtotal = round2(components.reduce((sum, line) => {
+        const price = Number(line.component_sale_price ?? line.unit_price ?? 0) || 0;
+        const amount = line.amount !== undefined ? Number(line.amount) || 0 : price * (Number(line.qty) || 0);
+        return sum + amount;
+      }, 0));
+      const total = detail.sale_price !== undefined && detail.sale_price !== null
+        ? round2(detail.sale_price)
+        : subtotal;
+      const boxWidth = 250;
+      const boxX = PAGE_W - MARGIN - boxWidth;
+      y += 4;
+      doc.save().rect(boxX, y, boxWidth, 48).fill('#f2f7ff').restore();
+      font(9.5, '#4d4d4d');
+      doc.text(L.subtotal, boxX + 10, y + 12, { lineBreak: false });
+      doc.text(formatMoney(subtotal), boxX + 10, y + 12, {
+        width: boxWidth - 20, align: 'right', lineBreak: false,
+      });
+      stroke('#d1dbe8', 0.5).moveTo(boxX + 10, y + 25).lineTo(boxX + boxWidth - 10, y + 25).stroke();
+      font(11, '#0f3866');
+      doc.text(L.total, boxX + 10, y + 32, { lineBreak: false });
+      font(12.5, '#0d406f');
+      doc.text(formatMoney(total), boxX + 10, y + 31, {
+        width: boxWidth - 20, align: 'right', lineBreak: false,
+      });
+      y += 48;
+
+      const range = doc.bufferedPageRange();
+      for (let index = 0; index < range.count; index += 1) {
+        doc.switchToPage(range.start + index);
+        font(8, '#808080');
+        doc.text(L.page(index + 1, range.count), MARGIN, PAGE_H - 34, {
+          width: contentW, align: 'center', lineBreak: false,
+        });
+      }
+      doc.end();
+    } catch (error) {
+      fail(error);
+    }
+  });
+}
+
 /**
  * 生成套餐明细 PDF 临时文件。
- * @returns {{ filePath: string, size: number, filename: string }}
+ * @returns {Promise<{ filePath: string, size: number, filename: string }>}
  */
-function buildPackagePdfFile(detail, lang = 'zh') {
+async function buildPackagePdfFile(detail, lang = 'zh') {
+  const resolved = resolveLang(lang);
   const dir = path.join(os.tmpdir(), 'solar-erp-pdf');
   fs.mkdirSync(dir, { recursive: true });
   const filename = `package-${safeFilePart(detail.code || detail.id)}.pdf`;
@@ -588,8 +886,13 @@ function buildPackagePdfFile(detail, lang = 'zh') {
     `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.pdf`
   );
   try {
-    const pages = layoutPackage(detail, lang);
-    const size = writePdf(filePath, pages);
+    if (resolved === 'km') {
+      await writeKhmerPdf(filePath, detail);
+    } else {
+      const pages = layoutPackage(detail, resolved);
+      writePdf(filePath, pages);
+    }
+    const size = fs.statSync(filePath).size;
     return { filePath, size, filename };
   } catch (error) {
     try { fs.unlinkSync(filePath); } catch { /* ignore */ }

@@ -114,7 +114,9 @@ function updateActionVisibility() {
   if (container) container.classList.toggle('scroll-table--no-actions', !hasActions);
   // Element Plus 通过 col 的 width 控制列宽，给操作列 col 加标记后由 CSS 整列隐藏
   root.querySelectorAll('colgroup > col').forEach((col) => {
-    if (actionIds.has(col.getAttribute('name'))) col.classList.toggle('action-col-hidden', !hasActions);
+    if (!actionIds.has(col.getAttribute('name'))) return;
+    col.classList.toggle('action-col-hidden', !hasActions);
+    col.classList.add('action-col-mobile-hidden');
   });
   // 仅靠 CSS 隐藏列时，表格布局仍按原宽度为操作列留白；无操作时把列宽归零，
   // 让其余数据列自动铺满右侧。有操作时由 fitActionColumns 重新计算宽度。
@@ -263,18 +265,20 @@ function fitActionColumns() {
   const root = table.$el;
   if (!root) return;
   syncActionFolding();
-  let width;
   if (isMobile.value) {
-    // 手机端操作列折叠只显示 ⋯，但列宽需保证表头「操作 / Action」完整显示
-    width = 56;
-    const headerCell = root.querySelector('th.col-actions .cell');
-    if (headerCell) {
-      const style = getComputedStyle(headerCell);
-      const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-      const headerWidth = measureText((headerCell.textContent || '').trim(), headerCell) + padding;
-      width = Math.max(width, Math.ceil(headerWidth) + 4);
-    }
-  } else {
+    // 手机端操作列直接隐藏，点击整行弹出底部操作面板
+    let phoneChanged = false;
+    targets.forEach((column) => {
+      if (Number(column.width) !== 0) {
+        column.width = 0;
+        phoneChanged = true;
+      }
+    });
+    if (phoneChanged) table.doLayout();
+    return;
+  }
+  let width;
+  {
     let maxWidth = 0;
     root.querySelectorAll('td.col-actions .cell').forEach((cell) => {
       maxWidth = Math.max(maxWidth, actionCellWidth(cell));
@@ -372,17 +376,24 @@ function openActionSheet(cell) {
 
 function onTableClick(event) {
   if (!isMobile.value) return;
-  const cell = event.target.closest('td.col-actions');
-  if (!cell) return;
-  // 点了面板里的操作按钮后自动收起
-  if (event.target.closest('.el-button')) {
-    setTimeout(closeActionSheet, 0);
+  const cellInActions = event.target.closest('td.col-actions');
+  if (cellInActions) {
+    // 兼容操作列仍可点击的场景
+    if (event.target.closest('.el-button')) {
+      setTimeout(closeActionSheet, 0);
+      return;
+    }
+    if (cellInActions === openActionCell) return;
+    if (cellInActions.classList.contains(emptyCellClass)) return;
+    openActionSheet(cellInActions);
     return;
   }
-  // 正在展开的面板内部点击不切换，避免点空白处误关
-  if (cell === openActionCell) return;
-  // 空操作格（当前行没有可操作内容）不弹面板
-  if (cell.classList.contains(emptyCellClass)) return;
+  // 手机端点击数据列中的可交互控件时不拦截
+  if (event.target.closest('button, a, input, textarea, select, .el-switch, .el-checkbox, .el-radio, .el-dropdown, .el-link')) return;
+  const row = event.target.closest('tr.el-table__row');
+  if (!row || !tableRef.value?.$el?.contains(row)) return;
+  const cell = row.querySelector('td.col-actions');
+  if (!cell || cell.classList.contains(emptyCellClass) || cell === openActionCell) return;
   openActionSheet(cell);
 }
 

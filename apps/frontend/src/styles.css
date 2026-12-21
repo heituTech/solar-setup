@@ -156,31 +156,13 @@ td.col-actions .el-button { flex-shrink: 0; white-space: nowrap; vertical-align:
     font-size: 14px;
   }
   .row-actions .el-button { margin-left: 0; }
-  /* 手机端操作列折叠：默认只显示 ⋯，点击整格弹出底部操作面板 */
-  td.col-actions .cell {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 32px;
-    padding: 4px 0 !important;
-  }
-  /* 折叠态隐藏单元格内所有操作内容（兼容直接放按钮和 .row-actions 包裹两种结构） */
-  td.col-actions .cell > * {
+  /* 手机端操作列直接隐藏：点击整行弹出底部操作面板，操作入口不占用表格宽度 */
+  th.col-actions,
+  td.col-actions {
     display: none !important;
   }
-  td.col-actions .cell::after {
-    content: '⋯';
-    font-size: 20px;
-    line-height: 1;
-    letter-spacing: 1px;
-    color: var(--el-text-color-secondary);
-  }
-  td.col-actions.action-open .cell::after {
-    content: '';
-  }
-  /* 当前行没有可操作内容时不显示折叠标记 */
-  td.col-actions.action-empty .cell::after {
-    content: '';
+  col.action-col-mobile-hidden {
+    visibility: collapse;
   }
   /* 底部操作面板挂在 body 上，按视口定位，避免被表格祖先定位影响 */
   /* 所有查询列表页共用：点击操作列的 ⋯ 后弹出，按钮加高、加间隔，避免手机误触 */

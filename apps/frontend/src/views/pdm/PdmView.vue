@@ -270,6 +270,27 @@ async function saveProduct() {
   }
 }
 
+/** 系统管理员物理删除主数据：产品、服务、产品组合（套餐/服务组合使用各自删除入口）。 */
+async function deleteMasterRow(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认永久删除「{name}」？删除后不可恢复。', { name: row.name }), t('删除'),
+      { confirmButtonText: t('删除'), cancelButtonText: t('取消'), type: 'error' }
+    );
+  } catch { return; }
+  try {
+    await del(`/pdm/products/${row.id}`);
+    ElMessage.success(t('已删除'));
+    if (active.value === 'combinations') await loadCombos();
+    else await loadProducts();
+    await loadOptions();
+  } catch (error) {
+    ElMessage.error(error.code === 'product_in_use'
+      ? t('该数据已被业务单据或主数据引用，不能删除')
+      : (error.message || t('操作失败')));
+  }
+}
+
 async function toggleProduct(row) {
   const next = row.status === 'active' ? 'inactive' : 'active';
   try {
@@ -877,12 +898,13 @@ onMounted(loadOptions);
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="canMaintain" :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
+        <el-table-column v-if="canMaintain" :label="$t('操作')" width="220" class-name="col-actions" fixed="right">
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="openProductEdit(row)">{{ $t('编辑') }}</el-button>
             <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="toggleProduct(row)">
               {{ row.status === 'active' ? $t('停用') : $t('启用') }}
             </el-button>
+            <el-button size="small" text type="danger" @click="deleteMasterRow(row)">{{ $t('删除') }}</el-button>
           </template>
         </el-table-column>
       </ScrollTable>
@@ -1019,12 +1041,13 @@ onMounted(loadOptions);
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="canMaintain" :label="$t('操作')" width="160" class-name="col-actions" fixed="right">
+        <el-table-column v-if="canMaintain" :label="$t('操作')" width="220" class-name="col-actions" fixed="right">
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="openComboEdit(row)">{{ $t('编辑') }}</el-button>
             <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="toggleCombo(row)">
               {{ row.status === 'active' ? $t('停用') : $t('启用') }}
             </el-button>
+            <el-button size="small" text type="danger" @click="deleteMasterRow(row)">{{ $t('删除') }}</el-button>
           </template>
         </el-table-column>
       </ScrollTable>

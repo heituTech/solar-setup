@@ -202,5 +202,6 @@ export default {
   删除套餐: 'Delete Package',
   '确认永久删除「{name}」？删除后不可恢复。': 'Permanently delete "{name}"? This cannot be undone.',
   已删除: 'Deleted',
+  '该数据已被业务单据或主数据引用，不能删除': 'This data is referenced by business documents or master data and cannot be deleted',
   '该套餐已被业务单据引用，不能删除': 'This package is referenced by business documents and cannot be deleted',
 };

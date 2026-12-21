@@ -534,7 +534,7 @@ async function recalcParentsForComponent(conn, componentId, visited = new Set())
 }
 
 const jsonSpecText = (path, alias = 'p') => `NULLIF(JSON_UNQUOTE(JSON_EXTRACT(${alias}.spec_json, '$.${path}')), '')`;
-const jsonSpecNumber = (path, alias = 'p') => `CAST(REGEXP_SUBSTR(${jsonSpecText(path, alias)}, '-?[0-9]+(\\\\.[0-9]+)?') AS DECIMAL(18,4))`;
+const jsonSpecNumber = (path, alias = 'p') => `CAST(REGEXP_SUBSTR(${jsonSpecText(path, alias)}, '-{0,1}[0-9]+(\\\\.[0-9]+){0,1}') AS DECIMAL(18,4))`;
 const batteryAhExpr = `COALESCE(${jsonSpecNumber('capacity_ah')}, ${jsonSpecNumber('capacity_kwh')} * 1000 / NULLIF(${jsonSpecNumber('voltage')}, 0))`;
 const batteryCurrentExpr = `COALESCE(${jsonSpecNumber('max_current_a')}, ${jsonSpecNumber('recommended_current_a')})`;
 // 产品选择器规格列排序：按前端展示口径取 spec_json 数值/文本
@@ -557,7 +557,7 @@ const SPEC_SORT_SQL = {
   voc: jsonSpecNumber('voc_v'),
   isc: jsonSpecNumber('isc_a'),
   glass: `CASE WHEN ${jsonSpecText('back_glass')} IS NOT NULL OR ${jsonSpecText('bifaciality')} IS NOT NULL
-    OR ${jsonSpecText('bifacial_power_w')} IS NOT NULL OR LOWER(p.name) REGEXP 'bifacial|dual[- ]?glass'
+    OR ${jsonSpecText('bifacial_power_w')} IS NOT NULL OR LOWER(p.name) REGEXP 'bifacial|dual[- ]{0,1}glass'
     THEN 1 ELSE 0 END`,
 };
 

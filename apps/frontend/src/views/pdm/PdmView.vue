@@ -543,6 +543,18 @@ const serviceOptions = computed(() => {
 const servicePackageSelectedServices = computed(() => (servicePackageForm.value.service_ids || [])
   .map((id) => serviceOptions.value.find((item) => Number(item.id) === Number(id)))
   .filter(Boolean));
+const servicePackageHasRatio = computed(() => servicePackageSelectedServices.value
+  .some((service) => service.service_pricing_mode === 'ratio'));
+// 自动定价参考值：固定价服务按 单价 × 数量 累加；比例服务在套餐上下文中动态计算
+const servicePackageAutoPrice = computed(() => {
+  const qtys = servicePackageForm.value.service_qtys || {};
+  const total = servicePackageSelectedServices.value.reduce((sum, service) => {
+    if (service.service_pricing_mode === 'ratio') return sum;
+    const qty = Math.max(1, Math.floor(Number(qtys[String(service.id)] || 1)));
+    return sum + Number(service.sale_price || 0) * qty;
+  }, 0);
+  return Math.round(total * 100) / 100;
+});
 const servicePackageComponentNames = (row) => (row.components || [])
   .map((item) => {
     const name = item.component_name || '';
@@ -565,6 +577,7 @@ function syncServicePackageQuantities() {
 function openServicePackageCreate() {
   servicePackageForm.value = {
     name: '', name_en: '', name_km: '', spec: '', service_ids: [], service_qtys: {},
+    service_package_pricing_mode: 'auto', sale_price: 0,
   };
   servicePackageExtraServices.value = [];
   servicePackageEditingId.value = null;
@@ -579,6 +592,8 @@ async function openServicePackageEdit(row) {
       name: line.component_name,
       unit: line.component_unit,
       product_type: 'service',
+      sale_price: Number(line.component_sale_price || 0),
+      cost_price: Number(line.component_cost_price || 0),
       service_pricing_mode: line.component_service_pricing_mode,
       service_ratio_module: line.component_service_ratio_module,
       service_ratio_inverter: line.component_service_ratio_inverter,
@@ -595,6 +610,8 @@ async function openServicePackageEdit(row) {
       spec: detail.spec || '',
       service_ids: serviceIds,
       service_qtys: serviceQtys,
+      service_package_pricing_mode: detail.service_package_pricing_mode === 'manual' ? 'manual' : 'auto',
+      sale_price: Number(detail.sale_price || 0),
     };
     servicePackageEditingId.value = row.id;
     servicePackageDialog.value = true;
@@ -609,6 +626,14 @@ async function openServicePackageDetail(row) {
 async function saveServicePackage() {
   if (!servicePackageForm.value.name) return ElMessage.warning(t('请填写服务组合名称'));
   if (!servicePackageForm.value.service_ids.length) return ElMessage.warning(t('请至少选择一个服务项'));
+  const pricingMode = servicePackageForm.value.service_package_pricing_mode === 'manual' ? 'manual' : 'auto';
+  if (pricingMode === 'manual') {
+    const price = Number(servicePackageForm.value.sale_price);
+    if (servicePackageForm.value.sale_price === null || servicePackageForm.value.sale_price === ''
+      || !Number.isFinite(price) || price < 0) {
+      return ElMessage.warning(t('请填写服务组合售价'));
+    }
+  }
   const items = servicePackageForm.value.service_ids.map((id) => ({
     component_product_id: id,
     qty: Math.max(1, Math.floor(Number(servicePackageForm.value.service_qtys?.[String(id)] || 1))),
@@ -618,8 +643,12 @@ async function saveServicePackage() {
     name_en: servicePackageForm.value.name_en,
     name_km: servicePackageForm.value.name_km,
     spec: servicePackageForm.value.spec,
+    service_package_pricing_mode: pricingMode,
     items,
   };
+  if (pricingMode === 'manual') {
+    payload.sale_price = Math.round(Number(servicePackageForm.value.sale_price) * 100) / 100;
+  }
   try {
     if (servicePackageEditingId.value) {
       await patch(`/pdm/service-packages/${servicePackageEditingId.value}`, payload);
@@ -962,8 +991,11 @@ onMounted(loadOptions);
           <template #default="{ row }">{{ servicePackageComponentNames(row) || '-' }}</template>
         </el-table-column>
         <el-table-column prop="component_count" :label="$t('服务项数')" width="90" align="center" />
-        <el-table-column :label="$t('参考售价')" min-width="130" align="right">
+        <el-table-column :label="$t('参考售价')" min-width="160" align="right">
           <template #default="{ row }">
+            <el-tag v-if="row.service_package_pricing_mode === 'manual'" size="small" type="warning" style="margin-right:6px">
+              {{ $t('手动定价') }}
+            </el-tag>
             <span v-if="row.has_ratio_pricing">{{ $t('按比例计价') }}</span>
             <span v-else>{{ money(row.sale_price) }}</span>
           </template>
@@ -1338,6 +1370,9 @@ onMounted(loadOptions);
               {{ servicePackageDetail.status === 'active' ? $t('启用') : $t('停用') }}
             </el-tag>
           </el-descriptions-item>
+          <el-descriptions-item :label="$t('定价方式')">
+            {{ servicePackageDetail.service_package_pricing_mode === 'manual' ? $t('手动定价') : $t('明细累加') }}
+          </el-descriptions-item>
           <el-descriptions-item :label="$t('参考售价')">
             <span v-if="servicePackageDetail.has_ratio_pricing">{{ $t('按比例计价') }}</span>
             <span v-else>{{ money(servicePackageDetail.sale_price) }}</span>
@@ -1382,6 +1417,26 @@ onMounted(loadOptions);
         <el-row :gutter="12">
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="servicePackageForm.name_km" /></el-form-item></el-col>
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('说明')"><el-input v-model="servicePackageForm.spec" /></el-form-item></el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12">
+            <el-form-item :label="$t('定价方式')">
+              <el-radio-group v-model="servicePackageForm.service_package_pricing_mode">
+                <el-radio-button value="auto">{{ $t('明细累加') }}</el-radio-button>
+                <el-radio-button value="manual">{{ $t('手动定价') }}</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item :label="$t('售价')">
+              <el-input-number v-if="servicePackageForm.service_package_pricing_mode === 'manual'"
+                v-model="servicePackageForm.sale_price" :min="0" :precision="2" :step="1" style="width:100%" />
+              <span v-else>
+                {{ money(servicePackageAutoPrice) }}
+                <span v-if="servicePackageHasRatio" class="muted"> · {{ $t('含按比例计价服务，实际以套餐/项目为准') }}</span>
+              </span>
+            </el-form-item>
+          </el-col>
         </el-row>
         <el-form-item :label="$t('包含服务项')" required>
           <el-select v-model="servicePackageForm.service_ids" multiple filterable style="width:100%"

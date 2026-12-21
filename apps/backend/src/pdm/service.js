@@ -23,7 +23,8 @@ const BOM_COMPONENT_SELECT = `b.*, c.code AS component_code, c.name AS component
   c.service_pricing_mode AS component_service_pricing_mode,
   c.service_ratio_module AS component_service_ratio_module,
   c.service_ratio_inverter AS component_service_ratio_inverter,
-  c.service_ratio_battery AS component_service_ratio_battery`;
+  c.service_ratio_battery AS component_service_ratio_battery,
+  c.service_package_pricing_mode AS component_service_package_pricing_mode`;
 
 function parseJson(value, fallback = null) {
   if (value === null || value === undefined) return fallback;
@@ -376,10 +377,12 @@ async function priceLines(db, lines, options = {}) {
           service_description: member.service_description || null,
         });
       }
-      unitPrice = roundMoney(spSale);
+      const manualMode = line.component_service_package_pricing_mode === 'manual';
+      unitPrice = manualMode ? roundMoney(line.component_sale_price || 0) : roundMoney(spSale);
       costPrice = roundMoney(spCost);
       extra = {
         component_pricing_mode: 'service_package',
+        service_package_pricing_mode: manualMode ? 'manual' : 'auto',
         service_members: members,
       };
     } else if (type === 'combination') {
@@ -455,14 +458,21 @@ async function recalcPackagePricing(conn, packageId) {
   return pricing;
 }
 
-/** 服务包自身只保存固定服务项的参考汇总；比例服务项在套餐上下文中动态计算。 */
+/** 服务组合定价：auto 按明细累加；manual 保留手动售价，仅按明细重算成本与毛利。 */
 async function recalcServicePackagePricing(conn, servicePackageId) {
+  const [[owner]] = await conn.query(
+    'SELECT service_package_pricing_mode, sale_price FROM products WHERE id = ? LIMIT 1',
+    [servicePackageId]
+  );
   const lines = await loadBomComponentLines(conn, 'service_package', servicePackageId);
   const priced = await priceLines(conn, lines);
+  const manual = owner && owner.service_package_pricing_mode === 'manual';
+  const salePrice = manual ? roundMoney(owner.sale_price || 0) : priced.total_sale_price;
+  const costPrice = priced.total_cost_price;
   const pricing = {
-    sale_price: priced.total_sale_price,
-    cost_price: priced.total_cost_price,
-    gross_margin: priced.gross_margin,
+    sale_price: salePrice,
+    cost_price: costPrice,
+    gross_margin: salePrice > 0 ? roundMoney((salePrice - costPrice) / salePrice * 100) : 0,
   };
   await conn.query(
     'UPDATE products SET sale_price = ?, cost_price = ?, gross_margin = ? WHERE id = ?',
@@ -589,11 +599,13 @@ async function getProduct(db, id, user) {
     (sum, line) => sum + Number(line.component_cost_price) * Number(line.qty), 0
   ) * 100) / 100;
   let salePrice = Number(product.sale_price);
-  // 套餐/服务包与组合价格不落人工值，读取时按成员实际价格实时汇总（含比例服务项）
+  // 套餐价格实时汇总；服务组合自动模式实时汇总，手动模式取手动售价
   if (isPackage(product) || product.product_type === 'service_package') {
     const priced = await priceLines(db, components);
     components = priced.lines;
-    salePrice = priced.total_sale_price;
+    const manual = product.product_type === 'service_package'
+      && product.service_package_pricing_mode === 'manual';
+    salePrice = manual ? roundMoney(product.sale_price || 0) : priced.total_sale_price;
     bomCost = priced.total_cost_price;
   } else if (product.product_type === 'combination') {
     salePrice = sumBomPrice(components, 'component_sale_price');
@@ -1385,6 +1397,7 @@ function standardLineFromProduct(product, qty) {
     component_service_ratio_module: Number(product.service_ratio_module || 0),
     component_service_ratio_inverter: Number(product.service_ratio_inverter || 0),
     component_service_ratio_battery: Number(product.service_ratio_battery || 0),
+    component_service_package_pricing_mode: product.service_package_pricing_mode || 'auto',
   };
 }
 
@@ -1529,10 +1542,17 @@ async function listServicePackages(db, query = {}, user) {
       row.spec_json = parseJson(row.spec_json, null);
       const ownLines = lines.filter((line) => Number(line.parent_product_id) === Number(row.id));
       const priced = await priceLines(db, ownLines);
+      const manual = row.service_package_pricing_mode === 'manual';
+      row.service_package_pricing_mode = manual ? 'manual' : 'auto';
       row.components = priced.lines;
       row.component_count = ownLines.length;
-      row.sale_price = priced.total_sale_price;
-      row.has_ratio_pricing = ownLines.some((line) => line.component_product_type === 'service'
+      row.auto_sale_price = priced.total_sale_price;
+      row.sale_price = manual ? roundMoney(row.sale_price || 0) : priced.total_sale_price;
+      row.cost_price = priced.total_cost_price;
+      row.gross_margin = row.sale_price > 0
+        ? roundMoney((row.sale_price - row.cost_price) / row.sale_price * 100)
+        : 0;
+      row.has_ratio_pricing = !manual && ownLines.some((line) => line.component_product_type === 'service'
         && line.component_service_pricing_mode === 'ratio');
       row.permissions = {
         edit: isAdmin(user),
@@ -1548,17 +1568,25 @@ async function getServicePackage(db, id, user) {
   if (product.product_type !== 'service_package') badRequest('not_a_service_package');
   const lines = await loadBomComponentLines(db, 'service_package', id);
   const priced = await priceLines(db, lines);
+  const manual = product.service_package_pricing_mode === 'manual';
+  const salePrice = manual ? roundMoney(product.sale_price || 0) : priced.total_sale_price;
+  const bomCost = priced.total_cost_price;
   return {
     ...product,
     spec_json: parseJson(product.spec_json, null),
-    sale_price: priced.total_sale_price,
-    bom_cost: priced.total_cost_price,
-    margin: priced.total_sale_price > 0
-      ? roundMoney((priced.total_sale_price - priced.total_cost_price) / priced.total_sale_price * 100)
+    service_package_pricing_mode: manual ? 'manual' : 'auto',
+    sale_price: salePrice,
+    auto_sale_price: priced.total_sale_price,
+    bom_cost: bomCost,
+    gross_margin: salePrice > 0
+      ? roundMoney((salePrice - bomCost) / salePrice * 100)
+      : 0,
+    margin: salePrice > 0
+      ? roundMoney((salePrice - bomCost) / salePrice * 100)
       : 0,
     components: priced.lines,
     component_count: priced.lines.length,
-    has_ratio_pricing: lines.some((line) => line.component_product_type === 'service'
+    has_ratio_pricing: !manual && lines.some((line) => line.component_product_type === 'service'
       && line.component_service_pricing_mode === 'ratio'),
     permissions: { edit: isAdmin(user), delete: isAdmin(user) },
   };
@@ -1611,6 +1639,20 @@ async function createServicePackage(db, body = {}, user) {
   const nameKm = str(body.name_km, { max: 160 });
   const spec = str(body.spec, { max: 255 });
   const status = STATUS_ENUM.includes(body.status) ? body.status : 'active';
+  if (body.service_package_pricing_mode !== undefined
+    && !['auto', 'manual'].includes(body.service_package_pricing_mode)) {
+    badRequest('invalid_service_package_pricing_mode');
+  }
+  const pricingMode = body.service_package_pricing_mode === 'manual' ? 'manual' : 'auto';
+  let manualPrice = 0;
+  if (pricingMode === 'manual') {
+    const value = Number(body.sale_price);
+    if (body.sale_price === undefined || body.sale_price === null || body.sale_price === ''
+      || !Number.isFinite(value) || value < 0) {
+      badRequest('invalid_sale_price');
+    }
+    manualPrice = roundMoney(value);
+  }
   const items = await normalizeServicePackageItems(db, body.items || []);
   const actor = { id: user && user.id, name: user && user.name };
   const id = await withTransaction(db, async (conn) => {
@@ -1619,9 +1661,10 @@ async function createServicePackage(db, body = {}, user) {
       `INSERT INTO products
        (code, name, name_en, name_km, product_type, category, unit, spec, sale_price, cost_price,
         gross_margin, status, service_pricing_mode, service_ratio_module, service_ratio_inverter,
-        service_ratio_battery, created_by, created_by_name, store_id)
-       VALUES (?,?,?,?, 'service_package', 'other', 'set', ?, 0, 0, 0, ?, 'fixed', 0, 0, 0, ?, ?, ?)`,
-      [code, name, nameEn, nameKm, spec, status, user.id, user.name || null, user.store_id || null]
+        service_ratio_battery, service_package_pricing_mode, created_by, created_by_name, store_id)
+       VALUES (?,?,?,?, 'service_package', 'other', 'set', ?, ?, 0, 0, ?, 'fixed', 0, 0, 0, ?, ?, ?, ?)`,
+      [code, name, nameEn, nameKm, spec, manualPrice, status, pricingMode,
+        user.id, user.name || null, user.store_id || null]
     );
     await insertServicePackageItems(conn, inserted.insertId, items);
     const pricing = await recalcServicePackagePricing(conn, inserted.insertId);
@@ -1651,6 +1694,28 @@ async function updateServicePackage(db, id, body = {}, user) {
   if (Object.prototype.hasOwnProperty.call(body, 'status')) {
     if (!STATUS_ENUM.includes(body.status)) badRequest('invalid_status');
     updates.status = body.status;
+  }
+  const hasMode = Object.prototype.hasOwnProperty.call(body, 'service_package_pricing_mode');
+  const hasSalePrice = Object.prototype.hasOwnProperty.call(body, 'sale_price');
+  let finalMode = before.service_package_pricing_mode === 'manual' ? 'manual' : 'auto';
+  if (hasMode) {
+    if (!['auto', 'manual'].includes(body.service_package_pricing_mode)) {
+      badRequest('invalid_service_package_pricing_mode');
+    }
+    finalMode = body.service_package_pricing_mode;
+    updates.service_package_pricing_mode = finalMode;
+  }
+  if (finalMode === 'manual') {
+    if (hasSalePrice) {
+      const value = Number(body.sale_price);
+      if (body.sale_price === null || body.sale_price === '' || !Number.isFinite(value) || value < 0) {
+        badRequest('invalid_sale_price');
+      }
+      updates.sale_price = roundMoney(value);
+    } else if (before.service_package_pricing_mode !== 'manual') {
+      badRequest('sale_price_required');
+    }
+    updates.service_package_pricing_mode = 'manual';
   }
   let items = null;
   if (Object.prototype.hasOwnProperty.call(body, 'items')) {

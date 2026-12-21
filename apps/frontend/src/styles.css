@@ -296,9 +296,12 @@ td.col-actions .el-button { flex-shrink: 0; white-space: nowrap; vertical-align:
 
 /* 全局标签不换行：溢出省略，悬浮时由 tag-marquee 滚动显示完整内容 */
 .el-tag { max-width: 100%; white-space: nowrap; }
-.el-tag .el-tag__content { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.el-tag .el-tag__content { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.el-select__selected-item { min-width: 0; }
+.el-select__selection .el-tag .el-tag__content { min-width: 0; }
+.el-select__tags-text { max-width: 100%; }
 .el-tabs__item { white-space: nowrap; }
-.el-check-tag { white-space: nowrap; }
+.el-check-tag { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .el-radio-button__inner { white-space: nowrap; }
 .el-button > span { white-space: nowrap; }
 .el-descriptions__label { white-space: nowrap; }

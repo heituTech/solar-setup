@@ -39,24 +39,28 @@ function start(el) {
 }
 
 export function initTagMarquee() {
-  const resolve = (target) => {
-    const tag = target && target.closest ? target.closest('.el-tag') : null;
-    if (!tag) return null;
-    return tag.querySelector('.el-tag__content') || tag;
+  const resolveHost = (target) => (target && target.closest ? target.closest('.el-tag, .el-check-tag') : null);
+
+  // 选择器多选标签的文本实际在 .el-select__tags-text 内滚动，普通标签在 .el-tag__content 内滚动
+  const resolveScroll = (host) => {
+    if (!host) return null;
+    const candidates = [...host.querySelectorAll('.el-select__tags-text, .el-input-tag__text, .el-tag__content')];
+    return candidates.find((el) => textOverflow(el) > 1) || candidates[0] || host;
   };
 
   document.addEventListener('mouseover', (event) => {
-    const el = resolve(event.target);
+    const host = resolveHost(event.target);
+    if (!host) return;
+    const el = resolveScroll(host);
     if (!el || el === active) return;
-    const tag = el.closest('.el-tag');
     // 原生提示：内容被截断时悬浮显示完整文本
-    if (tag && !tag.title && textOverflow(el) > 0) tag.title = el.textContent.trim();
+    if (!host.title && textOverflow(el) > 0) host.title = el.textContent.trim();
     start(el);
   });
 
   document.addEventListener('mouseout', (event) => {
-    const el = resolve(event.target);
-    if (el) stop();
+    const host = resolveHost(event.target);
+    if (host) stop();
   });
 
   window.addEventListener('blur', stop);

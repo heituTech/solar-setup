@@ -5,9 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
-import {
-  money, ORDER_STATUS, LEAD_STATUS, CUSTOMER_STATUS, CUSTOMER_STATUS_TYPE,
-} from '@/utils/format';
+import { money, ORDER_STATUS, LEAD_STATUS } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
 import MarqueeButton from '@/components/MarqueeButton.vue';
@@ -19,7 +17,7 @@ const owners = ref([]);
 const ownersLoading = ref(false);
 
 const tableRef = ref(null);
-const filters = reactive({ keyword: '', status: '' });
+const filters = reactive({ keyword: '' });
 const dialog = ref(false);
 const editingId = ref(null);
 const saving = ref(false);
@@ -118,7 +116,6 @@ function onStoreChange(storeId) {
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
-  if (filters.status) params.set('status', filters.status);
   if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
   return get(`/project/customers?${params.toString()}`);
 }
@@ -361,42 +358,6 @@ async function openDetail(row) {
   }
 }
 
-// 客户状态变更（仅店长/管理员）
-const statusDialog = ref(false);
-const statusSaving = ref(false);
-const statusTarget = ref(null);
-const statusForm = reactive({ status: '' });
-const MANUAL_STATUS_OPTIONS = [
-  { value: 'pending_installation', label: '待安装' },
-  { value: 'installed', label: '已安装' },
-  { value: 'active', label: '活跃' },
-  { value: 'suspended', label: '暂停' },
-  { value: 'closed', label: '已关闭' },
-];
-const customerStatusLabel = (value) => t(CUSTOMER_STATUS[value] || value || '-');
-const customerStatusType = (value) => CUSTOMER_STATUS_TYPE[value] || 'info';
-
-function openStatus(row) {
-  statusTarget.value = row;
-  statusForm.status = MANUAL_STATUS_OPTIONS.some((item) => item.value === row.status) ? row.status : 'active';
-  statusDialog.value = true;
-}
-
-async function saveStatus() {
-  if (!statusForm.status) return ElMessage.warning(t('请选择状态'));
-  statusSaving.value = true;
-  try {
-    await patch(`/project/customers/${statusTarget.value.id}/status`, { status: statusForm.status });
-    ElMessage.success(t('已保存'));
-    statusDialog.value = false;
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message || t('保存失败'));
-  } finally {
-    statusSaving.value = false;
-  }
-}
-
 // 客户退款
 const REFUND_STATUS = {
   pending_manager: '待店长审批',
@@ -510,9 +471,6 @@ onMounted(async () => {
     </div>
     <div class="filters">
       <el-input v-model="filters.keyword" :placeholder="$t('姓名 / 电话 / 编码')" clearable style="width:240px" @keyup.enter="load" />
-      <el-select v-model="filters.status" clearable style="width:150px" :placeholder="$t('客户状态')" @change="load">
-        <el-option v-for="(label, code) in CUSTOMER_STATUS" :key="code" :value="code" :label="$t(label)" />
-      </el-select>
       <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>
 
@@ -525,11 +483,6 @@ onMounted(async () => {
         </template>
       </el-table-column>
       <el-table-column prop="phone" :label="$t('电话')" min-width="150" sortable="custom" />
-      <el-table-column prop="status" :label="$t('客户状态')" width="120" sortable="custom">
-        <template #default="{ row }">
-          <el-tag size="small" :type="customerStatusType(row.status)">{{ customerStatusLabel(row.status) }}</el-tag>
-        </template>
-      </el-table-column>
       <el-table-column prop="tier" :label="$t('客户分层')" width="150" sortable="custom">
         <template #default="{ row }">
           <el-tag size="small" :type="tierType(row.tier)">{{ tierLabel(row.tier) }}</el-tag>
@@ -577,8 +530,6 @@ onMounted(async () => {
         <template #default="{ row }">
           <el-button v-if="!row.masked" size="small" text type="primary" @click="openDetail(row)">{{ $t('查看') }}</el-button>
           <el-button v-if="!row.masked" size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
-          <el-button v-if="!row.masked && auth.isManager" size="small" text type="warning"
-            @click="openStatus(row)">{{ $t('状态') }}</el-button>
           <el-button v-if="!row.masked" size="small" text type="danger"
             @click="openRefunds(row)">{{ $t('退款') }}</el-button>
           <el-tag v-if="String(row.delete_request_status || '').startsWith('pending')" size="small" type="warning">{{ $t('删除审批中') }}</el-tag>
@@ -834,22 +785,6 @@ onMounted(async () => {
           </template>
         </el-table-column>
       </ScrollTable>
-    </el-dialog>
-
-    <!-- 客户状态变更 -->
-    <el-dialog v-model="statusDialog" :title="$t('客户状态变更')" width="420px">
-      <el-form label-position="top">
-        <el-form-item :label="$t('客户状态')">
-          <el-select v-model="statusForm.status" style="width:100%">
-            <el-option v-for="item in MANUAL_STATUS_OPTIONS" :key="item.value"
-              :value="item.value" :label="$t(item.label)" />
-          </el-select>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="statusDialog = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" :loading="statusSaving" @click="saveStatus">{{ $t('保存') }}</el-button>
-      </template>
     </el-dialog>
 
     <!-- 客户退款 -->

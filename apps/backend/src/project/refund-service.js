@@ -123,13 +123,12 @@ async function createRefund(db, payload, user) {
     const [inserted] = await conn.query(
       `INSERT INTO customer_refunds
        (refund_no, customer_id, order_id, prospect_id, store_id, sales_user_id, sales_user_name,
-        refund_type, previous_customer_status, amount, status, reason, requested_by, requested_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,?,'pending_manager',?,?,?)`,
+        refund_type, amount, status, reason, requested_by, requested_by_name)
+       VALUES (?,?,?,?,?,?,?,?,?,'pending_manager',?,?,?)`,
       [refundNo, customerId, orderId, prospectId, customer.store_id,
         order.created_by || null, order.created_by_name || null,
-        refundType, customer.status, amount, reason, user.id, user.name]
+        refundType, amount, reason, user.id, user.name]
     );
-    await conn.query("UPDATE customers SET status = 'refund_pending' WHERE id = ?", [customerId]);
     await record(conn, {
       module: 'project', entity: 'customer_refund', entityId: inserted.insertId, action: 'create',
       actor: { id: user.id, name: user.name },
@@ -163,15 +162,6 @@ async function reviewRefund(db, id, action, payload, user) {
            reviewed_at = NOW() WHERE id = ?`,
         [user.id, user.name, current.id]
       );
-      const [pendingRows] = await conn.query(
-        "SELECT COUNT(*) AS total FROM customer_refunds WHERE customer_id = ? AND status IN ('pending_manager','pending_admin')",
-        [current.customer_id]
-      );
-      if (!Number(pendingRows[0].total)) {
-        await conn.query('UPDATE customers SET status = ? WHERE id = ?', [
-          current.previous_customer_status || 'active', current.customer_id,
-        ]);
-      }
       await record(conn, {
         module: 'project', entity: 'customer_refund', entityId: current.id, action: 'reject',
         actor: { id: user.id, name: user.name }, before: { status: current.status }, after: { status: 'rejected' },
@@ -196,7 +186,7 @@ async function reviewRefund(db, id, action, payload, user) {
       return { id: Number(current.id), status: 'pending_admin' };
     }
 
-    // 管理员终审：完成退款并按实际累计退款额更新客户状态
+    // 管理员终审：完成退款并扣减业绩
     await conn.query(
       `UPDATE customer_refunds SET status = 'completed', reviewed_by = ?, reviewed_by_name = ?,
          reviewed_at = NOW(), completed_at = NOW() WHERE id = ?`,
@@ -213,17 +203,15 @@ async function reviewRefund(db, id, action, payload, user) {
       orderId: current.order_id, refundAmount: Number(current.amount),
       refundedTotal, orderTotal,
     });
-    const customerStatus = refundedTotal >= orderTotal && orderTotal > 0 ? 'refunded' : 'partial_refund';
-    await conn.query('UPDATE customers SET status = ? WHERE id = ?', [customerStatus, current.customer_id]);
     await record(conn, {
       module: 'project', entity: 'customer_refund', entityId: current.id, action: 'complete',
       actor: { id: user.id, name: user.name },
       before: { status: current.status },
-      after: { status: 'completed', amount: Number(current.amount), customer_status: customerStatus },
+      after: { status: 'completed', amount: Number(current.amount) },
     });
     return {
       id: Number(current.id), status: 'completed',
-      refunded_total: refundedTotal, order_total: orderTotal, customer_status: customerStatus,
+      refunded_total: refundedTotal, order_total: orderTotal,
       remark: remark || null,
     };
   });

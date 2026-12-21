@@ -24,9 +24,9 @@ const SYSTEM_TYPES = [
 
 const opportunityDialog = ref(false);
 const opportunitySaving = ref(false);
-const customerOptions = ref([]);
+const prospectOptions = ref([]);
 const opportunityForm = reactive({
-  customer_id: null, customer_address: '', capacity_kw: 0,
+  prospect_id: null, customer_address: '', capacity_kw: 0,
   system_type: 'roof', requirements: '', remark: '',
 });
 
@@ -51,30 +51,30 @@ const canCancel = (row) => row.status !== 'cancelled'
 
 async function openOpportunity() {
   Object.assign(opportunityForm, {
-    customer_id: null, customer_address: '', capacity_kw: 0,
+    prospect_id: null, customer_address: '', capacity_kw: 0,
     system_type: 'roof', requirements: '', remark: '',
   });
   opportunityDialog.value = true;
   try {
-    const data = await get('/project/customers?page=1&page_size=200');
-    customerOptions.value = data.items || [];
+    const data = await get('/project/prospects?page=1&page_size=200');
+    prospectOptions.value = data.items || [];
   } catch (error) {
     ElMessage.error(error.message || t('加载失败'));
   }
 }
 
-function onCustomerChange(customerId) {
-  const customer = customerOptions.value.find((item) => item.id === customerId);
-  opportunityForm.customer_address = customer?.address || '';
+function onProspectChange(prospectId) {
+  const prospect = prospectOptions.value.find((item) => item.id === prospectId);
+  opportunityForm.customer_address = prospect?.customer_address || '';
 }
 
 async function submitOpportunity() {
-  if (!opportunityForm.customer_id) return ElMessage.warning(t('请选择客户'));
+  if (!opportunityForm.prospect_id) return ElMessage.warning(t('请选择商机'));
   if (!(Number(opportunityForm.capacity_kw) >= 0.1)) return ElMessage.warning(t('请填写装机容量'));
   opportunitySaving.value = true;
   try {
     const data = await post('/project/opportunities', { ...opportunityForm });
-    ElMessage.success(t('商机已创建，项目编号 {projectNo}', { projectNo: data.project_no }));
+    ElMessage.success(t('项目已创建，项目编号 {projectNo}', { projectNo: data.project_no }));
     opportunityDialog.value = false;
     await load();
   } catch (error) {
@@ -102,6 +102,7 @@ async function submitOpportunity() {
 
     <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)" @row-click="(row) => router.push(`/projects/${row.id}`)">
       <el-table-column prop="project_no" :label="$t('项目编号')" min-width="160" sortable="custom" />
+      <el-table-column prop="prospect_no" :label="$t('商机号')" width="130" />
       <el-table-column prop="customer_name" :label="$t('客户')" min-width="120" sortable="custom" />
       <el-table-column prop="customer_address" :label="$t('安装地址')" min-width="180" show-overflow-tooltip />
       <el-table-column prop="status" :label="$t('阶段')" width="130" sortable="custom">
@@ -123,12 +124,12 @@ async function submitOpportunity() {
       </el-table-column>
     </ScrollTable>
 
-    <el-dialog v-model="opportunityDialog" :title="$t('新增商机')" width="560px">
+    <el-dialog v-model="opportunityDialog" :title="$t('新的工程项目')" width="560px">
       <el-form label-position="top">
-        <el-form-item :label="$t('客户')" required>
-          <el-select v-model="opportunityForm.customer_id" filterable style="width:100%" @change="onCustomerChange">
-            <el-option v-for="customer in customerOptions" :key="customer.id" :value="customer.id"
-              :label="`${customer.code} ${customer.name} ${customer.phone || ''}`" />
+        <el-form-item :label="$t('商机')" required>
+          <el-select v-model="opportunityForm.prospect_id" filterable style="width:100%" @change="onProspectChange">
+            <el-option v-for="prospect in prospectOptions" :key="prospect.id" :value="prospect.id"
+              :label="`${prospect.prospect_no} ${prospect.name} ${prospect.phone || ''}`" />
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('安装地址')">

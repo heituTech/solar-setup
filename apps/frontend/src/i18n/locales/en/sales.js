@@ -237,6 +237,8 @@ export default {
   线索模式: 'Lead Mode',
   来源: 'Source',
   门店到店: 'Store Visit',
+  门店访问: 'Store Visit',
+  互联网获客: 'Internet Acquisition',
   地推: 'Field Marketing',
   转介绍: 'Referral',
   线上: 'Online',

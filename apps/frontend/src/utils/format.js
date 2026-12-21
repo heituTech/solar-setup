@@ -38,16 +38,6 @@ export const PROSPECT_STATUS_TYPE = {
   in_progress: 'primary', quoted: 'warning', negotiating: 'warning',
   won: 'success', lost: 'danger', on_hold: 'info',
 };
-export const CUSTOMER_STATUS = {
-  pending_installation: '待安装', installed: '已安装', active: '活跃',
-  refund_pending: '退款审批中', refunded: '已退款', partial_refund: '部分退款',
-  suspended: '暂停', closed: '已关闭',
-};
-export const CUSTOMER_STATUS_TYPE = {
-  pending_installation: 'warning', installed: 'primary', active: 'success',
-  refund_pending: 'warning', refunded: 'danger', partial_refund: 'warning',
-  suspended: 'info', closed: 'info',
-};
 export const QUOTE_STATUS = { pending: '待审批', approved: '已通过', rejected: '已驳回' };
 export const ISSUE_STATUS = { draft: '待审批', approved: '已审批', issued: '已出库' };
 export const PAY_STATUS = { pending: '待收款', partial: '部分收款', paid: '已结清', void: '已作废' };

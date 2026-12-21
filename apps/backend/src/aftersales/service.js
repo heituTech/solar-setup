@@ -91,15 +91,17 @@ async function listRequests(db, query, user) {
     category: 'r.category',
     priority: 'r.priority',
     project_no: 'p.project_no',
+    sales_order_no: 'so.order_no',
     assigned_to_name: 'r.assigned_to_name',
     status: 'r.status',
     created_at: 'r.created_at',
   }, 'r.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM service_requests r ${clause}`, params);
   const [items] = await db.query(
-    `SELECT r.*, p.project_no
+    `SELECT r.*, p.project_no, so.order_no AS sales_order_no
      FROM service_requests r
      LEFT JOIN projects p ON p.id = r.project_id
+     LEFT JOIN sales_orders so ON so.id = r.sales_order_id
      ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
@@ -129,12 +131,30 @@ async function createRequest(db, payload, user) {
     const customer = customers[0];
     assertStore(user, customer.store_id);
 
+    // 售后工单必须绑定项目订单或零售订单（二选一）
+    const projectId = payload.project_id ? Number(payload.project_id) : null;
+    const salesOrderId = payload.sales_order_id ? Number(payload.sales_order_id) : null;
+    if (!projectId && !salesOrderId) badRequest('aftersales_order_required');
+    if (projectId && salesOrderId) badRequest('aftersales_order_conflict');
+
     let project = null;
-    if (payload.project_id) {
-      project = await projectService.getProjectRaw(conn, Number(payload.project_id));
+    if (projectId) {
+      project = await projectService.getProjectRaw(conn, projectId);
       assertStore(user, project.store_id);
       if (project.customer_id && Number(project.customer_id) !== customerId) {
         badRequest('project_customer_mismatch');
+      }
+    }
+
+    let salesOrder = null;
+    if (salesOrderId) {
+      const [orders] = await conn.query('SELECT * FROM sales_orders WHERE id = ? LIMIT 1', [salesOrderId]);
+      if (!orders.length) badRequest('sales_order_not_found');
+      salesOrder = orders[0];
+      assertStore(user, salesOrder.store_id);
+      if (salesOrder.status === 'cancelled') badRequest('sales_order_cancelled');
+      if (salesOrder.customer_id && Number(salesOrder.customer_id) !== customerId) {
+        badRequest('sales_order_customer_mismatch');
       }
     }
 
@@ -162,13 +182,13 @@ async function createRequest(db, payload, user) {
     const quoteRequired = warrantyStatus === 'out_of_warranty' ? 1 : 0;
     const [res] = await conn.query(
       `INSERT INTO service_requests
-       (request_no, store_id, customer_id, customer_name, customer_phone, project_id, warranty_status,
+       (request_no, store_id, customer_id, customer_name, customer_phone, project_id, sales_order_id, warranty_status,
         source, category, priority, response_due_at, onsite_due_at, quote_required, title, description,
         status, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,?,DATE_ADD(NOW(), INTERVAL ? HOUR),DATE_ADD(NOW(), INTERVAL ? HOUR),?,?,?,?,?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,DATE_ADD(NOW(), INTERVAL ? HOUR),DATE_ADD(NOW(), INTERVAL ? HOUR),?,?,?,?,?,?)`,
       [
         requestNo, storeId, customer.id, customer.name, customer.phone || null,
-        project ? project.id : null, warrantyStatus,
+        project ? project.id : null, salesOrder ? salesOrder.id : null, warrantyStatus,
         str(payload.source, { max: 20 }) || 'phone',
         str(payload.category, { max: 20 }) || 'repair',
         str(payload.priority, { max: 10 }) || 'normal',
@@ -180,6 +200,8 @@ async function createRequest(db, payload, user) {
     );
     const after = {
       request_no: requestNo, customer_id: customer.id, customer_name: customer.name,
+      project_id: project ? Number(project.id) : null,
+      sales_order_id: salesOrder ? Number(salesOrder.id) : null,
       category: payload.category || 'repair', status: 'pending',
       warranty_status: warrantyStatus, response_due_at: `${responseHours}h`, onsite_due_at: `${onsiteHours}h`,
     };
@@ -233,6 +255,14 @@ async function customerWarranty(db, customerId, user) {
      ORDER BY p.id DESC`,
     [customerId]
   );
+  const [orders] = await db.query(
+    `SELECT o.id, o.order_no, o.total_amount, o.status, o.created_at
+     FROM sales_orders o
+     WHERE o.customer_id = ? AND o.status <> 'cancelled'
+       AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.sales_order_id = o.id)
+     ORDER BY o.id DESC`,
+    [customerId]
+  );
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const items = projects.map((row) => {
@@ -250,6 +280,7 @@ async function customerWarranty(db, customerId, user) {
       phone: customer.phone, address: customer.address,
     },
     projects: items,
+    orders,
     has_active_warranty: items.some((item) => item.warranty_active),
     active_project_id: (items.find((item) => item.warranty_active) || {}).id || null,
   };
@@ -276,11 +307,11 @@ async function assignRequest(db, id, payload, user) {
     const orderNo = await nextCode(conn, 'service_order', 'SVO', { period: dayPeriod(), separator: '-', width: 4 });
     const [orderRes] = await conn.query(
       `INSERT INTO service_orders
-       (order_no, request_id, project_id, customer_id, store_id, type, engineer_id, engineer_name,
+       (order_no, request_id, project_id, sales_order_id, customer_id, store_id, type, engineer_id, engineer_name,
         status, scheduled_at, description, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
-        orderNo, request.id, request.project_id, request.customer_id, request.store_id,
+        orderNo, request.id, request.project_id, request.sales_order_id, request.customer_id, request.store_id,
         str(payload.type, { max: 20 }) || request.category || 'repair',
         engineer.id, engineer.name, 'dispatched',
         payload.scheduled_at || null,
@@ -323,6 +354,7 @@ async function listOrders(db, query, user) {
     request_no: 'r.request_no',
     customer_name: 'r.customer_name',
     project_no: 'p.project_no',
+    sales_order_no: 'so.order_no',
     engineer_name: 'o.engineer_name',
     status: 'o.status',
     total_cost: 'o.total_cost',
@@ -330,10 +362,11 @@ async function listOrders(db, query, user) {
   }, 'o.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM service_orders o ${clause}`, params);
   const [items] = await db.query(
-    `SELECT o.*, r.request_no, r.customer_name, r.customer_phone, p.project_no
+    `SELECT o.*, r.request_no, r.customer_name, r.customer_phone, p.project_no, so.order_no AS sales_order_no
      FROM service_orders o
      LEFT JOIN service_requests r ON r.id = o.request_id
      LEFT JOIN projects p ON p.id = o.project_id
+     LEFT JOIN sales_orders so ON so.id = o.sales_order_id
      ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );

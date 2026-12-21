@@ -14,7 +14,10 @@ const {
 const {
   isAdmin, prospectFilter, canAccessProspect, assertProspectWritable, assertLeadWritable,
 } = require('../common/scope');
-const { recomputeCustomerTier, leadCompleteness } = require('./service');
+const {
+  recomputeCustomerTier, leadCompleteness, matchCustomerByPhone,
+  syncLeadCustomerProfile, createCustomerProfile, updateCustomerProfile,
+} = require('./service');
 const { resolveProspectLevelByScore } = require('./level');
 
 const PROSPECT_STATUS = ['in_progress', 'quoted', 'negotiating', 'won', 'lost', 'on_hold'];
@@ -55,6 +58,78 @@ function assertProspectReadable(user, prospect) {
   if (!canAccessProspect(user, prospect)) fail('prospect_forbidden', 403);
 }
 
+function duplicateApprovalResult(lead, customer, duplicate, arbitration, isNew) {
+  return {
+    requires_approval: true,
+    new_approval: isNew,
+    arbitration_id: Number(arbitration.id),
+    arbitration_status: arbitration.status || 'pending',
+    lead_id: Number(lead.id),
+    lead_no: lead.lead_no,
+    customer_id: Number(customer.id),
+    customer_name: customer.name || lead.contact_name,
+    duplicate_prospect_id: Number(duplicate.id),
+    duplicate_prospect_no: duplicate.prospect_no,
+    duplicate_owner_user_name: duplicate.owner_user_name || null,
+    store_id: Number(lead.store_id),
+  };
+}
+
+/**
+ * 转商机重复检查：同一客户已有未成交商机时，生成/复用店长审批单并暂缓新增商机。
+ * 店长审批为独立机会后可继续新增；审批为重复则关闭该线索。
+ */
+async function checkDuplicateProspectApproval(conn, lead, user) {
+  let customer = null;
+  if (lead.customer_id) {
+    const [rows] = await conn.query('SELECT id, code, name FROM customers WHERE id = ? LIMIT 1', [lead.customer_id]);
+    customer = rows[0] || null;
+  }
+  if (!customer && lead.phone) {
+    customer = await matchCustomerByPhone(conn, lead.store_id, lead.phone);
+  }
+  if (!customer) return null;
+  const [openProspects] = await conn.query(
+    `SELECT id, prospect_no, owner_user_id, owner_user_name, status
+     FROM prospects
+     WHERE customer_id = ? AND status IN ('in_progress','quoted','negotiating','on_hold')
+     ORDER BY id DESC LIMIT 1`,
+    [customer.id]
+  );
+  if (!openProspects.length) return null;
+  const duplicate = openProspects[0];
+  const [arbRows] = await conn.query(
+    'SELECT * FROM lead_duplicate_arbitrations WHERE lead_id = ? LIMIT 1 FOR UPDATE', [lead.id]
+  );
+  if (arbRows.length) {
+    const arbitration = arbRows[0];
+    if (arbitration.status === 'independent') return null;
+    if (arbitration.status === 'closed_duplicate') fail('duplicate_prospect_rejected', 409);
+    return duplicateApprovalResult(lead, customer, duplicate, arbitration, false);
+  }
+  const [inserted] = await conn.query(
+    `INSERT INTO lead_duplicate_arbitrations
+     (store_id, customer_id, customer_code, customer_name, lead_id, lead_no,
+      prospect_id, prospect_no, new_owner_user_id, new_owner_user_name,
+      original_owner_user_id, original_owner_user_name, status, reason)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)`,
+    [lead.store_id, customer.id, customer.code || null, customer.name || null,
+      lead.id, lead.lead_no, duplicate.id, duplicate.prospect_no,
+      lead.owner_user_id || user.id, lead.owner_user_name || user.name,
+      duplicate.owner_user_id || null, duplicate.owner_user_name || null,
+      '同一客户已存在未成交商机，转商机需店长审批是否允许新增']
+  );
+  await record(conn, {
+    module: 'project', entity: 'lead_duplicate_arbitration', entityId: inserted.insertId,
+    action: 'create', actor: { id: user.id, name: user.name },
+    after: {
+      lead_id: Number(lead.id), lead_no: lead.lead_no, customer_id: Number(customer.id),
+      prospect_id: Number(duplicate.id), prospect_no: duplicate.prospect_no,
+    },
+  });
+  return duplicateApprovalResult(lead, customer, duplicate, { id: inserted.insertId, status: 'pending' }, true);
+}
+
 /** Lead 合格转商机：继承归属与门店，一个 Lead 只能生成一个 Prospect。 */
 async function qualifyLead(db, leadId, payload, user) {
   const id = Number(leadId);
@@ -73,11 +148,14 @@ async function qualifyLead(db, leadId, payload, user) {
     if (!quiz) badRequest('prospect_quiz_required');
     const [existing] = await conn.query('SELECT id FROM prospects WHERE lead_id = ? LIMIT 1', [lead.id]);
     if (existing.length) conflict('prospect_exists');
-    // 存在重复机会仲裁未决时，禁止推进为商机，避免同一业务机会重复计业绩
-    const [arbitration] = await conn.query(
-      "SELECT id FROM lead_duplicate_arbitrations WHERE lead_id = ? AND status = 'pending' LIMIT 1", [lead.id]
-    );
-    if (arbitration.length) fail('duplicate_arbitration_pending', 409, { arbitration_id: Number(arbitration[0].id) });
+
+    // 同客户存在未成交商机时，需店长审批通过后才能新增商机
+    const approval = await checkDuplicateProspectApproval(conn, lead, user);
+    if (approval) return approval;
+
+    // 转商机时把线索最新的客户信息同步到客户档案（未建档则自动建档）
+    const email = str(payload.email, { max: 120 });
+    const customer = await syncLeadCustomerProfile(conn, lead, user, { email });
 
     const amount = money(payload.expected_amount, 0);
     const levelInfo = await resolveProspectLevelByScore(conn, quiz.quiz_total);
@@ -89,8 +167,9 @@ async function qualifyLead(db, leadId, payload, user) {
         quiz_willingness, quiz_requirement, quiz_budget, quiz_timeline, quiz_authority, quiz_total,
         owner_user_id, owner_user_name, expected_amount, qualified_at, created_by, created_by_name)
        VALUES (?,?,?,?,?,?,?,?,'in_progress',?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?)`,
-      [prospectNo, lead.id, lead.customer_id || null, lead.store_id, lead.contact_name,
-        lead.phone || null, str(payload.email, { max: 120 }), lead.source,
+      [prospectNo, lead.id, customer.id, customer.store_id || lead.store_id,
+        customer.name || lead.contact_name, customer.phone || lead.phone || null,
+        email || customer.email || null, lead.source,
         levelInfo.id, levelInfo.name, levelInfo.score,
         quiz.quiz_willingness, quiz.quiz_requirement, quiz.quiz_budget,
         quiz.quiz_timeline, quiz.quiz_authority, quiz.quiz_total,
@@ -164,7 +243,7 @@ async function listProspects(db, query, user) {
   }, 'pr.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM prospects pr ${clause}`, params);
   const [items] = await db.query(
-    `SELECT pr.*, s.name AS store_name, l.lead_no, c.code AS customer_code
+    `SELECT pr.*, s.name AS store_name, l.lead_no, c.code AS customer_code, c.address AS customer_address
      FROM prospects pr
      LEFT JOIN stores s ON s.id = pr.store_id
      LEFT JOIN leads l ON l.id = pr.lead_id
@@ -182,7 +261,7 @@ async function getProspect(db, id, user) {
     ? await db.query('SELECT id, lead_no, contact_name, phone, intent FROM leads WHERE id = ? LIMIT 1', [prospect.lead_id])
     : [[]];
   const [customers] = prospect.customer_id
-    ? await db.query('SELECT id, code, name, phone, status FROM customers WHERE id = ? LIMIT 1', [prospect.customer_id])
+    ? await db.query('SELECT id, code, name, phone, email, address FROM customers WHERE id = ? LIMIT 1', [prospect.customer_id])
     : [[]];
   return { prospect, lead: leads[0] || null, customer: customers[0] || null };
 }
@@ -289,12 +368,14 @@ async function winProspect(db, id, payload, user) {
     let customerCode = null;
     let customerName = null;
     if (customerId) {
-      const [customers] = await conn.query(
-        'SELECT id, code, name, status FROM customers WHERE id = ? LIMIT 1', [customerId]
-      );
+      const [customers] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
       if (customers.length) {
-        customerCode = customers[0].code;
-        customerName = customers[0].name;
+        // 成交前再同步一次商机的最新客户信息项
+        const synced = await updateCustomerProfile(conn, customers[0], {
+          name: current.name, phone: current.phone, email: current.email,
+        }, user);
+        customerCode = synced.code;
+        customerName = synced.name;
       } else {
         customerId = null;
       }
@@ -303,41 +384,28 @@ async function winProspect(db, id, payload, user) {
     if (!customerId) {
       // 继承线索已关联的客户档案，保证客户资料唯一
       const [leadCustomer] = current.lead_id
-        ? await conn.query('SELECT customer_id FROM leads WHERE id = ? LIMIT 1', [current.lead_id])
+        ? await conn.query('SELECT * FROM leads WHERE id = ? LIMIT 1', [current.lead_id])
         : [[]];
-      const linkedId = leadCustomer.length ? leadCustomer[0].customer_id : null;
-      if (linkedId) {
-        const [linked] = await conn.query(
-          'SELECT id, code, name FROM customers WHERE id = ? LIMIT 1', [linkedId]
-        );
-        if (linked.length) {
-          customerId = linked[0].id;
-          customerCode = linked[0].code;
-          customerName = linked[0].name;
-        }
+      if (leadCustomer.length) {
+        const linked = await syncLeadCustomerProfile(conn, leadCustomer[0], user, {
+          name: current.name, phone: current.phone, email: current.email,
+        });
+        customerId = linked.id;
+        customerCode = linked.code;
+        customerName = linked.name;
       }
     }
 
     if (!customerId) {
-      const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
-      const [inserted] = await conn.query(
-        `INSERT INTO customers
-         (code, store_id, name, phone, email, source, status,
-          tier, tier_name, tier_updated_at,
-          owner_user_id, owner_user_name, created_by, created_by_name)
-         VALUES (?,?,?,?,?,'prospect','pending_installation','dormant','沉睡客户',NOW(),?,?,?,?)`,
-        [code, current.store_id, current.name, current.phone || null, current.email || null,
-          current.owner_user_id || user.id, current.owner_user_name || user.name,
-          user.id, user.name]
-      );
-      customerId = inserted.insertId;
-      customerCode = code;
-      customerName = current.name;
-      await record(conn, {
-        module: 'project', entity: 'customer', entityId: customerId, action: 'create',
-        actor: { id: user.id, name: user.name },
-        after: { code, name: current.name, source: 'prospect', prospect_id: Number(current.id) },
-      });
+      const created = await createCustomerProfile(conn, {
+        store_id: current.store_id, name: current.name, phone: current.phone, email: current.email,
+        source: 'prospect',
+        owner_user_id: current.owner_user_id || user.id,
+        owner_user_name: current.owner_user_name || user.name,
+      }, user);
+      customerId = created.id;
+      customerCode = created.code;
+      customerName = created.name;
     }
 
     const wonAmount = payload.won_amount !== undefined

@@ -274,7 +274,7 @@ async function disable(db, id, actor, payload = {}) {
       "SELECT COUNT(*) AS total FROM prospects WHERE owner_user_id = ? AND status NOT IN ('won','lost')", [id]
     );
     const [[customerRow]] = await db.query(
-      "SELECT COUNT(*) AS total FROM customers WHERE owner_user_id = ? AND status NOT IN ('closed','refunded')", [id]
+      'SELECT COUNT(*) AS total FROM customers WHERE owner_user_id = ?', [id]
     );
     const pending = {
       leads: Number(leadRow.total) || 0,

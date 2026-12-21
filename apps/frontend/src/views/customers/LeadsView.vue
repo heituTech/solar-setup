@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
@@ -24,15 +24,18 @@ const CLAIM_STAGE_OPTIONS = [
   { value: 'claimed', label: '已分配' },
 ];
 const SOURCE_OPTIONS = [
-  { value: 'store_visit', label: '门店到店' },
-  { value: 'field', label: '地推' },
+  { value: 'store_visit', label: '门店访问' },
+  { value: 'online', label: '互联网获客' },
   { value: 'referral', label: '转介绍' },
-  { value: 'online', label: '线上' },
-  { value: 'other', label: '其他' },
-  { value: 'public_pool', label: '公共线索池' },
 ];
+// 兼容历史线索来源展示
+const LEGACY_SOURCE_LABELS = { field: '地推', other: '其他', public_pool: '公共线索池' };
 // 客户意愿问卷：5 个维度单选计分，每项 0-20 分，总分 100，自动输出 A/B/C/D 等级
-const sourceLabel = (value) => t((SOURCE_OPTIONS.find((item) => item.value === value) || {}).label || value || '-');
+const sourceLabel = (value) => {
+  const current = SOURCE_OPTIONS.find((item) => item.value === value);
+  if (current) return t(current.label);
+  return LEGACY_SOURCE_LABELS[value] ? t(LEGACY_SOURCE_LABELS[value]) : (value || '-');
+};
 const claimStageOf = (row) => row?.claim_stage || (row?.owner_user_id ? 'claimed' : 'clerk');
 const claimStageLabel = (row) => {
   const stage = claimStageOf(row);
@@ -47,6 +50,49 @@ const form = ref({});
 const matchedCustomer = ref(null);
 const customerNoMatch = ref(false);
 let customerSearchSeq = 0;
+
+// 录线索时实时检查疑似重复线索（仅提醒，不阻止保存）
+const duplicateLeads = ref([]);
+let duplicateTimer = null;
+let duplicateSeq = 0;
+
+function scheduleDuplicateCheck() {
+  clearTimeout(duplicateTimer);
+  duplicateTimer = setTimeout(() => { checkDuplicateLeads(); }, 450);
+}
+
+async function checkDuplicateLeads() {
+  if (!dialog.value) { duplicateLeads.value = []; return []; }
+  const phone = String(form.value.phone || '').trim();
+  const contactName = String(form.value.contact_name || '').trim();
+  if (!phone && !contactName) { duplicateLeads.value = []; return []; }
+  const seq = ++duplicateSeq;
+  const params = new URLSearchParams();
+  if (phone) params.set('phone', phone);
+  if (contactName) params.set('contact_name', contactName);
+  if (form.value.store_id) params.set('store_id', form.value.store_id);
+  if (editingId.value) params.set('exclude_id', editingId.value);
+  try {
+    const data = await get(`/project/leads/check-duplicate?${params.toString()}`);
+    if (seq !== duplicateSeq) return duplicateLeads.value;
+    duplicateLeads.value = data.items || [];
+  } catch {
+    if (seq === duplicateSeq) duplicateLeads.value = [];
+  }
+  return duplicateLeads.value;
+}
+
+watch(
+  () => [dialog.value, form.value?.phone, form.value?.contact_name, form.value?.store_id, editingId.value],
+  ([open]) => {
+    if (!open) {
+      clearTimeout(duplicateTimer);
+      duplicateLeads.value = [];
+      return;
+    }
+    scheduleDuplicateCheck();
+  },
+);
 
 const drawer = ref(false);
 const detailLoading = ref(false);
@@ -123,7 +169,7 @@ function load() { tableRef.value?.reload(); }
 function resetForm(row) {
   form.value = {
     customer_id: row?.customer_id || null,
-    create_customer: !row?.customer_id && !auth.isAdmin,
+    sync_customer_profile: row ? false : !auth.isAdmin,
     contact_name: row?.contact_name || '',
     phone: row?.phone || '',
     telegram: row?.telegram || '',
@@ -182,7 +228,6 @@ function onCustomerSelect(item) {
   matchedCustomer.value = item;
   customerNoMatch.value = false;
   form.value.customer_id = item.id;
-  form.value.create_customer = false;
   // 选中已有客户后，用客户主档信息自动填充线索表单
   form.value.contact_name = item.value;
   form.value.phone = item.phone || '';
@@ -195,7 +240,6 @@ function onCustomerInput(value) {
   if (matchedCustomer.value && value !== matchedCustomer.value.value) {
     matchedCustomer.value = null;
     form.value.customer_id = null;
-    form.value.create_customer = true;
   }
   if (!String(value || '').trim()) customerNoMatch.value = false;
 }
@@ -223,8 +267,24 @@ async function save() {
   if (auth.isAdmin && !form.value.store_id) return ElMessage.warning(t('请选择门店'));
   saving.value = true;
   try {
+    const duplicates = await checkDuplicateLeads();
+    if (duplicates.length) {
+      try {
+        await ElMessageBox.confirm(
+          t('系统检测到 {count} 条疑似重复线索（{no}），是否仍要保存？', {
+            count: duplicates.length, no: duplicates[0].lead_no,
+          }),
+          t('重复线索提醒'),
+          { confirmButtonText: t('仍然保存'), cancelButtonText: t('取消'), type: 'warning' },
+        );
+      } catch {
+        saving.value = false;
+        return;
+      }
+    }
     const payload = { ...form.value };
     if (editingId.value || !payload.provider_user_id) delete payload.provider_user_id;
+    if (editingId.value) delete payload.sync_customer_profile;
     if (editingId.value) await patch(`/project/leads/${editingId.value}`, payload);
     else await post('/project/leads', payload);
     ElMessage.success(t('已保存'));
@@ -329,6 +389,22 @@ async function submitQualify() {
       quiz_authority: prospectForm.quiz_authority,
     };
     const prospect = await post(`/project/leads/${prospectTarget.value.id}/qualify`, payload);
+    if (prospect && prospect.requires_approval) {
+      prospectDialog.value = false;
+      await ElMessageBox.alert(
+        prospect.new_approval
+          ? t('该客户已有未成交商机 {no}，已向店长提交新增商机审批申请，请等待店长审批后重试。', {
+            no: prospect.duplicate_prospect_no,
+          })
+          : t('该客户已有未成交商机 {no}，新增商机审批正在等待店长处理，请审批通过后重试。', {
+            no: prospect.duplicate_prospect_no,
+          }),
+        t('需店长审批'),
+        { confirmButtonText: t('我知道了'), type: 'warning' },
+      );
+      await load();
+      return;
+    }
     ElMessage.success(t('已转为商机 {no}，商机等级：{level}', {
       no: prospect.prospect_no, level: prospect.level_name || t('未评级'),
     }));
@@ -340,7 +416,8 @@ async function submitQualify() {
         : error.code === 'lead_not_qualified' ? t('请先将线索状态设为已合格')
           : error.code === 'lead_info_incomplete' ? t('线索信息不完整，请先完善联系人、联系方式、意向描述和负责人')
             : error.code === 'prospect_quiz_required' ? t('请完成全部 5 个问卷问题')
-              : (error.message || t('操作失败')),
+              : error.code === 'duplicate_prospect_rejected' ? t('该线索已被店长判定为重复商机，不能转商机')
+                : (error.message || t('操作失败')),
     );
   } finally {
     prospectSaving.value = false;
@@ -608,7 +685,7 @@ onMounted(async () => {
             size="small" text type="warning" @click="openTransfer(row)"
           >{{ $t('移交') }}</el-button>
           <el-button
-            v-if="row.status === 'qualified' && canWriteRow(row) && !row.customer_id && !row.prospect_id"
+            v-if="row.status === 'qualified' && canWriteRow(row) && !row.prospect_id"
             size="small" text type="success" @click="qualifyLead(row)"
           >{{ $t('转为商机') }}</el-button>
           <el-button
@@ -654,12 +731,30 @@ onMounted(async () => {
             <template v-if="matchedCustomer.address"> · {{ matchedCustomer.address }}</template>
           </div>
           <div v-else-if="customerNoMatch" class="customer-tip">
-            <el-checkbox v-if="!auth.isAdmin" v-model="form.create_customer">{{ $t('同时创建客户档案') }}</el-checkbox>
-            <span class="muted">{{ $t('未匹配到已有客户，将按新客户建档') }}</span>
+            <span class="muted">{{ $t('未匹配到已有客户') }}</span>
+          </div>
+          <div v-if="!editingId && !auth.isAdmin" class="customer-tip">
+            <el-checkbox v-model="form.sync_customer_profile">
+              {{ $t('将线索客户数据同步到客户档案') }}
+            </el-checkbox>
+            <span class="muted">{{ $t('未匹配到已有客户时将创建客户档案；已匹配时将更新新增或变更的客户信息') }}</span>
           </div>
         </el-form-item>
         <el-form-item :label="$t('电话')">
           <PhoneInput v-model="form.phone" :placeholder="$t('请输入手机号')" />
+          <el-alert
+            v-if="duplicateLeads.length"
+            type="warning"
+            :closable="false"
+            show-icon
+            class="duplicate-lead-alert"
+            :title="$t('检测到 {count} 条疑似重复线索，仍可继续保存', { count: duplicateLeads.length })"
+          >
+            <div v-for="item in duplicateLeads" :key="item.id" class="duplicate-lead-item">
+              {{ item.lead_no }} · {{ item.contact_name }} · {{ item.phone || '-' }} ·
+              {{ statusLabel(item.status) }} · {{ item.owner_user_name || $t('未分配') }}
+            </div>
+          </el-alert>
         </el-form-item>
         <el-form-item :label="$t('Telegram')">
           <el-input v-model="form.telegram" maxlength="120" />
@@ -834,7 +929,7 @@ onMounted(async () => {
           </el-table>
           <div v-if="!detail.transfers?.length" class="muted" style="margin-top:10px">{{ $t('暂无移交记录') }}</div>
 
-          <div v-if="detail.lead.status === 'qualified' && !detail.lead.customer_id
+          <div v-if="detail.lead.status === 'qualified'
             && !detail.prospect && canWriteRow(detail.lead)" class="drawer-footer">
             <el-button type="success" @click="qualifyLead(detail.lead)">{{ $t('转为商机') }}</el-button>
           </div>

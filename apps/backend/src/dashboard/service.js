@@ -374,7 +374,7 @@ async function clerkPayload(db, user, tc) {
       `SELECT status, COUNT(*) AS total FROM leads WHERE owner_user_id = ? GROUP BY status`, [user.id]
     ),
     db.query(
-      'SELECT COUNT(*) AS total FROM customers WHERE owner_user_id = ? AND status <> \'closed\'', [user.id]
+      'SELECT COUNT(*) AS total FROM customers WHERE owner_user_id = ?', [user.id]
     ),
     db.query(
       `SELECT p.status, COUNT(*) AS total FROM projects p

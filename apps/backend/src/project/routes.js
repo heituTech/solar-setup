@@ -187,6 +187,10 @@ async function leadQuizStats(ctx) {
   ctx.body = await projectService.leadQuizStats(ctx.app.db, ctx.query, ctx.state.user);
 }
 
+async function checkDuplicateLeads(ctx) {
+  ctx.body = await projectService.checkDuplicateLeads(ctx.app.db, ctx.query, ctx.state.user);
+}
+
 async function createLead(ctx) {
   const lead = await projectService.createLead(ctx.app.db, ctx.request.body || {}, ctx.state.user);
   ctx.body = lead;
@@ -300,11 +304,28 @@ async function convertLead(ctx) {
   );
 }
 
+async function respondProspectConversion(ctx, result) {
+  ctx.body = result;
+  if (result && result.requires_approval) {
+    ctx.status = 200;
+    if (result.new_approval) {
+      await notificationService.dispatch(ctx.app, {
+        roles: ['store_manager'], storeId: result.store_id,
+        title: '重复商机待店长审批',
+        content: `线索「${result.lead_no}」所属客户「${result.customer_name}」已有未成交商机 ${result.duplicate_prospect_no}，销售申请新增商机，请审批是否允许新增。`,
+        type: 'approval', bizType: 'lead_duplicate_arbitration', bizId: result.arbitration_id,
+      });
+    }
+    return;
+  }
+  ctx.status = 201;
+}
+
 async function qualifyLead(ctx) {
-  ctx.body = await prospectService.qualifyLead(
+  const result = await prospectService.qualifyLead(
     ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
   );
-  ctx.status = 201;
+  await respondProspectConversion(ctx, result);
 }
 
 async function updateProspectQuiz(ctx) {
@@ -317,23 +338,29 @@ async function listDuplicateArbitrations(ctx) {
   ctx.body = await projectService.listDuplicateArbitrations(ctx.app.db, ctx.query, ctx.state.user);
 }
 
-async function reviewDuplicateArbitration(decision) {
-  return async function handler(ctx) {
-    const result = await projectService.reviewDuplicateArbitration(
-      ctx.app.db, Number(ctx.params.id), decision, ctx.request.body || {}, ctx.state.user
-    );
-    if (result.new_owner_user_id) {
-      await notificationService.dispatch(ctx.app, {
-        userIds: [result.new_owner_user_id],
-        title: decision === 'duplicate' ? '线索被判为重复机会已关闭' : '线索被判为独立机会',
-        content: decision === 'duplicate'
-          ? `线索「${result.lead_no || ''}」与已有商机重复，已由店长关闭，不可再转为商机。`
-          : `线索「${result.lead_no || ''}」已判定为独立业务机会，可继续跟进并转为商机。`,
-        type: 'approval', bizType: 'lead_duplicate_arbitration', bizId: result.id,
-      });
-    }
-    ctx.body = result;
-  };
+async function handleReviewDuplicateArbitration(ctx, decision) {
+  const result = await projectService.reviewDuplicateArbitration(
+    ctx.app.db, Number(ctx.params.id), decision, ctx.request.body || {}, ctx.state.user
+  );
+  if (result.new_owner_user_id) {
+    await notificationService.dispatch(ctx.app, {
+      userIds: [result.new_owner_user_id],
+      title: decision === 'duplicate' ? '线索被判为重复机会已关闭' : '线索被判为独立机会',
+      content: decision === 'duplicate'
+        ? `线索「${result.lead_no || ''}」与已有商机重复，已由店长关闭，不可再转为商机。`
+        : `线索「${result.lead_no || ''}」已判定为独立业务机会，可继续跟进并转为商机。`,
+      type: 'approval', bizType: 'lead_duplicate_arbitration', bizId: result.id,
+    });
+  }
+  ctx.body = result;
+}
+
+async function closeDuplicateArbitration(ctx) {
+  await handleReviewDuplicateArbitration(ctx, 'duplicate');
+}
+
+async function allowDuplicateArbitration(ctx) {
+  await handleReviewDuplicateArbitration(ctx, 'independent');
 }
 
 async function getUserHandoverSummary(ctx) {
@@ -354,10 +381,10 @@ async function listProspects(ctx) {
 
 async function createProspect(ctx) {
   const body = ctx.request.body || {};
-  ctx.body = await prospectService.qualifyLead(
+  const result = await prospectService.qualifyLead(
     ctx.app.db, body.lead_id, body, ctx.state.user
   );
-  ctx.status = 201;
+  await respondProspectConversion(ctx, result);
 }
 
 async function getProspect(ctx) {
@@ -382,12 +409,6 @@ async function setProspectStatus(status) {
       ctx.app.db, ctx.params.id, { status }, ctx.state.user
     );
   };
-}
-
-async function updateCustomerStatus(ctx) {
-  ctx.body = await projectService.updateCustomerStatus(
-    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
-  );
 }
 
 async function listRefunds(ctx) {
@@ -981,7 +1002,6 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/customers/:id/orders', app.auth, storeTeam, customerOrders);
   router.post('/pv/api/erp/project/customers', app.auth, storeTeam, createCustomer);
   router.patch('/pv/api/erp/project/customers/:id', app.auth, storeTeam, updateCustomer);
-  router.patch('/pv/api/erp/project/customers/:id/status', app.auth, managers, updateCustomerStatus);
   router.delete('/pv/api/erp/project/customers/:id', app.auth, roles('admin'), deleteCustomer);
 
   // 客户退款：申请 → 店长审批 → 管理员终审
@@ -1021,6 +1041,7 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/leads', app.auth, storeTeam, listLeads);
   router.get('/pv/api/erp/project/leads/owners', app.auth, roles('store_manager', 'store_clerk', 'admin'), listLeadOwners);
   router.get('/pv/api/erp/project/leads/quiz-stats', app.auth, storeTeam, leadQuizStats);
+  router.get('/pv/api/erp/project/leads/check-duplicate', app.auth, storeTeam, checkDuplicateLeads);
   router.post('/pv/api/erp/project/leads', app.auth, storeTeam, createLead);
   router.post('/pv/api/erp/project/leads/:id/claim', app.auth, roles('store_manager', 'store_clerk'), claimLead);
   router.get('/pv/api/erp/project/leads/:id', app.auth, storeTeam, getLeadDetail);
@@ -1040,8 +1061,8 @@ function mount(router, app) {
 
   // 重复机会仲裁：同客户已有在途商机时由店长判定是否同一业务机会
   router.get('/pv/api/erp/project/lead-duplicate-arbitrations', app.auth, managers, listDuplicateArbitrations);
-  router.post('/pv/api/erp/project/lead-duplicate-arbitrations/:id/close', app.auth, managers, reviewDuplicateArbitration('duplicate'));
-  router.post('/pv/api/erp/project/lead-duplicate-arbitrations/:id/allow', app.auth, managers, reviewDuplicateArbitration('independent'));
+  router.post('/pv/api/erp/project/lead-duplicate-arbitrations/:id/close', app.auth, managers, closeDuplicateArbitration);
+  router.post('/pv/api/erp/project/lead-duplicate-arbitrations/:id/allow', app.auth, managers, allowDuplicateArbitration);
 
   // 销售离职移交：未完成线索/商机与在服务客户批量转给同店接任销售
   router.get('/pv/api/erp/project/user-handover/:userId', app.auth, handoverManagers, getUserHandoverSummary);

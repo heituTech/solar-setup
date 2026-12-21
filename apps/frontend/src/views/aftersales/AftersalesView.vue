@@ -30,11 +30,15 @@ const PRIORITY = { low: '低', normal: '普通', high: '高', urgent: '紧急' }
 const ROLE_LABEL = { electrical_engineer: '电气工程师', structural_engineer: '结构工程师', construction_captain: '施工队长' };
 
 const reqDialog = ref(false);
-const reqForm = reactive({ customer_id: null, project_id: null, category: 'repair', priority: 'normal', title: '', description: '' });
+const reqForm = reactive({
+  customer_id: null, project_id: null, sales_order_id: null,
+  category: 'repair', priority: 'normal', title: '', description: '',
+});
 const customerOptions = ref([]);
 const customerLoading = ref(false);
 const warranty = ref(null);
 const customerProjects = computed(() => warranty.value?.projects || []);
+const customerOrders = computed(() => warranty.value?.orders || []);
 const assignDialog = ref(false);
 const assignForm = reactive({ id: null, engineer_id: null, scheduled_at: '', description: '' });
 const completeDialog = ref(false);
@@ -88,6 +92,7 @@ async function searchCustomers(keyword) {
 
 async function onCustomerChange(id) {
   reqForm.project_id = null;
+  reqForm.sales_order_id = null;
   warranty.value = null;
   if (!id) return;
   try {
@@ -98,8 +103,19 @@ async function onCustomerChange(id) {
   }
 }
 
+function onProjectChange() {
+  if (reqForm.project_id) reqForm.sales_order_id = null;
+}
+
+function onSalesOrderChange() {
+  if (reqForm.sales_order_id) reqForm.project_id = null;
+}
+
 function openReq() {
-  Object.assign(reqForm, { customer_id: null, project_id: null, category: 'repair', priority: 'normal', title: '', description: '' });
+  Object.assign(reqForm, {
+    customer_id: null, project_id: null, sales_order_id: null,
+    category: 'repair', priority: 'normal', title: '', description: '',
+  });
   warranty.value = null;
   customerOptions.value = [];
   reqDialog.value = true;
@@ -107,6 +123,9 @@ function openReq() {
 }
 async function submitReq() {
   if (!reqForm.customer_id) return ElMessage.warning(t('请选择客户档案'));
+  if (!reqForm.project_id && !reqForm.sales_order_id) {
+    return ElMessage.warning(t('请选择关联项目或零售订单'));
+  }
   try {
     const data = await post('/aftersales/requests', reqForm);
     reqDialog.value = false;
@@ -219,6 +238,7 @@ onMounted(async () => { await loadEngineers(); await loadSummary(); });
           <el-table-column prop="category" :label="$t('类型')" width="100" sortable="custom"><template #default="{ row }">{{ $t(CATEGORY[row.category] || row.category) }}</template></el-table-column>
           <el-table-column prop="priority" :label="$t('优先级')" width="100" sortable="custom"><template #default="{ row }">{{ $t(PRIORITY[row.priority] || row.priority) }}</template></el-table-column>
           <el-table-column prop="project_no" :label="$t('关联项目')" min-width="140" sortable="custom" />
+          <el-table-column prop="sales_order_no" :label="$t('关联零售订单')" min-width="150" sortable="custom" />
           <el-table-column prop="assigned_to_name" :label="$t('处理人')" min-width="100" sortable="custom" />
           <el-table-column prop="status" :label="$t('状态')" width="100" sortable="custom"><template #default="{ row }">{{ $t(REQUEST_STATUS[row.status] || row.status) }}</template></el-table-column>
           <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
@@ -244,6 +264,7 @@ onMounted(async () => { await loadEngineers(); await loadSummary(); });
           <el-table-column prop="request_no" :label="$t('请求单号')" min-width="160" sortable="custom" />
           <el-table-column prop="customer_name" :label="$t('客户')" min-width="110" sortable="custom" />
           <el-table-column prop="project_no" :label="$t('项目')" min-width="140" sortable="custom" />
+          <el-table-column prop="sales_order_no" :label="$t('零售订单')" min-width="140" sortable="custom" />
           <el-table-column prop="engineer_name" :label="$t('工程师')" min-width="100" sortable="custom" />
           <el-table-column prop="status" :label="$t('状态')" width="100" sortable="custom"><template #default="{ row }">{{ $t(ORDER_STATUS[row.status] || row.status) }}</template></el-table-column>
           <el-table-column prop="total_cost" :label="$t('成本')" min-width="100" sortable="custom"><template #default="{ row }">{{ money(row.total_cost) }}</template></el-table-column>
@@ -315,10 +336,22 @@ onMounted(async () => { await loadEngineers(); await loadSummary(); });
           </div>
         </el-form-item>
         <el-form-item :label="$t('关联项目')">
-          <el-select v-model="reqForm.project_id" clearable :placeholder="$t('可留空')" style="width:100%">
+          <el-select v-model="reqForm.project_id" clearable :placeholder="$t('请选择项目订单')"
+            style="width:100%" @change="onProjectChange">
             <el-option v-for="item in customerProjects" :key="item.id" :value="item.id"
               :label="`${item.project_no}${item.warranty_active ? ' · ' + $t('质保中') : ''}`" />
           </el-select>
+        </el-form-item>
+        <el-form-item :label="$t('关联零售订单')">
+          <el-select v-model="reqForm.sales_order_id" clearable :placeholder="$t('请选择零售订单（与项目二选一）')"
+            style="width:100%" @change="onSalesOrderChange">
+            <el-option v-for="item in customerOrders" :key="item.id" :value="item.id"
+              :label="`${item.order_no} · ${money(item.total_amount)}`" />
+          </el-select>
+          <div class="muted">{{ $t('售后工单必须绑定项目订单或零售订单（二选一）') }}</div>
+          <div v-if="warranty && !customerProjects.length && !customerOrders.length" class="muted">
+            {{ $t('该客户暂无可关联的项目订单或零售订单') }}
+          </div>
         </el-form-item>
         <el-form-item :label="$t('类型')">
           <el-select v-model="reqForm.category" style="width:100%">

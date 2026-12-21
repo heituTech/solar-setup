@@ -525,6 +525,34 @@ async function recalcParentsForComponent(conn, componentId, visited = new Set())
   }
 }
 
+const jsonSpecText = (path, alias = 'p') => `NULLIF(JSON_UNQUOTE(JSON_EXTRACT(${alias}.spec_json, '$.${path}')), '')`;
+const jsonSpecNumber = (path, alias = 'p') => `CAST(REGEXP_SUBSTR(${jsonSpecText(path, alias)}, '-?[0-9]+(\\\\.[0-9]+)?') AS DECIMAL(18,4))`;
+const batteryAhExpr = `COALESCE(${jsonSpecNumber('capacity_ah')}, ${jsonSpecNumber('capacity_kwh')} * 1000 / NULLIF(${jsonSpecNumber('voltage')}, 0))`;
+const batteryCurrentExpr = `COALESCE(${jsonSpecNumber('max_current_a')}, ${jsonSpecNumber('recommended_current_a')})`;
+// 产品选择器规格列排序：按前端展示口径取 spec_json 数值/文本
+const SPEC_SORT_SQL = {
+  type: 'p.product_type',
+  key_params: 'p.category',
+  inverter_power: `COALESCE(${jsonSpecNumber('rated_power_w')}, ${jsonSpecNumber('rated_kw')} * 1000,
+    ${jsonSpecNumber('rated_power_battery_w')}, ${jsonSpecNumber('max_ac_output_w')}, ${jsonSpecNumber('rated_power_va')})`,
+  grid_type: `COALESCE(${jsonSpecText('inverter_type')}, ${jsonSpecText('grid_type')}, p.name)`,
+  mppt: `COALESCE(${jsonSpecNumber('mppt')}, ${jsonSpecNumber('mppt_trackers')}, ${jsonSpecNumber('mppt_strings')})`,
+  battery_voltage: `COALESCE(${jsonSpecText('battery_voltage')}, ${jsonSpecText('battery_voltage_range')}, ${jsonSpecText('nominal_dc_input_voltage')})`,
+  battery_capacity: `COALESCE(${jsonSpecNumber('capacity_kwh')}, ${jsonSpecNumber('capacity_ah')} * ${jsonSpecNumber('voltage')} / 1000)`,
+  output_voltage: `COALESCE(${jsonSpecNumber('voltage')}, ${jsonSpecNumber('operating_voltage')})`,
+  discharge_rate: `COALESCE(${jsonSpecNumber('discharge_rate')}, CASE
+    WHEN ${batteryCurrentExpr} IS NOT NULL AND ${batteryAhExpr} IS NOT NULL THEN ${batteryCurrentExpr} / ${batteryAhExpr}
+    WHEN ${jsonSpecNumber('capacity_kwh')} IS NOT NULL AND ${jsonSpecNumber('max_power_w')} IS NOT NULL
+      THEN ${jsonSpecNumber('max_power_w')} / (${jsonSpecNumber('capacity_kwh')} * 1000)
+    ELSE NULL END)`,
+  module_power: jsonSpecNumber('power_w'),
+  voc: jsonSpecNumber('voc_v'),
+  isc: jsonSpecNumber('isc_a'),
+  glass: `CASE WHEN ${jsonSpecText('back_glass')} IS NOT NULL OR ${jsonSpecText('bifaciality')} IS NOT NULL
+    OR ${jsonSpecText('bifacial_power_w')} IS NOT NULL OR LOWER(p.name) REGEXP 'bifacial|dual[- ]?glass'
+    THEN 1 ELSE 0 END`,
+};
+
 async function listProducts(db, query = {}, user) {
   const { page, pageSize, offset } = pageParams(query);
   const where = [];
@@ -567,6 +595,7 @@ async function listProducts(db, query = {}, user) {
     gross_margin: 'p.gross_margin',
     status: 'p.status',
     created_at: 'p.created_at',
+    ...SPEC_SORT_SQL,
   }, 'p.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM products p ${clause}`, params);
   const [rows] = await db.query(

@@ -146,18 +146,18 @@ function moduleGlass(row) {
 }
 const MATERIAL_SPEC_COLUMNS = {
   inverter: [
-    { key: 'output_power', label: '输出功率', value: inverterPower },
+    { key: 'inverter_power', label: '输出功率', value: inverterPower },
     { key: 'grid_type', label: '并离网类型', value: inverterGridType },
     { key: 'mppt', label: 'MPPT 通道数', value: inverterMppt },
     { key: 'battery_voltage', label: '可连电池电压', value: inverterBatteryVoltage },
   ],
   battery: [
-    { key: 'capacity', label: '容量', value: batteryCapacity },
+    { key: 'battery_capacity', label: '容量', value: batteryCapacity },
     { key: 'output_voltage', label: '输出电压', value: batteryVoltage },
     { key: 'discharge_rate', label: '放电倍率', value: batteryDischargeRate },
   ],
   module: [
-    { key: 'output_power', label: '输出功率', value: modulePower },
+    { key: 'module_power', label: '输出功率', value: modulePower },
     { key: 'voc', label: '开路电压', value: moduleVoc },
     { key: 'isc', label: '短路电流', value: moduleIsc },
     { key: 'glass', label: '单双玻', value: moduleGlass },
@@ -165,6 +165,15 @@ const MATERIAL_SPEC_COLUMNS = {
 };
 const specColumns = computed(() => (filters.type === 'material' ? (MATERIAL_SPEC_COLUMNS[filters.category] || []) : []));
 const showSpecSummary = computed(() => filters.type === 'material' && !filters.category);
+// 逆变器默认按输出功率、电池按容量、光伏板按功率倒序
+const defaultSort = computed(() => {
+  if (filters.type !== 'material') return {};
+  if (filters.category === 'inverter') return { prop: 'inverter_power', order: 'descending' };
+  if (filters.category === 'battery') return { prop: 'battery_capacity', order: 'descending' };
+  if (filters.category === 'module') return { prop: 'module_power', order: 'descending' };
+  return {};
+});
+const tableKey = computed(() => `${filters.type}:${filters.category}`);
 const dialogWidth = computed(() => {
   if (filters.type !== 'material') return '860px';
   if (filters.category === 'inverter') return '1280px';
@@ -187,13 +196,17 @@ function defaultCategory() {
   return defaultCategoryFor(props.selectedItems);
 }
 
-function fetchRows({ page, page_size }) {
+function fetchRows({ page, page_size, sort_by, sort_order }) {
   const query = new URLSearchParams({ page, page_size, types: typeParam().join(',') });
   if (filters.keyword.trim()) query.set('keyword', filters.keyword.trim());
   // 分类仅对产品页签生效
   if (filters.category && filters.type === 'material') query.set('category', filters.category);
   if (filters.status) query.set('status', filters.status);
   if (props.serviceUsage) query.set('service_usage', props.serviceUsage);
+  if (sort_by && sort_order) {
+    query.set('sort_by', sort_by);
+    query.set('sort_order', sort_order);
+  }
   return get(`/pdm/products?${query.toString()}`);
 }
 
@@ -208,11 +221,16 @@ watch(() => filters.keyword, () => {
   clearTimeout(timer);
   timer = setTimeout(reload, 300);
 }, { flush: 'sync' });
-watch([() => filters.type, () => filters.category, () => filters.status], reload, { flush: 'sync' });
+watch([() => filters.type, () => filters.category], () => {
+  // 切换页签或分类时重建表格，确保按新分类的默认排序重新加载
+  selectedRow.value = null;
+}, { flush: 'sync' });
+watch(() => filters.status, reload, { flush: 'sync' });
 watch(() => props.modelValue, (open) => {
   if (!open) return;
   clearTimeout(timer);
   const mounted = Boolean(tableRef.value);
+  const prevKey = tableKey.value;
   muted = true;
   filters.keyword = '';
   filters.type = typeOptions.value[0]?.value || 'material';
@@ -221,8 +239,8 @@ watch(() => props.modelValue, (open) => {
   filters.status = 'active';
   muted = false;
   selectedRow.value = null;
-  // 首次打开由 ScrollTable 挂载时自动加载；已挂载则按最新筛选条件重新查询
-  if (mounted) tableRef.value.reload();
+  // 首次打开或分类变化由 ScrollTable 挂载/重建时自动加载；否则按最新筛选条件重新查询
+  if (mounted && prevKey === tableKey.value) tableRef.value.reload();
 });
 
 function onLoaded({ append }) {
@@ -273,24 +291,27 @@ onMounted(async () => {
       </el-select>
       <el-input v-model="filters.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px" />
     </div>
-    <ScrollTable ref="tableRef" :loader="fetchRows" height="400px" highlight-current-row
-      :row-class-name="rowClass" @row-click="(row) => { selectedRow = row; }" @loaded="onLoaded">
-      <el-table-column prop="code" :label="$t('编码')" width="110" />
-      <el-table-column prop="name" :label="$t('名称')" min-width="220" show-overflow-tooltip />
-      <el-table-column :label="$t('类型')" width="110">
+    <ScrollTable :key="tableKey" ref="tableRef" :loader="fetchRows" :default-sort="defaultSort"
+      height="400px" highlight-current-row :row-class-name="rowClass"
+      @row-click="(row) => { selectedRow = row; }" @loaded="onLoaded">
+      <el-table-column prop="code" :label="$t('编码')" width="110" sortable="custom" />
+      <el-table-column prop="name" :label="$t('名称')" min-width="220" show-overflow-tooltip sortable="custom" />
+      <el-table-column prop="category" :label="$t('类型')" width="110" sortable="custom">
         <template #default="{ row }">{{ typeLabel(row) }}</template>
       </el-table-column>
-      <el-table-column v-for="col in specColumns" :key="col.key" :label="$t(col.label)" min-width="105">
+      <el-table-column v-for="col in specColumns" :key="col.key" :prop="col.key" :label="$t(col.label)"
+        min-width="105" sortable="custom">
         <template #default="{ row }">{{ col.value(row) }}</template>
       </el-table-column>
-      <el-table-column v-if="showSpecSummary" :label="$t('关键参数')" min-width="300" show-overflow-tooltip>
+      <el-table-column v-if="showSpecSummary" prop="key_params" :label="$t('关键参数')" min-width="300"
+        show-overflow-tooltip sortable="custom">
         <template #default="{ row }">{{ specSummary(row) }}</template>
       </el-table-column>
-      <el-table-column prop="unit" :label="$t('单位')" width="80" />
-      <el-table-column :label="$t('售价')" width="110" align="right">
+      <el-table-column prop="unit" :label="$t('单位')" width="80" sortable="custom" />
+      <el-table-column prop="sale_price" :label="$t('售价')" width="110" align="right" sortable="custom">
         <template #default="{ row }">{{ money(row.sale_price) }}</template>
       </el-table-column>
-      <el-table-column :label="$t('状态')" width="90">
+      <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
         <template #default="{ row }">
           <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
             {{ row.status === 'active' ? $t('启用') : $t('停用') }}

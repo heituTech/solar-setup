@@ -16,6 +16,8 @@ const props = defineProps({
   rowKey: { type: String, default: 'id' },
   pageSize: { type: Number, default: 20 },
   height: { type: String, default: 'calc(100vh - 300px)' },
+  // 初始排序（服务端排序）：{ prop, order: 'ascending' | 'descending' }
+  defaultSort: { type: Object, default: () => ({}) },
 });
 
 const emit = defineEmits(['loaded']);
@@ -30,7 +32,15 @@ const total = ref(0);
 const actionsVisible = ref(true);
 const emptyCellClass = 'action-empty';
 // 服务端排序状态：仅在列标记 sortable="custom" 时生效
-const sortState = ref({ prop: '', order: '' });
+function normalizeSort(value) {
+  const prop = value && value.prop ? String(value.prop) : '';
+  const raw = value && value.order ? String(value.order) : '';
+  const order = raw === 'asc' || raw === 'ascending' ? 'ascending'
+    : raw === 'desc' || raw === 'descending' ? 'descending' : '';
+  return prop && order ? { prop, order } : null;
+}
+const initialSort = normalizeSort(props.defaultSort);
+const sortState = ref(initialSort ? { ...initialSort } : { prop: '', order: '' });
 // 手机端滚动分页（<=768px），PC 端使用分页组件逐页查询
 const isMobile = ref(typeof window !== 'undefined' && window.innerWidth <= 768);
 const currentPage = ref(1);
@@ -566,6 +576,7 @@ defineExpose({ reload, rows, total });
         stripe
         height="100%"
         show-overflow-tooltip
+        :default-sort="initialSort || undefined"
         @sort-change="onSortChange"
       >
         <slot />

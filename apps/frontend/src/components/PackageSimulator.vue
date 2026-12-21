@@ -139,7 +139,7 @@ const pickerIndex = ref(-1);
 const pickerTypes = computed(() => GROUP_TYPES[pickerGroup.value] || ['material']);
 const pickerTitle = computed(() => {
   const group = PACKAGE_GROUPS.find((item) => item.key === pickerGroup.value);
-  return `${t('选择')}${t(group?.label || '组件')}`;
+  return t(`选择${group?.label || '组件'}`);
 });
 const pickerSelectedItems = computed(() => lines.value
   .map((line) => componentMap.value.get(Number(line.component_product_id)))

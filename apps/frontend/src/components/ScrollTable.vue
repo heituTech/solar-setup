@@ -243,7 +243,8 @@ function syncActionFolding() {
         const currentButtons = actionButtonsOf(cell);
         openActionMenu(cell, more, currentButtons.slice(PC_ACTION_VISIBLE_COUNT));
       });
-      const container = cell.querySelector('.row-actions') || cell;
+      // 必须放进 .cell 内（或 .row-actions 内），直接挂到 td 上会掉到下一行
+      const container = cell.querySelector('.row-actions') || cell.querySelector('.cell') || cell;
       container.appendChild(more);
     } else if (existingMore.textContent !== label) {
       existingMore.textContent = label;

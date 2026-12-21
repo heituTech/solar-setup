@@ -366,8 +366,8 @@ onMounted(async () => { await loadOptions(); });
                 <el-tag v-if="line.product_type" size="small"
                   :type="line.product_type === 'package' ? 'warning' : (line.product_type === 'service' ? 'success' : 'info')"
                   style="flex:none">{{ lineTypeLabel(line.product_type) }}</el-tag>
-                <el-input :model-value="line.product_label || ''" readonly :placeholder="$t('选择产品 / 产品组合')" style="flex:1" />
-                <el-button @click="openItemPicker(index)">{{ $t('选择') }}</el-button>
+                <el-input :model-value="line.product_label || ''" readonly :placeholder="$t('选择产品 / 产品组合')"
+                  style="flex:1;cursor:pointer" @click="openItemPicker(index)" />
                 <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:120px" />
                 <span style="width:140px;text-align:right">{{ money(line.unit_price) }}</span>
                 <span style="width:110px;text-align:right">{{ money(Number(line.qty) * Number(line.unit_price)) }}</span>

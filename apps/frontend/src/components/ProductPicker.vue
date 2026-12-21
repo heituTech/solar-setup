@@ -42,6 +42,140 @@ const typeOptions = computed(() => {
 const categoryOptions = computed(() => categories.value.filter((item) => props.types.includes(item.value)
   || !['package', 'combination'].includes(item.value)));
 
+function specNum(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'boolean') return null;
+  const match = String(value).replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : null;
+}
+function fmtNum(value, digits = 2) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '';
+  const factor = 10 ** digits;
+  return String(Math.round(n * factor) / factor);
+}
+function formatPowerW(value) {
+  const n = specNum(value);
+  if (n === null) return '—';
+  return n >= 1000 ? `${fmtNum(n / 1000, 2)} kW` : `${fmtNum(n, 0)} W`;
+}
+function specOf(row) {
+  return row && row.spec_json && typeof row.spec_json === 'object' ? row.spec_json : {};
+}
+function inverterPower(row) {
+  const s = specOf(row);
+  let w = specNum(s.rated_power_w);
+  if (w === null) {
+    const kw = specNum(s.rated_kw);
+    w = kw !== null ? kw * 1000 : (specNum(s.rated_power_battery_w) ?? specNum(s.max_ac_output_w) ?? specNum(s.rated_power_va));
+  }
+  return formatPowerW(w);
+}
+function inverterGridType(row) {
+  const s = specOf(row);
+  const raw = String(s.inverter_type || s.grid_type || '').toLowerCase();
+  const source = raw || String(row.name || '').toLowerCase();
+  if (source.includes('off')) return 'Off-grid';
+  if (source.includes('hybrid')) return 'Hybrid';
+  return raw || '—';
+}
+function inverterMppt(row) {
+  const s = specOf(row);
+  const n = specNum(s.mppt) ?? specNum(s.mppt_trackers) ?? specNum(s.mppt_strings);
+  return n !== null ? fmtNum(n, 0) : '—';
+}
+function inverterBatteryVoltage(row) {
+  const s = specOf(row);
+  return s.battery_voltage || s.battery_voltage_range || s.nominal_dc_input_voltage || '—';
+}
+function batteryCapacity(row) {
+  const s = specOf(row);
+  const kwh = specNum(s.capacity_kwh);
+  if (kwh !== null) return `${fmtNum(kwh, 2)} kWh`;
+  const ah = specNum(s.capacity_ah);
+  const v = specNum(s.voltage);
+  if (ah !== null && v) return `${fmtNum(ah * v / 1000, 2)} kWh`;
+  return '—';
+}
+function batteryVoltage(row) {
+  const s = specOf(row);
+  const v = specNum(s.voltage);
+  if (v !== null) return `${fmtNum(v, 2)} V`;
+  return s.operating_voltage || '—';
+}
+function batteryDischargeRate(row) {
+  const s = specOf(row);
+  if (s.discharge_rate !== undefined && s.discharge_rate !== null && s.discharge_rate !== '') return String(s.discharge_rate);
+  const kwh = specNum(s.capacity_kwh);
+  const v = specNum(s.voltage);
+  let ah = specNum(s.capacity_ah);
+  if (ah === null && kwh !== null && v) ah = kwh * 1000 / v;
+  const current = specNum(s.max_current_a) ?? specNum(s.recommended_current_a);
+  let rate = null;
+  if (ah && current !== null) rate = current / ah;
+  else {
+    const maxW = specNum(s.max_power_w);
+    if (kwh && maxW !== null) rate = maxW / (kwh * 1000);
+  }
+  if (rate === null) return '—';
+  return `${fmtNum(rate, 2)}C`;
+}
+function modulePower(row) {
+  const w = specNum(specOf(row).power_w);
+  return w !== null ? `${fmtNum(w, 0)} W` : '—';
+}
+function moduleVoc(row) {
+  const v = specNum(specOf(row).voc_v);
+  return v !== null ? `${fmtNum(v, 2)} V` : '—';
+}
+function moduleIsc(row) {
+  const a = specNum(specOf(row).isc_a);
+  return a !== null ? `${fmtNum(a, 2)} A` : '—';
+}
+function moduleGlass(row) {
+  const s = specOf(row);
+  const hasBackGlass = Boolean(s.back_glass && String(s.back_glass).trim());
+  const bifacial = (s.bifaciality !== undefined && s.bifaciality !== null && s.bifaciality !== '')
+    || specNum(s.bifacial_power_w) !== null
+    || hasBackGlass
+    || /bifacial|dual[- ]?glass/i.test(String(row.name || ''));
+  return bifacial ? t('双玻') : t('单玻');
+}
+const MATERIAL_SPEC_COLUMNS = {
+  inverter: [
+    { key: 'output_power', label: '输出功率', value: inverterPower },
+    { key: 'grid_type', label: '并离网类型', value: inverterGridType },
+    { key: 'mppt', label: 'MPPT 通道数', value: inverterMppt },
+    { key: 'battery_voltage', label: '可连电池电压', value: inverterBatteryVoltage },
+  ],
+  battery: [
+    { key: 'capacity', label: '容量', value: batteryCapacity },
+    { key: 'output_voltage', label: '输出电压', value: batteryVoltage },
+    { key: 'discharge_rate', label: '放电倍率', value: batteryDischargeRate },
+  ],
+  module: [
+    { key: 'output_power', label: '输出功率', value: modulePower },
+    { key: 'voc', label: '开路电压', value: moduleVoc },
+    { key: 'isc', label: '短路电流', value: moduleIsc },
+    { key: 'glass', label: '单双玻', value: moduleGlass },
+  ],
+};
+const specColumns = computed(() => (filters.type === 'material' ? (MATERIAL_SPEC_COLUMNS[filters.category] || []) : []));
+const showSpecSummary = computed(() => filters.type === 'material' && !filters.category);
+const dialogWidth = computed(() => {
+  if (filters.type !== 'material') return '860px';
+  if (filters.category === 'inverter') return '1280px';
+  if (filters.category === 'battery') return '1140px';
+  if (filters.category === 'module') return '1240px';
+  return '1000px';
+});
+function specSummary(row) {
+  const cols = MATERIAL_SPEC_COLUMNS[row.category];
+  if (!cols) return '—';
+  return cols.map((col) => `${t(col.label)}: ${col.value(row)}`).join(' · ');
+}
+
 function typeParam() {
   return filters.type ? [filters.type] : props.types;
 }
@@ -121,7 +255,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <el-dialog v-model="visible" :title="title || $t('选择产品')" width="860px" append-to-body>
+  <el-dialog v-model="visible" :title="title || $t('选择产品')" :width="dialogWidth" append-to-body>
     <el-tabs v-model="filters.type" class="product-picker__tabs">
       <el-tab-pane v-for="item in typeOptions" :key="item.value" :name="item.value" :label="item.label" />
     </el-tabs>
@@ -142,6 +276,12 @@ onMounted(async () => {
       <el-table-column prop="name" :label="$t('名称')" min-width="220" show-overflow-tooltip />
       <el-table-column :label="$t('类型')" width="110">
         <template #default="{ row }">{{ typeLabel(row) }}</template>
+      </el-table-column>
+      <el-table-column v-for="col in specColumns" :key="col.key" :label="$t(col.label)" min-width="105">
+        <template #default="{ row }">{{ col.value(row) }}</template>
+      </el-table-column>
+      <el-table-column v-if="showSpecSummary" :label="$t('关键参数')" min-width="300" show-overflow-tooltip>
+        <template #default="{ row }">{{ specSummary(row) }}</template>
       </el-table-column>
       <el-table-column prop="unit" :label="$t('单位')" width="80" />
       <el-table-column :label="$t('售价')" width="110" align="right">

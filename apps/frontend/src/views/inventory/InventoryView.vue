@@ -5,6 +5,7 @@ import { del, get, post } from '@/api/client';
 import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
 import { money, quantity, ISSUE_STATUS } from '@/utils/format';
+import { filterProductsByRole } from '@/utils/materialCategory';
 import ScrollTable from '@/components/ScrollTable.vue';
 
 const auth = useAuthStore();
@@ -20,6 +21,8 @@ const movementsTableRef = ref(null);
 const lowTableRef = ref(null);
 // 入库/盘点与领料只能选最小单元产品：服务、套餐、组合不可直接操作库存
 const stockableProducts = computed(() => (options.value.products || []).filter((product) => product.product_type === 'material' && product.category !== 'service'));
+// 新建领料单按当前角色过滤可选物料（销售仅主材）
+const issueProducts = computed(() => filterProductsByRole(stockableProducts.value, auth.role));
 const MOVEMENT_TYPE = { in: '入库', out: '出库', return: '退回', adjust: '盘点' };
 
 // 新建领料单（门店店员/店长均可提交）
@@ -317,7 +320,7 @@ onMounted(async () => {
           <div style="width:100%">
             <div v-for="(line, index) in issueForm.items" :key="index" class="line-row" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
               <el-select v-model="line.product_id" filterable :placeholder="$t('选择产品')" style="flex:1">
-                <el-option v-for="product in stockableProducts" :key="product.id" :value="product.id"
+                <el-option v-for="product in issueProducts" :key="product.id" :value="product.id"
                   :label="`${product.code} ${product.name}（${product.unit}）`" />
               </el-select>
               <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:120px" />

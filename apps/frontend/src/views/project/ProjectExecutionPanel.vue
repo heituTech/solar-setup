@@ -6,6 +6,7 @@ import { useAuthStore } from '@/stores/auth';
 import FileUploader from '@/components/FileUploader.vue';
 import { money } from '@/utils/format';
 import { t } from '@/i18n';
+import { filterProductsByRole, filterProductsByTag } from '@/utils/materialCategory';
 
 const props = defineProps({ detail: { type: Object, required: true }, options: { type: Object, required: true } });
 const emit = defineEmits(['reload']);
@@ -92,6 +93,7 @@ function syncElectrical() {
 function addElectricalRow(group) {
   electricalForm[group.key].push({ item_type: group.key, name: '', spec: '', unit: group.unit, qty: 1, unit_price: 0, product_id: null, remark: '' });
 }
+const electricalProducts = computed(() => filterProductsByRole(props.options.products || [], auth.role));
 function selectElectricalProduct(row, productId) {
   const product = (props.options.products || []).find((item) => Number(item.id) === Number(productId));
   if (product) Object.assign(row, { name: product.name, spec: product.model || product.code, unit: product.unit, unit_price: Number(product.sale_price || 0) });
@@ -207,7 +209,12 @@ async function rejectChangeOrder(row) {
 }
 
 // 电气装配项：配电箱、汇流箱、控制柜等，由电气工程师自行填写
-const boxProducts = computed(() => (props.options.products || []).filter((item) => item.category === 'distribution_box'));
+const boxProducts = computed(() => {
+  const boxes = (props.options.products || []).filter((item) => item.category === 'distribution_box');
+  return auth.role === 'electrical_engineer'
+    ? filterProductsByTag(boxes, 'electrical_auxiliary')
+    : boxes;
+});
 const electricalEngineerOptions = computed(() => (props.options.engineers || []).filter((item) => item.type === 'electrical' && item.user_id));
 const assemblies = computed(() => props.detail.assembly_tasks || []);
 const assemblyIssues = computed(() => (props.detail.issues || []).filter((item) => ['approved', 'issued'].includes(item.status)));
@@ -386,8 +393,8 @@ watch(() => props.detail, () => {
         <el-table :data="electricalForm[group.key]" border size="small">
           <el-table-column :label="$t('名称')" min-width="190">
             <template #default="{ row }">
-              <el-select v-if="canEditElectrical && group.key === 'inventory_material'" v-model="row.product_id" filterable size="small" style="width:100%" @change="selectElectricalProduct(row, $event)">
-                <el-option v-for="product in options.products" :key="product.id" :value="product.id" :label="`${product.code} ${product.name}`" />
+              <el-select v-if="canEditElectrical && group.key !== 'labor'" v-model="row.product_id" filterable size="small" style="width:100%" @change="selectElectricalProduct(row, $event)">
+                <el-option v-for="product in electricalProducts" :key="product.id" :value="product.id" :label="`${product.code} ${product.name}`" />
               </el-select>
               <el-input v-else-if="canEditElectrical" v-model="row.name" size="small" />
               <span v-else>{{ row.name }}</span>

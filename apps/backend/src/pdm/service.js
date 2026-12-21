@@ -11,6 +11,8 @@ const {
 const PRODUCT_TYPES = ['material', 'package', 'service', 'combination', 'service_package'];
 const STATUS_ENUM = ['active', 'inactive'];
 const CATEGORIES = ['module', 'inverter', 'battery', 'bracket', 'cable', 'distribution_box', 'package', 'combination', 'other'];
+// 物料分类标签：主材 / 电气辅材 / 结构材料
+const MATERIAL_TAGS = ['main_material', 'electrical_auxiliary', 'structural_material'];
 // 套餐生命周期：模拟（仅创建者可见）/ 在售（公司主数据）/ 作废（归档）
 const PACKAGE_STATUS = ['draft', 'on_sale', 'void'];
 // 服务项定价方式：固定价格 / 按光伏板、逆变器、电池价格比例
@@ -100,6 +102,12 @@ function buildPayload(body, { partial }) {
     payload.category = category;
   } else if (!partial) {
     payload.category = payload.product_type === 'package' ? 'package' : 'other';
+  }
+
+  if (has('material_tag')) {
+    const materialTag = str(body.material_tag, { max: 40 });
+    if (materialTag && !MATERIAL_TAGS.includes(materialTag)) badRequest('invalid_material_tag');
+    payload.material_tag = materialTag || null;
   }
 
   if (has('spec_json')) payload.spec_json = normalizeSpec(body.spec_json);
@@ -569,6 +577,7 @@ async function listProducts(db, query = {}, user) {
   }
   else if (query.exclude_package === '1') where.push("p.product_type NOT IN ('package','combination')");
   if (query.category) { where.push('p.category = ?'); params.push(query.category); }
+  if (query.material_tag) { where.push('p.material_tag = ?'); params.push(query.material_tag); }
   if (query.service_usage === 'retail') {
     where.push("(p.product_type <> 'service' OR p.service_retail_enabled = 1)");
   } else if (query.service_usage === 'package') {
@@ -586,6 +595,7 @@ async function listProducts(db, query = {}, user) {
     code: 'p.code',
     name: 'p.name',
     category: 'p.category',
+    material_tag: 'p.material_tag',
     product_type: 'p.product_type',
     brand: 'p.brand',
     model: 'p.model',
@@ -673,6 +683,12 @@ async function createProduct(db, body, user) {
   const actor = { id: user && user.id, name: user && user.name };
   // 产品与服务仅管理员维护；门店角色只能在产品主数据里自建模拟套餐
   if (!isAdmin(user) && payload.product_type !== 'package') fail('product_maintain_forbidden', 403);
+  // 物料分类标签仅对物料生效：未传时默认主材
+  if (payload.product_type === 'material') {
+    if (!payload.material_tag) payload.material_tag = 'main_material';
+  } else {
+    delete payload.material_tag;
+  }
   if (payload.product_type === 'package') {
     // 套餐价格由组件自动汇总，忽略人工传值；新建即模拟态，仅创建者可见
     delete payload.sale_price;
@@ -736,6 +752,8 @@ async function updateProduct(db, id, body, user) {
     await assertNoPendingPublish(db, id);
   }
   const payload = buildPayload(body, { partial: true });
+  // 非物料类型不保存物料分类标签
+  if (before.product_type !== 'material') delete payload.material_tag;
   if (isPackage(before)) {
     // 套餐的类型、分类、状态与价格均不允许人工维护
     for (const field of ['product_type', 'category', 'status', 'sale_price', 'cost_price', 'gross_margin']) {

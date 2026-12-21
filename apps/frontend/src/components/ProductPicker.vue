@@ -3,6 +3,8 @@ import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { get } from '@/api/client';
 import { defaultCategoryFor } from '@/utils/pickerCategory';
+import { materialTagForRole } from '@/utils/materialCategory';
+import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
 import { money } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
@@ -18,6 +20,7 @@ const props = defineProps({
   selectedItems: { type: Array, default: () => [] },
 });
 const emit = defineEmits(['update:modelValue', 'select']);
+const auth = useAuthStore();
 
 const visible = computed({
   get: () => props.modelValue,
@@ -201,6 +204,11 @@ function fetchRows({ page, page_size, sort_by, sort_order }) {
   if (filters.keyword.trim()) query.set('keyword', filters.keyword.trim());
   // 分类仅对产品页签生效
   if (filters.category && filters.type === 'material') query.set('category', filters.category);
+  // 物料页签按当前角色过滤分类标签（销售仅主材、电气仅电气辅材、结构仅结构材料）
+  if (filters.type === 'material') {
+    const tag = materialTagForRole(auth.role);
+    if (tag) query.set('material_tag', tag);
+  }
   if (filters.status) query.set('status', filters.status);
   if (props.serviceUsage) query.set('service_usage', props.serviceUsage);
   if (sort_by && sort_order) {

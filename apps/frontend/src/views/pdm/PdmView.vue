@@ -6,6 +6,7 @@ import { get, post, patch, put, del } from '@/api/client';
 import { money } from '@/utils/format';
 import { salePriceByMargin, DEFAULT_GROSS_MARGIN } from '@/utils/pricing';
 import { defaultCategoryFor } from '@/utils/pickerCategory';
+import { MATERIAL_TAGS, materialTagLabel } from '@/utils/materialCategory';
 import { downloadPackagePdf } from '@/utils/packagePdf';
 import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
@@ -24,7 +25,7 @@ const options = ref({ suppliers: [], product_categories: [], products: [] });
 
 const productTableRef = ref(null);
 const packageTableRef = ref(null);
-const productState = reactive({ keyword: '', category: '', status: '' });
+const productState = reactive({ keyword: '', category: '', material_tag: '', status: '' });
 const packageState = reactive({ keyword: '', package_status: '' });
 
 // 按产品分类展示不同的结构化规格字段，落到 products.spec_json
@@ -167,6 +168,7 @@ function fetchProducts({ page, page_size, sort_by, sort_order }) {
   query.set('product_type', active.value === 'services' ? 'service' : 'material');
   if (productState.keyword) query.set('keyword', productState.keyword);
   if (active.value === 'products' && productState.category) query.set('category', productState.category);
+  if (active.value === 'products' && productState.material_tag) query.set('material_tag', productState.material_tag);
   if (productState.status) query.set('status', productState.status);
   if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
   return get(`/pdm/products?${query.toString()}`);
@@ -196,6 +198,7 @@ function blankProduct(productType = 'material') {
   return {
     product_type: productType, name: '', name_en: '', name_km: '',
     category: productType === 'service' ? 'other' : 'module',
+    material_tag: productType === 'service' ? null : 'main_material',
     brand: '', model: '', spec: '', unit: productType === 'service' ? '' : 'pcs',
     sale_price: 0, cost_price: 0, gross_margin: DEFAULT_GROSS_MARGIN, supplier_id: null,
     service_description: '', service_pricing_mode: 'fixed',
@@ -216,7 +219,8 @@ async function openProductEdit(row) {
   productForm.value = {
     product_type: detail.product_type === 'service' ? 'service' : 'material',
     name: detail.name || '', name_en: detail.name_en || '', name_km: detail.name_km || '',
-    category: detail.category || 'other', brand: detail.brand || '', model: detail.model || '',
+    category: detail.category || 'other', material_tag: detail.material_tag || 'main_material',
+    brand: detail.brand || '', model: detail.model || '',
     spec: detail.spec || '', unit: detail.product_type === 'service' ? '' : (detail.unit || 'pcs'),
     sale_price: Number(detail.sale_price || 0), cost_price: Number(detail.cost_price || 0),
     gross_margin: Number(detail.gross_margin === null || detail.gross_margin === undefined
@@ -1049,6 +1053,9 @@ onMounted(loadOptions);
           <el-option v-for="item in options.product_categories.filter((c) => !['package', 'combination'].includes(c.value))"
             :key="item.value" :label="$t(item.label)" :value="item.value" />
         </el-select>
+        <el-select v-if="active === 'products'" v-model="productState.material_tag" :placeholder="$t('分类标签')" clearable style="width:140px" @change="loadProducts">
+          <el-option v-for="item in MATERIAL_TAGS" :key="item.value" :label="$t(item.label)" :value="item.value" />
+        </el-select>
         <el-select v-model="productState.status" :placeholder="$t('状态')" clearable style="width:110px" @change="loadProducts">
           <el-option :label="$t('启用')" value="active" />
           <el-option :label="$t('停用')" value="inactive" />
@@ -1061,6 +1068,9 @@ onMounted(loadOptions);
         <template v-if="active === 'products'">
           <el-table-column prop="category" :label="$t('分类')" min-width="110" sortable="custom">
             <template #default="{ row }">{{ $t(categoryLabel(row.category)) }}</template>
+          </el-table-column>
+          <el-table-column prop="material_tag" :label="$t('分类标签')" min-width="110" sortable="custom">
+            <template #default="{ row }">{{ $t(materialTagLabel(row.material_tag)) }}</template>
           </el-table-column>
           <el-table-column prop="brand" :label="$t('品牌')" min-width="110" sortable="custom" />
           <el-table-column prop="model" :label="$t('型号')" min-width="130" sortable="custom" />
@@ -1400,6 +1410,13 @@ onMounted(loadOptions);
                 <el-select v-model="productForm.category" style="width:100%">
                   <el-option v-for="item in options.product_categories.filter((c) => c.value !== 'package')" :key="item.value"
                     :label="$t(item.label)" :value="item.value" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12">
+              <el-form-item :label="$t('分类标签')">
+                <el-select v-model="productForm.material_tag" style="width:100%">
+                  <el-option v-for="item in MATERIAL_TAGS" :key="item.value" :label="$t(item.label)" :value="item.value" />
                 </el-select>
               </el-form-item>
             </el-col>

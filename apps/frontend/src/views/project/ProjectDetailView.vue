@@ -12,6 +12,7 @@ import {
   money, STAGE_LABEL, STAGE_TYPE, QUOTE_STATUS, ISSUE_STATUS, PAY_STATUS, paymentMethodLabel,
 } from '@/utils/format';
 import { t } from '@/i18n';
+import { filterProductsByRole, filterProductsByTag } from '@/utils/materialCategory';
 
 const route = useRoute();
 const router = useRouter();
@@ -43,7 +44,10 @@ const files = computed(() => detail.value?.files || []);
 const audits = computed(() => detail.value?.audits || []);
 
 const canSurvey = computed(() => ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'].includes(auth.role));
-const materialProducts = computed(() => (options.value.products || []).filter((product) => product.product_type !== 'package'));
+const materialProducts = computed(() => filterProductsByRole(
+  (options.value.products || []).filter((product) => product.product_type !== 'package'),
+  auth.role
+));
 const canSell = computed(() => auth.canSell);
 const canManage = computed(() => auth.isManager);
 const canConstruct = computed(() => ['admin', 'construction_captain'].includes(auth.role));
@@ -308,7 +312,12 @@ const projectEngineers = computed(() => {
 });
 const structuralEngineers = computed(() => projectEngineers.value.filter((item) => item.type === 'structural'));
 const electricalEngineers = computed(() => projectEngineers.value.filter((item) => item.type === 'electrical'));
-const cableProducts = computed(() => (options.value.products || []).filter((item) => item.category === 'cable'));
+const cableProducts = computed(() => {
+  const cables = (options.value.products || []).filter((item) => item.category === 'cable');
+  return auth.role === 'electrical_engineer'
+    ? filterProductsByTag(cables, 'electrical_auxiliary')
+    : cables;
+});
 function assignedEngineerOptionId(roleType) {
   const assigned = assignedEngineers.value.find((item) => item.role_type === roleType);
   if (!assigned) return null;
@@ -439,6 +448,17 @@ function addStructuralRow(group) {
   });
 }
 function removeStructuralRow(group, index) { structuralForm[group].splice(index, 1); }
+function selectStructuralProduct(row, productId) {
+  const product = (options.value.products || []).find((item) => Number(item.id) === Number(productId));
+  if (product) {
+    Object.assign(row, {
+      name: product.name,
+      spec: product.model || product.code,
+      unit: product.unit,
+      unit_price: Number(product.sale_price || 0),
+    });
+  }
+}
 function structuralAmount(row) {
   return Math.round(Number(row.qty || 0) * Number(row.unit_price || 0) * 100) / 100;
 }
@@ -1194,7 +1214,12 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
             <el-table :data="structuralForm[group.key]" border size="small">
               <el-table-column :label="$t('名称')" min-width="150">
                 <template #default="{ row }">
-                  <el-input v-if="canEditStructural" v-model="row.name" size="small" />
+                  <el-select v-if="canEditStructural && group.key !== 'labor'" v-model="row.product_id"
+                    filterable size="small" style="width:100%" @change="selectStructuralProduct(row, $event)">
+                    <el-option v-for="product in materialProducts" :key="product.id" :value="product.id"
+                      :label="`${product.code} ${product.name}`" />
+                  </el-select>
+                  <el-input v-else-if="canEditStructural" v-model="row.name" size="small" />
                   <span v-else>{{ row.name || '-' }}</span>
                 </template>
               </el-table-column>

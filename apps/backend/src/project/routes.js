@@ -777,6 +777,29 @@ async function rejectElectricalQuote(ctx) {
   );
 }
 
+async function listProjectPackages(ctx) {
+  ctx.body = await projectService.listProjectPackages(ctx.app.db, ctx.params.id, ctx.state.user);
+}
+
+async function createProjectPackage(ctx) {
+  ctx.body = await projectService.saveProjectPackage(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
+  );
+  ctx.status = 201;
+}
+
+async function updateProjectPackage(ctx) {
+  ctx.body = await projectService.saveProjectPackage(
+    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user, ctx.params.packageId
+  );
+}
+
+async function deleteProjectPackage(ctx) {
+  ctx.body = await projectService.deleteProjectPackage(
+    ctx.app.db, ctx.params.id, ctx.params.packageId, ctx.state.user
+  );
+}
+
 async function createQuote(ctx) {
   const project = await projectService.getProjectRaw(ctx.app.db, ctx.params.id);
   const result = await projectService.createQuote(ctx.app.db, project.id, ctx.request.body || {}, ctx.state.user);
@@ -1097,6 +1120,11 @@ function mount(router, app) {
   router.post('/pv/api/erp/project/projects/:id/electrical-quote/submit', app.auth, roles('electrical_engineer'), submitElectricalQuote);
   router.post('/pv/api/erp/project/projects/:id/electrical-quote/approve', app.auth, managers, approveElectricalQuote);
   router.post('/pv/api/erp/project/projects/:id/electrical-quote/reject', app.auth, managers, rejectElectricalQuote);
+
+  router.get('/pv/api/erp/project/projects/:id/packages', app.auth, listProjectPackages);
+  router.post('/pv/api/erp/project/projects/:id/packages', app.auth, storeTeam, createProjectPackage);
+  router.put('/pv/api/erp/project/projects/:id/packages/:packageId', app.auth, storeTeam, updateProjectPackage);
+  router.delete('/pv/api/erp/project/projects/:id/packages/:packageId', app.auth, storeTeam, deleteProjectPackage);
 
   router.post('/pv/api/erp/project/projects/:id/quotes', app.auth, storeTeam, createQuote);
   router.post('/pv/api/erp/project/projects/:id/quotes/:quoteId/approve', app.auth, managers, approveQuote);

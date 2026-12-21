@@ -107,6 +107,7 @@
         </el-table>
       </template>
       <template #footer>
+        <el-button type="primary" :loading="exportingPackagePdf" @click="exportPackagePdf">{{ $t('导出 PDF') }}</el-button>
         <el-button @click="packageDetailVisible = false">{{ $t('关闭') }}</el-button>
       </template>
     </el-dialog>
@@ -151,6 +152,7 @@ import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch } from '@/api/client';
 import { money } from '@/utils/format';
+import { downloadPackagePdf } from '@/utils/packagePdf';
 import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
@@ -207,6 +209,7 @@ function jump(row) {
 // 套餐上架审批：店长只读查看套餐明细后决定是否上架
 const packageDetail = ref(null);
 const packageDetailVisible = ref(false);
+const exportingPackagePdf = ref(false);
 
 async function openPackageDetail(row) {
   try {
@@ -214,6 +217,18 @@ async function openPackageDetail(row) {
     packageDetailVisible.value = true;
   } catch (error) {
     ElMessage.error(error.message || t('加载套餐明细失败'));
+  }
+}
+
+async function exportPackagePdf() {
+  if (!packageDetail.value || exportingPackagePdf.value) return;
+  exportingPackagePdf.value = true;
+  try {
+    await downloadPackagePdf(packageDetail.value);
+  } catch (error) {
+    ElMessage.error(error.message || t('导出失败'));
+  } finally {
+    exportingPackagePdf.value = false;
   }
 }
 

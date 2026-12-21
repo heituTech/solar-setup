@@ -138,7 +138,7 @@ async function actualsOf(db, storeId, month, userId = null, mode = 'capacity') {
         `SELECT COUNT(DISTINCT o.id) AS total,
                 COALESCE(SUM(CASE
                   WHEN o.include_minor_items = 1
-                    OR i.item_type IN ('package','combination')
+                    OR i.item_type IN ('package','combination','project_package')
                     OR (pr.category IS NOT NULL AND pr.category NOT IN (${minorMarks}))
                   THEN i.amount / ? ELSE 0 END), 0) AS weighted
          FROM sales_orders o

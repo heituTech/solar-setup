@@ -8,11 +8,22 @@ const {
   fail, badRequest, notFound, conflict, str, money, pageParams, paged, sortClause,
 } = require('../common/http');
 
-const PRODUCT_TYPES = ['material', 'package', 'service', 'combination'];
+const PRODUCT_TYPES = ['material', 'package', 'service', 'combination', 'service_package'];
 const STATUS_ENUM = ['active', 'inactive'];
 const CATEGORIES = ['module', 'inverter', 'battery', 'bracket', 'cable', 'distribution_box', 'package', 'combination', 'other'];
 // 套餐生命周期：模拟（仅创建者可见）/ 在售（公司主数据）/ 作废（归档）
 const PACKAGE_STATUS = ['draft', 'on_sale', 'void'];
+// 服务项定价方式：固定价格 / 按光伏板、逆变器、电池价格比例
+const SERVICE_PRICING_MODES = ['fixed', 'ratio'];
+// 服务包组件（产品/组合/服务/服务包）统一查询字段
+const BOM_COMPONENT_SELECT = `b.*, c.code AS component_code, c.name AS component_name, c.unit AS component_unit,
+  c.category AS component_category, c.product_type AS component_product_type,
+  c.cost_price AS component_cost_price, c.sale_price AS component_sale_price,
+  c.service_description AS component_service_description,
+  c.service_pricing_mode AS component_service_pricing_mode,
+  c.service_ratio_module AS component_service_ratio_module,
+  c.service_ratio_inverter AS component_service_ratio_inverter,
+  c.service_ratio_battery AS component_service_ratio_battery`;
 
 function parseJson(value, fallback = null) {
   if (value === null || value === undefined) return fallback;
@@ -47,6 +58,30 @@ function buildPayload(body, { partial }) {
   text('model', { max: 120 });
   text('spec', { max: 255 });
   text('unit', { max: 20 });
+  if (has('service_description')) {
+    payload.service_description = str(body.service_description, { max: 500, field: 'service_description' });
+  }
+  if (has('service_pricing_mode')) {
+    const mode = str(body.service_pricing_mode, { max: 20 }) || 'fixed';
+    if (!SERVICE_PRICING_MODES.includes(mode)) badRequest('invalid_service_pricing_mode');
+    payload.service_pricing_mode = mode;
+  } else if (!partial) {
+    payload.service_pricing_mode = 'fixed';
+  }
+  const ratioField = (field) => {
+    if (!has(field)) return;
+    const value = Number(body[field]);
+    if (!Number.isFinite(value) || value < 0 || value > 100) badRequest('invalid_service_ratio');
+    payload[field] = Math.round(value * 100) / 100;
+  };
+  ratioField('service_ratio_module');
+  ratioField('service_ratio_inverter');
+  ratioField('service_ratio_battery');
+  if (!partial) {
+    payload.service_ratio_module = payload.service_ratio_module || 0;
+    payload.service_ratio_inverter = payload.service_ratio_inverter || 0;
+    payload.service_ratio_battery = payload.service_ratio_battery || 0;
+  }
 
   if (has('product_type')) {
     const type = str(body.product_type, { max: 20 }) || 'material';
@@ -85,7 +120,11 @@ function buildPayload(body, { partial }) {
   }
 
   if (!partial) {
-    if (!payload.unit) payload.unit = payload.product_type === 'package' ? 'set' : 'pcs';
+    if (!payload.unit) {
+      if (['package', 'service_package'].includes(payload.product_type)) payload.unit = 'set';
+      else if (payload.product_type === 'service') payload.unit = '项';
+      else payload.unit = 'pcs';
+    }
   }
   return payload;
 }
@@ -182,7 +221,211 @@ function sumBomPrice(lines, field) {
   ));
 }
 
-/** 套餐价格 = Σ(组件价格 × 数量)；组合按组合自身售价计入，不展开。 */
+async function loadBomComponentLines(db, bomType, parentIds) {
+  const ids = Array.isArray(parentIds) ? parentIds : [parentIds];
+  if (!ids.length) return [];
+  const [lines] = await db.query(
+    `SELECT ${BOM_COMPONENT_SELECT}
+     FROM product_bom_items b
+     JOIN products c ON c.id = b.component_product_id
+     WHERE b.bom_type = ? AND b.parent_product_id IN (${ids.map(() => '?').join(',')})
+     ORDER BY b.sort_order, b.id`,
+    [bomType, ...ids]
+  );
+  return lines;
+}
+
+async function loadComboMembersMap(db, comboIds) {
+  const map = new Map();
+  if (!comboIds.length) return map;
+  const [rows] = await db.query(
+    `SELECT b.parent_product_id, b.qty AS member_qty, c.id, c.code, c.name, c.unit,
+            c.category, c.product_type, c.sale_price, c.cost_price
+     FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
+     WHERE b.bom_type = 'combination' AND b.parent_product_id IN (${comboIds.map(() => '?').join(',')})
+     ORDER BY b.sort_order, b.id`,
+    comboIds
+  );
+  for (const row of rows) {
+    const key = Number(row.parent_product_id);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(row);
+  }
+  return map;
+}
+
+async function loadServiceMembersMap(db, servicePackageIds) {
+  const map = new Map();
+  if (!servicePackageIds.length) return map;
+  const [rows] = await db.query(
+    `SELECT b.parent_product_id, b.qty AS member_qty, c.id, c.code, c.name, c.unit,
+            c.category, c.product_type, c.sale_price, c.cost_price,
+            c.service_description, c.service_pricing_mode,
+            c.service_ratio_module, c.service_ratio_inverter, c.service_ratio_battery
+     FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
+     WHERE b.bom_type = 'service_package' AND b.parent_product_id IN (${servicePackageIds.map(() => '?').join(',')})
+     ORDER BY b.sort_order, b.id`,
+    servicePackageIds
+  );
+  for (const row of rows) {
+    const key = Number(row.parent_product_id);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(row);
+  }
+  return map;
+}
+
+/** 服务项按套餐内光伏板/逆变器/电池金额比例计价，或取固定售价。 */
+function calcServicePrice(service, bases) {
+  const mode = service.service_pricing_mode === 'ratio' ? 'ratio' : 'fixed';
+  const ratios = {
+    module: Number(service.service_ratio_module || 0),
+    inverter: Number(service.service_ratio_inverter || 0),
+    battery: Number(service.service_ratio_battery || 0),
+  };
+  const unitPrice = mode === 'ratio'
+    ? roundMoney(
+      bases.module * ratios.module / 100
+      + bases.inverter * ratios.inverter / 100
+      + bases.battery * ratios.battery / 100
+    )
+    : roundMoney(service.sale_price || 0);
+  return {
+    unit_price: unitPrice,
+    cost_price: roundMoney(service.cost_price || 0),
+    pricing_mode: mode,
+    ratios,
+  };
+}
+
+function computeBases(lines, comboMembers) {
+  const bases = { module: 0, inverter: 0, battery: 0 };
+  const add = (category, amount) => {
+    if (category === 'module' || category === 'inverter' || category === 'battery') {
+      bases[category] += Number(amount) || 0;
+    }
+  };
+  for (const line of lines) {
+    const qty = Number(line.qty) || 0;
+    const type = line.component_product_type;
+    if (type === 'combination') {
+      for (const member of comboMembers.get(Number(line.component_product_id)) || []) {
+        add(member.category, Number(member.sale_price || 0) * qty * Number(member.member_qty || 0));
+      }
+    } else if (type === 'material') {
+      add(line.component_category, Number(line.component_sale_price || 0) * qty);
+    }
+  }
+  return bases;
+}
+
+/** 按套餐上下文计算每行实际售价/成本：处理比例服务项、服务包与产品组合展开信息。 */
+async function priceLines(db, lines, options = {}) {
+  const comboIds = [...new Set(lines
+    .filter((line) => line.component_product_type === 'combination')
+    .map((line) => Number(line.component_product_id)))];
+  const servicePackageIds = [...new Set(lines
+    .filter((line) => line.component_product_type === 'service_package')
+    .map((line) => Number(line.component_product_id)))];
+  const comboMembers = options.comboMembers || await loadComboMembersMap(db, comboIds);
+  const serviceMembers = options.serviceMembers || await loadServiceMembersMap(db, servicePackageIds);
+  const bases = computeBases(lines, comboMembers);
+  let totalSale = 0;
+  let totalCost = 0;
+  const priced = lines.map((line) => {
+    const type = line.component_product_type;
+    const qty = Number(line.qty) || 0;
+    let unitPrice = roundMoney(line.component_sale_price || 0);
+    let costPrice = roundMoney(line.component_cost_price || 0);
+    let extra = {};
+    if (type === 'service') {
+      const result = calcServicePrice({
+        sale_price: line.component_sale_price,
+        cost_price: line.component_cost_price,
+        service_pricing_mode: line.component_service_pricing_mode,
+        service_ratio_module: line.component_service_ratio_module,
+        service_ratio_inverter: line.component_service_ratio_inverter,
+        service_ratio_battery: line.component_service_ratio_battery,
+      }, bases);
+      unitPrice = result.unit_price;
+      costPrice = result.cost_price;
+      extra = {
+        component_pricing_mode: result.pricing_mode,
+        service_ratios: result.ratios,
+      };
+    } else if (type === 'service_package') {
+      let spSale = 0;
+      let spCost = 0;
+      const members = [];
+      for (const member of serviceMembers.get(Number(line.component_product_id)) || []) {
+        const result = calcServicePrice(member, bases);
+        const memberQty = Number(member.member_qty) || 1;
+        spSale += result.unit_price * memberQty;
+        spCost += result.cost_price * memberQty;
+        members.push({
+          product_id: Number(member.id),
+          product_code: member.code,
+          product_name: member.name,
+          unit: member.unit,
+          product_type: 'service',
+          qty: memberQty,
+          unit_price: result.unit_price,
+          pricing_mode: result.pricing_mode,
+          ratios: result.ratios,
+          service_description: member.service_description || null,
+        });
+      }
+      unitPrice = roundMoney(spSale);
+      costPrice = roundMoney(spCost);
+      extra = {
+        component_pricing_mode: 'service_package',
+        service_members: members,
+      };
+    } else if (type === 'combination') {
+      extra = {
+        component_members: (comboMembers.get(Number(line.component_product_id)) || []).map((member) => ({
+          product_id: Number(member.id),
+          product_code: member.code,
+          product_name: member.name,
+          unit: member.unit,
+          product_type: member.product_type || 'material',
+          category: member.category,
+          qty: Number(member.member_qty) || 1,
+          unit_price: roundMoney(member.sale_price || 0),
+          cost_price: roundMoney(member.cost_price || 0),
+        })),
+      };
+    }
+    const amount = roundMoney(unitPrice * qty);
+    const costAmount = roundMoney(costPrice * qty);
+    totalSale += amount;
+    totalCost += costAmount;
+    return {
+      ...line,
+      qty,
+      unit_price: unitPrice,
+      amount,
+      cost_price: costPrice,
+      cost_amount: costAmount,
+      component_sale_price: unitPrice,
+      component_cost_price: costPrice,
+      ...extra,
+    };
+  });
+  return {
+    lines: priced,
+    total_sale_price: roundMoney(totalSale),
+    total_cost_price: roundMoney(totalCost),
+    gross_margin: totalSale > 0 ? roundMoney((totalSale - totalCost) / totalSale * 100) : 0,
+    bases: {
+      module: roundMoney(bases.module),
+      inverter: roundMoney(bases.inverter),
+      battery: roundMoney(bases.battery),
+    },
+  };
+}
+
+/** 套餐价格 = Σ(组件实际价格 × 数量)；组合按组合自身售价计入，不展开。 */
 function applyPackagePricing(row, lines) {
   row.components = lines;
   row.component_count = lines.length;
@@ -197,20 +440,32 @@ function applyPackagePricing(row, lines) {
 }
 
 async function recalcPackagePricing(conn, packageId) {
-  const [[row]] = await conn.query(
-    `SELECT COALESCE(SUM(b.qty * c.sale_price), 0) AS sale,
-            COALESCE(SUM(b.qty * c.cost_price), 0) AS cost
-     FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
-     WHERE b.bom_type = 'sales' AND b.parent_product_id = ?`,
-    [packageId]
-  );
-  const pricing = { sale_price: roundMoney(row.sale), cost_price: roundMoney(row.cost) };
-  pricing.gross_margin = pricing.sale_price > 0
-    ? Math.round((pricing.sale_price - pricing.cost_price) / pricing.sale_price * 10000) / 100
-    : 0;
+  const lines = await loadBomComponentLines(conn, 'sales', packageId);
+  const priced = await priceLines(conn, lines);
+  const pricing = {
+    sale_price: priced.total_sale_price,
+    cost_price: priced.total_cost_price,
+    gross_margin: priced.gross_margin,
+  };
   await conn.query(
     'UPDATE products SET sale_price = ?, cost_price = ?, gross_margin = ? WHERE id = ?',
     [pricing.sale_price, pricing.cost_price, pricing.gross_margin, packageId]
+  );
+  return pricing;
+}
+
+/** 服务包自身只保存固定服务项的参考汇总；比例服务项在套餐上下文中动态计算。 */
+async function recalcServicePackagePricing(conn, servicePackageId) {
+  const lines = await loadBomComponentLines(conn, 'service_package', servicePackageId);
+  const priced = await priceLines(conn, lines);
+  const pricing = {
+    sale_price: priced.total_sale_price,
+    cost_price: priced.total_cost_price,
+    gross_margin: priced.gross_margin,
+  };
+  await conn.query(
+    'UPDATE products SET sale_price = ?, cost_price = ?, gross_margin = ? WHERE id = ?',
+    [pricing.sale_price, pricing.cost_price, pricing.gross_margin, servicePackageId]
   );
   return pricing;
 }
@@ -235,20 +490,25 @@ async function recalcCombinationPricing(conn, combinationId) {
   return pricing;
 }
 
-/** 成员调价后重算引用它的组合与套餐，保证上层价格始终等于成员价格之和。 */
-async function recalcParentsForComponent(conn, componentId) {
+/** 成员调价后重算引用它的组合、服务包与套餐，保证上层价格始终基于最新成员价格。 */
+async function recalcParentsForComponent(conn, componentId, visited = new Set()) {
+  const key = Number(componentId);
+  if (visited.has(key)) return;
+  visited.add(key);
   const [parents] = await conn.query(
     `SELECT DISTINCT p.id, p.product_type FROM product_bom_items b
      JOIN products p ON p.id = b.parent_product_id
-     WHERE b.bom_type IN ('combination', 'sales') AND b.component_product_id = ?`,
+     WHERE b.bom_type IN ('combination', 'service_package', 'sales') AND b.component_product_id = ?`,
     [componentId]
   );
   for (const parent of parents) {
     if (parent.product_type === 'combination') {
       await recalcCombinationPricing(conn, parent.id);
-      // 组合价格变化后，引用该组合的套餐需继续向上重算
-      await recalcParentsForComponent(conn, parent.id);
-    } else {
+      await recalcParentsForComponent(conn, parent.id, visited);
+    } else if (parent.product_type === 'service_package') {
+      await recalcServicePackagePricing(conn, parent.id);
+      await recalcParentsForComponent(conn, parent.id, visited);
+    } else if (parent.product_type === 'package') {
       await recalcPackagePricing(conn, parent.id);
     }
   }
@@ -305,11 +565,11 @@ async function getProduct(db, id, user) {
   const product = await rawProduct(db, id);
   await assertPackageVisible(db, product, user);
   product.spec_json = parseJson(product.spec_json, null);
-  const bomType = product.product_type === 'combination' ? 'combination' : 'sales';
-  const [components] = await db.query(
-    `SELECT b.*, c.code AS component_code, c.name AS component_name, c.unit AS component_unit,
-            c.category AS component_category, c.product_type AS component_product_type,
-            c.cost_price AS component_cost_price, c.sale_price AS component_sale_price
+  const bomType = product.product_type === 'combination'
+    ? 'combination'
+    : product.product_type === 'service_package' ? 'service_package' : 'sales';
+  let [components] = await db.query(
+    `SELECT ${BOM_COMPONENT_SELECT}
      FROM product_bom_items b
      JOIN products c ON c.id = b.component_product_id
      WHERE b.bom_type = ? AND b.parent_product_id = ?
@@ -323,8 +583,13 @@ async function getProduct(db, id, user) {
     (sum, line) => sum + Number(line.component_cost_price) * Number(line.qty), 0
   ) * 100) / 100;
   let salePrice = Number(product.sale_price);
-  // 套餐与组合价格不落人工值，读取时按成员价格实时汇总
-  if (isPackage(product) || product.product_type === 'combination') {
+  // 套餐/服务包与组合价格不落人工值，读取时按成员实际价格实时汇总（含比例服务项）
+  if (isPackage(product) || product.product_type === 'service_package') {
+    const priced = await priceLines(db, components);
+    components = priced.lines;
+    salePrice = priced.total_sale_price;
+    bomCost = priced.total_cost_price;
+  } else if (product.product_type === 'combination') {
     salePrice = sumBomPrice(components, 'component_sale_price');
     bomCost = sumBomPrice(components, 'component_cost_price');
   }
@@ -373,6 +638,21 @@ async function createProduct(db, body, user) {
     payload.created_by_name = user.name || null;
     payload.store_id = user.store_id || null;
     payload.status = 'inactive';
+  } else if (payload.product_type === 'service') {
+    if (!payload.service_description) badRequest('service_description_required');
+    const mode = payload.service_pricing_mode || 'fixed';
+    payload.service_pricing_mode = mode;
+    payload.category = 'other';
+    payload.cost_price = 0;
+    payload.gross_margin = 0;
+    payload.sale_price = mode === 'ratio' ? 0 : roundMoney(body.sale_price || 0);
+    if (mode === 'fixed' && Number(payload.sale_price) < 0) badRequest('invalid_sale_price');
+  } else if (payload.product_type === 'service_package') {
+    payload.category = 'other';
+    payload.unit = payload.unit || 'set';
+    payload.sale_price = 0;
+    payload.cost_price = 0;
+    payload.gross_margin = 0;
   } else if (payload.product_type !== 'combination') {
     // 售价 = 成本价 ÷（1 - 毛利润率）；新建产品默认毛利润率 30%
     if (payload.gross_margin === undefined) payload.gross_margin = 30;
@@ -413,6 +693,29 @@ async function updateProduct(db, id, body, user) {
     for (const field of ['product_type', 'category', 'status', 'sale_price', 'cost_price', 'gross_margin']) {
       delete payload[field];
     }
+  } else if (before.product_type === 'service_package') {
+    // 服务包组件与价格由服务项自动汇总；通用编辑仅允许基础信息
+    for (const field of ['product_type', 'category', 'sale_price', 'cost_price', 'gross_margin']) {
+      delete payload[field];
+    }
+  } else if (before.product_type === 'service') {
+    for (const field of ['product_type', 'category', 'cost_price', 'gross_margin']) delete payload[field];
+    const nextDescription = Object.prototype.hasOwnProperty.call(payload, 'service_description')
+      ? payload.service_description
+      : before.service_description;
+    if (!nextDescription || !String(nextDescription).trim()) badRequest('service_description_required');
+    const mode = payload.service_pricing_mode || before.service_pricing_mode || 'fixed';
+    payload.service_pricing_mode = mode;
+    if (mode === 'ratio') {
+      payload.sale_price = 0;
+    } else if (payload.sale_price !== undefined) {
+      if (Number(payload.sale_price) < 0) badRequest('invalid_sale_price');
+      payload.sale_price = roundMoney(payload.sale_price);
+    } else {
+      payload.sale_price = roundMoney(before.sale_price || 0);
+    }
+    payload.cost_price = 0;
+    payload.gross_margin = 0;
   } else if (before.product_type === 'combination') {
     // 组合价格与毛利率由成员自动汇总，不允许人工维护
     delete payload.gross_margin;
@@ -434,9 +737,8 @@ async function updateProduct(db, id, body, user) {
       `UPDATE products SET ${columns.map((c) => `\`${c}\` = ?`).join(', ')} WHERE id = ?`,
       [...columns.map((c) => payload[c]), id]
     );
-    // 组件价格变更后，同步刷新引用它的组合与套餐价格
-    if (!isPackage(before) && (Object.prototype.hasOwnProperty.call(body, 'cost_price')
-      || Object.prototype.hasOwnProperty.call(body, 'gross_margin'))) {
+    // 组件价格/服务比例变更后，同步刷新引用它的组合、服务包与套餐价格
+    if (!isPackage(before) && before.product_type !== 'service_package') {
       await recalcParentsForComponent(conn, id);
     }
     const [rows] = await conn.query('SELECT * FROM products WHERE id = ?', [id]);
@@ -494,7 +796,9 @@ async function saveBomLines(db, parentId, items, user, { parentType, bomType, re
     const component = componentMap.get(item.componentId);
     if (!component) badRequest('component_not_found');
     if (component.product_type === 'package') badRequest('component_cannot_be_package');
-    if (parentType === 'combination' && component.product_type === 'combination') badRequest('component_cannot_be_combination');
+    if (parentType === 'combination' && ['combination', 'service_package'].includes(component.product_type)) {
+      badRequest('component_cannot_be_combination');
+    }
   }
   if (requireCombination) {
     const hasCombination = normalized.some((item) => componentMap.get(item.componentId)?.product_type === 'combination');
@@ -773,9 +1077,7 @@ async function listPackages(db, query = {}, user) {
   if (rows.length) {
     const ids = rows.map((row) => row.id);
     const [lines] = await db.query(
-      `SELECT b.*, c.code AS component_code, c.name AS component_name, c.unit AS component_unit,
-              c.category AS component_category, c.cost_price AS component_cost_price,
-              c.sale_price AS component_sale_price
+      `SELECT ${BOM_COMPONENT_SELECT}
        FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
        WHERE b.bom_type = 'sales' AND b.parent_product_id IN (${ids.map(() => '?').join(',')})
        ORDER BY b.sort_order, b.id`,
@@ -784,7 +1086,8 @@ async function listPackages(db, query = {}, user) {
     for (const row of rows) {
       row.spec_json = parseJson(row.spec_json, null);
       const ownLines = lines.filter((line) => Number(line.parent_product_id) === Number(row.id));
-      applyPackagePricing(row, ownLines);
+      const priced = await priceLines(db, ownLines);
+      applyPackagePricing(row, priced.lines);
       row.pending_request_status = row.pending_request_status || null;
       row.permissions = {
         edit: canEditPackage(user, row) && !row.pending_request_status,
@@ -892,16 +1195,48 @@ async function expandPackage(db, id, qtyValue, user) {
   if (product.product_type !== 'package') badRequest('not_a_package');
   if (!product.components.length) badRequest('package_has_no_bom');
 
-  const leaves = await expandComboLines(db, product.components.map((line) => ({
-    product_id: Number(line.component_product_id),
-    product_type: line.component_product_type,
-    code: line.component_code,
-    name: line.component_name,
-    unit: line.component_unit,
-    qty: Number(line.qty),
-    sale_price: Number(line.component_sale_price),
-    cost_price: Number(line.component_cost_price),
-  })));
+  let leaves = [];
+  for (const line of product.components) {
+    const type = line.component_product_type;
+    const lineQty = Number(line.qty);
+    if (type === 'combination') {
+      const expanded = await expandComboLines(db, [{
+        product_id: Number(line.component_product_id),
+        product_type: type,
+        code: line.component_code,
+        name: line.component_name,
+        unit: line.component_unit,
+        qty: lineQty,
+        sale_price: Number(line.unit_price || line.component_sale_price),
+        cost_price: Number(line.cost_price || line.component_cost_price),
+      }]);
+      leaves.push(...expanded);
+    } else if (type === 'service_package') {
+      for (const service of line.service_members || []) {
+        leaves.push({
+          product_id: Number(service.product_id),
+          code: service.product_code,
+          name: service.product_name,
+          unit: service.unit,
+          product_type: 'service',
+          qty: Math.round(lineQty * Number(service.qty || 1) * 1000) / 1000,
+          sale_price: Number(service.unit_price || 0),
+          cost_price: 0,
+        });
+      }
+    } else {
+      leaves.push({
+        product_id: Number(line.component_product_id),
+        code: line.component_code,
+        name: line.component_name,
+        unit: line.component_unit,
+        product_type: type,
+        qty: lineQty,
+        sale_price: Number(line.unit_price || line.component_sale_price),
+        cost_price: Number(line.cost_price || line.component_cost_price),
+      });
+    }
+  }
   if (!leaves.length) badRequest('package_has_no_bom');
 
   const unitPrice = Number(product.sale_price) || 0;
@@ -952,21 +1287,38 @@ async function packageSnapshot(db, productIds, user) {
   const map = new Map();
 
   if (packageIds.length) {
-    const [lines] = await db.query(
-      `SELECT b.parent_product_id, b.qty, c.id AS product_id, c.code, c.name, c.unit, c.product_type,
-              c.sale_price, c.cost_price
-       FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
-       WHERE b.bom_type = 'sales' AND b.parent_product_id IN (${packageIds.map(() => '?').join(',')})
-       ORDER BY b.sort_order, b.id`,
-      packageIds
-    );
+    const lines = await loadBomComponentLines(db, 'sales', packageIds);
+    const servicePackageIds = [...new Set(lines
+      .filter((line) => line.component_product_type === 'service_package')
+      .map((line) => Number(line.component_product_id)))];
+    const serviceMembers = await loadServiceMembersMap(db, servicePackageIds);
     for (const line of lines) {
       const key = Number(line.parent_product_id);
       if (!map.has(key)) map.set(key, []);
+      const type = line.component_product_type;
+      const lineQty = Number(line.qty);
+      if (type === 'service_package') {
+        for (const service of serviceMembers.get(Number(line.component_product_id)) || []) {
+          map.get(key).push({
+            product_id: Number(service.id),
+            product_code: service.code,
+            product_name: service.name,
+            unit: service.unit,
+            product_type: 'service',
+            qty: Math.round(lineQty * Number(service.member_qty || 1) * 1000) / 1000,
+          });
+        }
+        continue;
+      }
       const leaves = await expandComboLines(db, [{
-        product_id: Number(line.product_id), product_type: line.product_type,
-        code: line.code, name: line.name, unit: line.unit,
-        qty: Number(line.qty), sale_price: Number(line.sale_price), cost_price: Number(line.cost_price),
+        product_id: Number(line.component_product_id),
+        product_type: type,
+        code: line.component_code,
+        name: line.component_name,
+        unit: line.component_unit,
+        qty: lineQty,
+        sale_price: Number(line.component_sale_price),
+        cost_price: Number(line.component_cost_price),
       }]);
       for (const leaf of leaves) {
         map.get(key).push({
@@ -1006,9 +1358,347 @@ async function packageSnapshot(db, productIds, user) {
   return map;
 }
 
+// ---------------------------------------------------------------------------
+// 服务包（仅系统管理员维护，销售/店长可查看）与套餐预览/项目套餐解析
+// ---------------------------------------------------------------------------
+function standardLineFromProduct(product, qty) {
+  return {
+    component_product_id: Number(product.id),
+    qty: Number(qty),
+    component_code: product.code,
+    component_name: product.name,
+    component_unit: product.unit,
+    component_category: product.category,
+    component_product_type: product.product_type,
+    component_cost_price: roundMoney(product.cost_price || 0),
+    component_sale_price: roundMoney(product.sale_price || 0),
+    component_service_description: product.service_description || null,
+    component_service_pricing_mode: product.service_pricing_mode || 'fixed',
+    component_service_ratio_module: Number(product.service_ratio_module || 0),
+    component_service_ratio_inverter: Number(product.service_ratio_inverter || 0),
+    component_service_ratio_battery: Number(product.service_ratio_battery || 0),
+  };
+}
+
+async function buildInputLines(db, items, { allowPackage = false } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) badRequest('bom_items_required');
+  const normalized = [];
+  const seen = new Set();
+  for (const item of list) {
+    const componentId = Number(item.component_product_id || item.product_id || item.id);
+    if (!componentId) badRequest('component_required');
+    if (seen.has(componentId)) continue;
+    seen.add(componentId);
+    const qty = item.qty === undefined || item.qty === null || item.qty === '' ? 1 : Number(item.qty);
+    if (!Number.isFinite(qty) || qty <= 0) badRequest('invalid_quantity');
+    if (!Number.isInteger(qty)) badRequest('quantity_must_be_integer');
+    normalized.push({ componentId, qty });
+  }
+  const ids = normalized.map((item) => item.componentId);
+  const [products] = await db.query(
+    `SELECT * FROM products WHERE id IN (${ids.map(() => '?').join(',')})`, ids
+  );
+  const map = new Map(products.map((row) => [Number(row.id), row]));
+  return normalized.map((item) => {
+    const product = map.get(item.componentId);
+    if (!product) badRequest('component_not_found');
+    if (!allowPackage && product.product_type === 'package') badRequest('component_cannot_be_package');
+    return standardLineFromProduct(product, item.qty);
+  });
+}
+
+async function previewPackage(db, body = {}) {
+  const lines = await buildInputLines(db, body.lines || [], { allowPackage: false });
+  const priced = await priceLines(db, lines);
+  return {
+    lines: priced.lines,
+    total_sale_price: priced.total_sale_price,
+    total_cost_price: priced.total_cost_price,
+    gross_margin: priced.gross_margin,
+    bases: priced.bases,
+  };
+}
+
+/** 展开套餐报价行为叶子组件快照：组合展开到成员，服务包展开到服务项。 */
+function expandProposalComponents(lines) {
+  const components = [];
+  for (const line of lines) {
+    const qty = Number(line.qty) || 0;
+    const type = line.component_product_type;
+    if (type === 'combination') {
+      for (const member of line.component_members || []) {
+        components.push({
+          product_id: Number(member.product_id),
+          product_code: member.product_code,
+          product_name: member.product_name,
+          product_type: member.product_type || 'material',
+          unit: member.unit,
+          qty: Math.round(qty * Number(member.qty || 0) * 1000) / 1000,
+          unit_price: Number(member.unit_price || 0),
+        });
+      }
+    } else if (type === 'service_package') {
+      for (const service of line.service_members || []) {
+        components.push({
+          product_id: Number(service.product_id),
+          product_code: service.product_code,
+          product_name: service.product_name,
+          product_type: 'service',
+          unit: service.unit,
+          qty: Math.round(qty * Number(service.qty || 0) * 1000) / 1000,
+          unit_price: Number(service.unit_price || 0),
+          pricing_mode: service.pricing_mode,
+        });
+      }
+    } else {
+      components.push({
+        product_id: Number(line.component_product_id),
+        product_code: line.component_code,
+        product_name: line.component_name,
+        product_type: type,
+        unit: line.component_unit,
+        qty,
+        unit_price: Number(line.unit_price || 0),
+      });
+    }
+  }
+  return components;
+}
+
+/** 解析项目套餐/报价套餐的组件行与实时价格（支持材料、组合、服务、服务包）。 */
+async function resolveProposalLines(db, items) {
+  const lines = await buildInputLines(db, items, { allowPackage: false });
+  for (const line of lines) {
+    if (!['material', 'combination', 'service', 'service_package'].includes(line.component_product_type)) {
+      badRequest('component_type_not_allowed');
+    }
+  }
+  const priced = await priceLines(db, lines);
+  return {
+    lines: priced.lines,
+    components: expandProposalComponents(priced.lines),
+    total_sale_price: priced.total_sale_price,
+    total_cost_price: priced.total_cost_price,
+    gross_margin: priced.gross_margin,
+    bases: priced.bases,
+  };
+}
+
+async function listServicePackages(db, query = {}, user) {
+  const { page, pageSize, offset } = pageParams(query);
+  const where = ["p.product_type = 'service_package'"];
+  const params = [];
+  if (query.status) { where.push('p.status = ?'); params.push(query.status); }
+  if (query.keyword) {
+    where.push('(p.code LIKE ? OR p.name LIKE ? OR p.name_en LIKE ? OR p.spec LIKE ?)');
+    const like = `%${query.keyword}%`;
+    params.push(like, like, like, like);
+  }
+  const clause = `WHERE ${where.join(' AND ')}`;
+  const order = sortClause(query, {
+    id: 'p.id',
+    code: 'p.code',
+    name: 'p.name',
+    status: 'p.status',
+    created_at: 'p.created_at',
+  }, 'p.id DESC');
+  const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM products p ${clause}`, params);
+  const [rows] = await db.query(
+    `SELECT p.* FROM products p ${clause} ${order} LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+  if (rows.length) {
+    const ids = rows.map((row) => Number(row.id));
+    const [lines] = await db.query(
+      `SELECT ${BOM_COMPONENT_SELECT}
+       FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
+       WHERE b.bom_type = 'service_package' AND b.parent_product_id IN (${ids.map(() => '?').join(',')})
+       ORDER BY b.sort_order, b.id`,
+      ids
+    );
+    for (const row of rows) {
+      row.spec_json = parseJson(row.spec_json, null);
+      const ownLines = lines.filter((line) => Number(line.parent_product_id) === Number(row.id));
+      const priced = await priceLines(db, ownLines);
+      row.components = priced.lines;
+      row.component_count = ownLines.length;
+      row.sale_price = priced.total_sale_price;
+      row.has_ratio_pricing = ownLines.some((line) => line.component_product_type === 'service'
+        && line.component_service_pricing_mode === 'ratio');
+      row.permissions = {
+        edit: isAdmin(user),
+        delete: isAdmin(user),
+      };
+    }
+  }
+  return paged(rows, total, page, pageSize);
+}
+
+async function getServicePackage(db, id, user) {
+  const product = await rawProduct(db, id);
+  if (product.product_type !== 'service_package') badRequest('not_a_service_package');
+  const lines = await loadBomComponentLines(db, 'service_package', id);
+  const priced = await priceLines(db, lines);
+  return {
+    ...product,
+    spec_json: parseJson(product.spec_json, null),
+    sale_price: priced.total_sale_price,
+    bom_cost: priced.total_cost_price,
+    margin: priced.total_sale_price > 0
+      ? roundMoney((priced.total_sale_price - priced.total_cost_price) / priced.total_sale_price * 100)
+      : 0,
+    components: priced.lines,
+    component_count: priced.lines.length,
+    has_ratio_pricing: lines.some((line) => line.component_product_type === 'service'
+      && line.component_service_pricing_mode === 'ratio'),
+    permissions: { edit: isAdmin(user), delete: isAdmin(user) },
+  };
+}
+
+async function normalizeServicePackageItems(db, items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) badRequest('service_package_items_required');
+  const normalized = [];
+  const seen = new Set();
+  for (const item of list) {
+    const componentId = Number(item.component_product_id || item.product_id || item.id);
+    if (!componentId) badRequest('service_required');
+    if (seen.has(componentId)) continue;
+    seen.add(componentId);
+    const qty = item.qty === undefined || item.qty === null || item.qty === '' ? 1 : Number(item.qty);
+    if (!Number.isFinite(qty) || qty <= 0) badRequest('invalid_quantity');
+    if (!Number.isInteger(qty)) badRequest('quantity_must_be_integer');
+    normalized.push({ componentId, qty, sortOrder: normalized.length });
+  }
+  const ids = normalized.map((item) => item.componentId);
+  const [rows] = await db.query(
+    `SELECT id, product_type FROM products WHERE id IN (${ids.map(() => '?').join(',')})`, ids
+  );
+  const map = new Map(rows.map((row) => [Number(row.id), row]));
+  for (const item of normalized) {
+    const product = map.get(item.componentId);
+    if (!product) badRequest('component_not_found');
+    if (product.product_type !== 'service') badRequest('service_item_required');
+  }
+  return normalized;
+}
+
+async function insertServicePackageItems(conn, packageId, items) {
+  await conn.query("DELETE FROM product_bom_items WHERE parent_product_id = ? AND bom_type = 'service_package'", [packageId]);
+  for (const item of items) {
+    await conn.query(
+      `INSERT INTO product_bom_items
+       (parent_product_id, component_product_id, qty, unit, bom_type, sort_order, remark)
+       VALUES (?,?,?,?,?,?,?)`,
+      [packageId, item.componentId, item.qty, null, 'service_package', item.sortOrder, null]
+    );
+  }
+}
+
+async function createServicePackage(db, body = {}, user) {
+  if (!isAdmin(user)) fail('service_package_maintain_forbidden', 403);
+  const name = str(body.name, { required: true, max: 160, field: 'name' });
+  const nameEn = str(body.name_en, { max: 160 });
+  const nameKm = str(body.name_km, { max: 160 });
+  const spec = str(body.spec, { max: 255 });
+  const status = STATUS_ENUM.includes(body.status) ? body.status : 'active';
+  const items = await normalizeServicePackageItems(db, body.items || []);
+  const actor = { id: user && user.id, name: user && user.name };
+  const id = await withTransaction(db, async (conn) => {
+    const code = await nextCode(conn, 'product', 'PRD', { width: 4 });
+    const [inserted] = await conn.query(
+      `INSERT INTO products
+       (code, name, name_en, name_km, product_type, category, unit, spec, sale_price, cost_price,
+        gross_margin, status, service_pricing_mode, service_ratio_module, service_ratio_inverter,
+        service_ratio_battery, created_by, created_by_name, store_id)
+       VALUES (?,?,?,?, 'service_package', 'other', 'set', ?, 0, 0, 0, ?, 'fixed', 0, 0, 0, ?, ?, ?)`,
+      [code, name, nameEn, nameKm, spec, status, user.id, user.name || null, user.store_id || null]
+    );
+    await insertServicePackageItems(conn, inserted.insertId, items);
+    const pricing = await recalcServicePackagePricing(conn, inserted.insertId);
+    const [rows] = await conn.query('SELECT * FROM products WHERE id = ?', [inserted.insertId]);
+    await record(conn, {
+      module: 'pdm', entity: 'product_service_package', entityId: inserted.insertId,
+      action: 'create', actor,
+      after: { ...rows[0], items: items.map((item) => ({ product_id: item.componentId, qty: item.qty })), sale_price: pricing.sale_price },
+    });
+    return inserted.insertId;
+  });
+  return getServicePackage(db, id, user);
+}
+
+async function updateServicePackage(db, id, body = {}, user) {
+  if (!isAdmin(user)) fail('service_package_maintain_forbidden', 403);
+  const before = await rawProduct(db, id);
+  if (before.product_type !== 'service_package') badRequest('not_a_service_package');
+  const actor = { id: user && user.id, name: user && user.name };
+  const updates = {};
+  if (Object.prototype.hasOwnProperty.call(body, 'name')) {
+    updates.name = str(body.name, { required: true, max: 160, field: 'name' });
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'name_en')) updates.name_en = str(body.name_en, { max: 160 });
+  if (Object.prototype.hasOwnProperty.call(body, 'name_km')) updates.name_km = str(body.name_km, { max: 160 });
+  if (Object.prototype.hasOwnProperty.call(body, 'spec')) updates.spec = str(body.spec, { max: 255 });
+  if (Object.prototype.hasOwnProperty.call(body, 'status')) {
+    if (!STATUS_ENUM.includes(body.status)) badRequest('invalid_status');
+    updates.status = body.status;
+  }
+  let items = null;
+  if (Object.prototype.hasOwnProperty.call(body, 'items')) {
+    items = await normalizeServicePackageItems(db, body.items || []);
+  }
+  if (!Object.keys(updates).length && !items) badRequest('nothing_to_update');
+  await withTransaction(db, async (conn) => {
+    const columns = Object.keys(updates);
+    if (columns.length) {
+      await conn.query(
+        `UPDATE products SET ${columns.map((c) => `\`${c}\` = ?`).join(', ')} WHERE id = ?`,
+        [...columns.map((c) => updates[c]), id]
+      );
+    }
+    if (items) await insertServicePackageItems(conn, id, items);
+    const pricing = await recalcServicePackagePricing(conn, id);
+    await recalcParentsForComponent(conn, id);
+    const [rows] = await conn.query('SELECT * FROM products WHERE id = ?', [id]);
+    await record(conn, {
+      module: 'pdm', entity: 'product_service_package', entityId: id,
+      action: 'update', actor, before,
+      after: {
+        ...rows[0],
+        sale_price: pricing.sale_price,
+      },
+    });
+  });
+  return getServicePackage(db, id, user);
+}
+
+async function deleteServicePackage(db, id, user) {
+  if (!isAdmin(user)) fail('service_package_maintain_forbidden', 403);
+  const product = await rawProduct(db, id);
+  if (product.product_type !== 'service_package') badRequest('not_a_service_package');
+  const [[ref]] = await db.query(
+    'SELECT COUNT(*) AS total FROM product_bom_items WHERE component_product_id = ?', [id]
+  );
+  if (Number(ref.total) > 0) fail('service_package_in_use', 409);
+  const actor = { id: user && user.id, name: user && user.name };
+  await withTransaction(db, async (conn) => {
+    await conn.query('DELETE FROM product_bom_items WHERE parent_product_id = ?', [id]);
+    await conn.query('DELETE FROM products WHERE id = ?', [id]);
+    await record(conn, {
+      module: 'pdm', entity: 'product_service_package', entityId: id,
+      action: 'delete', actor, before: product,
+    });
+  });
+  return { id: Number(id), deleted: true };
+}
+
 module.exports = {
   listProducts, getProduct, createProduct, updateProduct,
   saveBom, saveCombination, setStatus, deleteProduct,
   listPackages, listCombinations, expandPackage, packageSnapshot,
   requestPublish, reviewPublishRequest, setPackageStatus,
+  listServicePackages, getServicePackage, createServicePackage,
+  updateServicePackage, deleteServicePackage,
+  previewPackage, resolveProposalLines,
 };

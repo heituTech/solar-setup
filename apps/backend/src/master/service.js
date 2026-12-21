@@ -203,7 +203,9 @@ async function options(db, user) {
     "SELECT id, code, name, region FROM stores WHERE status = 'active' ORDER BY id"
   );
   const [products] = await db.query(
-    `SELECT id, code, name, category, product_type, brand, model, unit, sale_price, cost_price
+    `SELECT id, code, name, category, product_type, brand, model, unit, sale_price, cost_price,
+            service_description, service_pricing_mode, service_ratio_module,
+            service_ratio_inverter, service_ratio_battery
      FROM products WHERE status = 'active' ORDER BY category, id`
   );
   // 套餐下拉：在售套餐对全员可见，模拟/作废套餐仅创建者可见

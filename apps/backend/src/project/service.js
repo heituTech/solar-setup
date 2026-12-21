@@ -2230,6 +2230,118 @@ async function getProjectByNo(db, projectNo) {
   return rows.length ? attachProjectEngineers(db, rows[0]) : null;
 }
 
+const PACKAGE_COST_KEYS = new Set([
+  'cost_price', 'component_cost_price', 'cost_amount', 'total_cost_price',
+  'bom_cost', 'margin', 'gross_margin', 'cost',
+]);
+
+function parsePackageItems(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === 'object') return raw;
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function sanitizePackageCost(value) {
+  if (Array.isArray(value)) return value.map(sanitizePackageCost);
+  if (!value || typeof value !== 'object') return value;
+  const clone = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (PACKAGE_COST_KEYS.has(key)) continue;
+    clone[key] = sanitizePackageCost(item);
+  }
+  return clone;
+}
+
+function projectPackageView(row, user) {
+  const parsed = { ...row, items: parsePackageItems(row.items) };
+  return isAdmin(user) ? parsed : sanitizePackageCost(parsed);
+}
+
+async function listProjectPackages(db, projectId, user) {
+  await getProject(db, projectId, user);
+  const [rows] = await db.query(
+    'SELECT * FROM project_packages WHERE project_id = ? ORDER BY id DESC', [projectId]
+  );
+  return rows.map((row) => projectPackageView(row, user));
+}
+
+/** 项目订单中的自定义套餐：仅落库 project_packages，不写入产品主数据。 */
+async function saveProjectPackage(db, projectId, payload = {}, user, packageId = null) {
+  const project = await getProject(db, projectId, user);
+  if (project.status === STATUS.CANCELLED) fail('project_cancelled', 409);
+  const name = str(payload.name, { required: true, max: 160, field: 'name' });
+  const nameEn = str(payload.name_en, { max: 160 });
+  const nameKm = str(payload.name_km, { max: 160 });
+  const spec = str(payload.spec, { max: 255 });
+  const rawLines = Array.isArray(payload.lines) ? payload.lines : (Array.isArray(payload.items) ? payload.items : []);
+  if (!rawLines.length) badRequest('bom_items_required');
+  const resolved = await pdmService.resolveProposalLines(db, rawLines);
+  const actor = { id: user && user.id, name: user && user.name };
+
+  let id = packageId ? Number(packageId) : null;
+  if (id) {
+    const [rows] = await db.query(
+      'SELECT id FROM project_packages WHERE id = ? AND project_id = ? LIMIT 1', [id, projectId]
+    );
+    if (!rows.length) notFound('project_package_not_found');
+  }
+  await withTransaction(db, async (conn) => {
+    if (id) {
+      await conn.query(
+        `UPDATE project_packages
+         SET name = ?, name_en = ?, name_km = ?, spec = ?, items = ?, total_amount = ?, cost_amount = ?
+         WHERE id = ? AND project_id = ?`,
+        [name, nameEn, nameKm, spec, JSON.stringify(resolved.lines),
+          resolved.total_sale_price, resolved.total_cost_price, id, projectId]
+      );
+      await record(conn, {
+        module: 'project', entity: 'project_package', entityId: id, action: 'update', actor,
+        after: { project_id: Number(projectId), name, total_amount: resolved.total_sale_price },
+      });
+    } else {
+      const packageNo = await nextCode(conn, 'project_package', 'PKG', { width: 4 });
+      const [inserted] = await conn.query(
+        `INSERT INTO project_packages
+         (project_id, package_no, name, name_en, name_km, spec, items, total_amount, cost_amount,
+          created_by, created_by_name)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        [projectId, packageNo, name, nameEn, nameKm, spec, JSON.stringify(resolved.lines),
+          resolved.total_sale_price, resolved.total_cost_price, user.id, user.name || null]
+      );
+      id = inserted.insertId;
+      await record(conn, {
+        module: 'project', entity: 'project_package', entityId: id, action: 'create', actor,
+        after: { project_id: Number(projectId), package_no: packageNo, name, total_amount: resolved.total_sale_price },
+      });
+    }
+  });
+  const [rows] = await db.query('SELECT * FROM project_packages WHERE id = ? LIMIT 1', [id]);
+  return projectPackageView(rows[0], user);
+}
+
+async function deleteProjectPackage(db, projectId, packageId, user) {
+  await getProject(db, projectId, user);
+  const [rows] = await db.query(
+    'SELECT * FROM project_packages WHERE id = ? AND project_id = ? LIMIT 1', [packageId, projectId]
+  );
+  if (!rows.length) notFound('project_package_not_found');
+  const actor = { id: user && user.id, name: user && user.name };
+  await withTransaction(db, async (conn) => {
+    await conn.query('DELETE FROM project_packages WHERE id = ? AND project_id = ?', [packageId, projectId]);
+    await record(conn, {
+      module: 'project', entity: 'project_package', entityId: packageId, action: 'delete', actor,
+      before: { project_id: Number(projectId), name: rows[0].name },
+    });
+  });
+  return { id: Number(packageId), deleted: true };
+}
+
 async function getProjectBundle(db, id, user) {
   const project = await getProject(db, id, user);
   const [customers] = project.customer_id
@@ -2237,6 +2349,9 @@ async function getProjectBundle(db, id, user) {
     : [[]];
   const [surveys] = await db.query('SELECT * FROM surveys WHERE project_id = ? LIMIT 1', [id]);
   const [quotes] = await db.query('SELECT * FROM quotes WHERE project_id = ? ORDER BY version DESC, id DESC', [id]);
+  const [projectPackages] = await db.query(
+    'SELECT * FROM project_packages WHERE project_id = ? ORDER BY id DESC', [id]
+  );
   const canViewStructural = ['admin', 'store_manager', 'electrical_engineer', 'structural_engineer'].includes(user.role);
   const [structuralRows] = canViewStructural
     ? await db.query('SELECT * FROM structural_quotes WHERE project_id = ? LIMIT 1', [id])
@@ -2319,6 +2434,7 @@ async function getProjectBundle(db, id, user) {
     structural_quote: structuralQuote,
     electrical_quote: electricalQuote,
     quotes,
+    project_packages: projectPackages.map((row) => projectPackageView(row, user)),
     contract: contracts[0] || null,
     payment_plans: plans,
     construction: constructions[0] || null,
@@ -3113,58 +3229,105 @@ async function createQuote(db, projectId, payload, user) {
   const project = await getProject(db, projectId, user);
   assertStatus(project, [STATUS.SURVEYED, STATUS.QUOTED]);
   await stages.assertStageOpen(db, projectId, 'quote_contract');
-  const items = Array.isArray(payload.items) ? payload.items : [];
-  if (!items.length) badRequest('quote_items_required');
-  for (const item of items) {
-    if (!Number(item.product_id)) badRequest('product_id_required');
-  }
-  const productIds = [...new Set(items.map((item) => Number(item.product_id)))];
-  const [products] = await db.query(
-    `SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds
-  );
-  const productMap = new Map(products.map((product) => [Number(product.id), product]));
-  const snapshotIds = products
-    .filter((product) => product.product_type === 'package' || product.product_type === 'combination')
-    .map((product) => Number(product.id));
-  const snapshotMap = snapshotIds.length ? await pdmService.packageSnapshot(db, snapshotIds, user) : new Map();
+  const packageRequests = Array.isArray(payload.packages) ? payload.packages : [];
+  const legacyItems = Array.isArray(payload.items) ? payload.items : [];
+  if (!packageRequests.length && !legacyItems.length) badRequest('quote_items_required');
+  const normalized = [];
 
-  // 单价/名称/单位以产品资料为准，客户传入的价格不参与计算
-  const normalized = items.map((item) => {
-    const product = productMap.get(Number(item.product_id));
-    if (!product) badRequest('product_not_found');
-    // 模拟套餐仅创建者可用，作废套餐不可报价
-    if (product.product_type === 'package'
-      && (product.package_status === 'void'
-        || (!isAdmin(user) && product.package_status !== 'on_sale'
-          && Number(product.created_by) !== Number(user.id)))) {
-      badRequest('package_not_found');
+  // 项目订单：增加项目套餐（仅使用项目下的套餐，按当前组件价格实时计算）
+  if (packageRequests.length) {
+    const packageIds = [...new Set(packageRequests
+      .map((item) => Number(item.project_package_id || item.id))
+      .filter(Boolean))];
+    if (!packageIds.length) badRequest('project_package_required');
+    const [packageRows] = await db.query(
+      `SELECT * FROM project_packages
+       WHERE project_id = ? AND id IN (${packageIds.map(() => '?').join(',')})`,
+      [projectId, ...packageIds]
+    );
+    const packageMap = new Map(packageRows.map((row) => [Number(row.id), row]));
+    for (const request of packageRequests) {
+      const packageId = Number(request.project_package_id || request.id);
+      const pkg = packageMap.get(packageId);
+      if (!pkg) notFound('project_package_not_found');
+      const qtyValue = qty(request.qty === undefined || request.qty === null || request.qty === '' ? 1 : request.qty);
+      const storedItems = parsePackageItems(pkg.items);
+      const resolved = await pdmService.resolveProposalLines(db, storedItems.map((item) => ({
+        component_product_id: item.component_product_id,
+        qty: item.qty,
+      })));
+      const unitPrice = resolved.total_sale_price;
+      const components = resolved.components.map((line) => ({
+        ...line,
+        qty: Math.round(Number(line.qty) * qtyValue * 1000) / 1000,
+      }));
+      normalized.push({
+        product_id: 0,
+        item_type: 'project_package',
+        project_package_id: packageId,
+        product_code: pkg.package_no || null,
+        product_name: pkg.name,
+        spec: pkg.spec || pkg.name,
+        unit: pkg.unit || 'set',
+        qty: qtyValue,
+        unit_price: unitPrice,
+        amount: Math.round(qtyValue * unitPrice * 100) / 100,
+        package_components: components.length ? components : null,
+      });
     }
-    const qtyValue = qty(item.qty);
-    const unitPrice = Number(product.sale_price);
-    const isExpandable = product.product_type === 'package' || product.product_type === 'combination';
-    const components = isExpandable ? (snapshotMap.get(Number(product.id)) || []) : [];
-    return {
-      product_id: Number(product.id),
-      item_type: product.product_type,
-      product_code: product.code,
-      product_name: product.name,
-      spec: `${product.code} ${product.name}`,
-      unit: product.unit,
-      qty: qtyValue,
-      unit_price: unitPrice,
-      amount: Math.round(qtyValue * unitPrice * 100) / 100,
-      package_components: components.length
-        ? components.map((line) => ({
-          product_id: line.product_id,
-          product_code: line.product_code,
-          product_name: line.product_name,
-          unit: line.unit,
-          product_type: line.product_type,
-          qty: Math.round(Number(line.qty) * qtyValue * 1000) / 1000,
-        }))
-        : null,
-    };
-  });
+  }
+
+  // 兼容历史报价明细入参（直接选产品/组合等）
+  if (legacyItems.length) {
+    for (const item of legacyItems) {
+      if (!Number(item.product_id)) badRequest('product_id_required');
+    }
+    const productIds = [...new Set(legacyItems.map((item) => Number(item.product_id)))];
+    const [products] = await db.query(
+      `SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds
+    );
+    const productMap = new Map(products.map((product) => [Number(product.id), product]));
+    const snapshotIds = products
+      .filter((product) => product.product_type === 'package' || product.product_type === 'combination')
+      .map((product) => Number(product.id));
+    const snapshotMap = snapshotIds.length ? await pdmService.packageSnapshot(db, snapshotIds, user) : new Map();
+    for (const item of legacyItems) {
+      const product = productMap.get(Number(item.product_id));
+      if (!product) badRequest('product_not_found');
+      // 模拟套餐仅创建者可用，作废套餐不可报价
+      if (product.product_type === 'package'
+        && (product.package_status === 'void'
+          || (!isAdmin(user) && product.package_status !== 'on_sale'
+            && Number(product.created_by) !== Number(user.id)))) {
+        badRequest('package_not_found');
+      }
+      const qtyValue = qty(item.qty);
+      const unitPrice = Number(product.sale_price);
+      const isExpandable = product.product_type === 'package' || product.product_type === 'combination';
+      const components = isExpandable ? (snapshotMap.get(Number(product.id)) || []) : [];
+      normalized.push({
+        product_id: Number(product.id),
+        item_type: product.product_type,
+        product_code: product.code,
+        product_name: product.name,
+        spec: `${product.code} ${product.name}`,
+        unit: product.unit,
+        qty: qtyValue,
+        unit_price: unitPrice,
+        amount: Math.round(qtyValue * unitPrice * 100) / 100,
+        package_components: components.length
+          ? components.map((line) => ({
+            product_id: line.product_id,
+            product_code: line.product_code,
+            product_name: line.product_name,
+            unit: line.unit,
+            product_type: line.product_type,
+            qty: Math.round(Number(line.qty) * qtyValue * 1000) / 1000,
+          }))
+          : null,
+      });
+    }
+  }
   // 已审批通过的结构工程报价、电气工程师录入的线缆自动并入新版方案报价
   const structuralItems = await approvedStructuralQuoteItems(db, projectId);
   const electricalItems = (await electricalQuoteItems(db, projectId))
@@ -4991,7 +5154,7 @@ const PROJECT_CHILD_TABLES = [
   'material_issues', 'material_returns', 'payment_plans', 'project_assembly_tasks',
   'project_change_orders', 'project_commissioning_checks', 'project_compliance_checks',
   'project_construction_preparations', 'project_costs', 'project_customer_trainings',
-  'project_engineers', 'project_followups', 'project_requirement_sheets',
+  'project_engineers', 'project_followups', 'project_packages', 'project_requirement_sheets',
   'project_safety_briefings', 'project_solution_confirmations', 'project_stage_controls',
   'project_survey_appointments', 'quotes', 'receipts', 'receivables', 'service_feedback',
   'service_orders', 'service_requests', 'structural_quotes', 'surveys', 'tool_loans',
@@ -5416,6 +5579,7 @@ module.exports = {
   saveRequirementSheet, prescreenRequirement, confirmRequirementSheet,
   saveComplianceCheck,
   saveSurvey, submitSurvey, confirmSolution,
+  listProjectPackages, saveProjectPackage, deleteProjectPackage,
   createQuote, approveQuote, rejectQuote,
   signContract, confirmContract, stampContract, confirmPaymentPlan, getPaymentGate,
   assignConstruction, confirmConstructionSchedule, startConstruction, addConstructionLog, completeConstruction,

@@ -1,20 +1,27 @@
 'use strict';
 
+const fs = require('fs');
 const { roles } = require('../common/auth');
 const { isAdmin } = require('../common/scope');
+const { notFound } = require('../common/http');
+const { buildPackagePdfFile } = require('./package-pdf');
 const service = require('./service');
 
 // 非管理员隐藏成本相关字段：cost_price / component_cost_price / bom_cost / margin / cost
 // margin 与 bom_cost 可反推出进价，随成本一并隐藏；components 与分页 items 递归处理
-const COST_KEYS = ['cost_price', 'component_cost_price', 'bom_cost', 'margin', 'gross_margin', 'cost'];
+const COST_KEYS = [
+  'cost_price', 'component_cost_price', 'bom_cost', 'margin', 'gross_margin', 'cost',
+  'total_cost_price', 'cost_amount',
+];
 
 function stripCost(value) {
   if (Array.isArray(value)) return value.map(stripCost);
   if (!value || typeof value !== 'object') return value;
-  const clone = { ...value };
-  for (const key of COST_KEYS) delete clone[key];
-  if (clone.components) clone.components = stripCost(clone.components);
-  if (clone.items) clone.items = stripCost(clone.items);
+  const clone = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (COST_KEYS.includes(key)) continue;
+    clone[key] = stripCost(item);
+  }
   return clone;
 }
 
@@ -36,6 +43,33 @@ async function listCombinations(ctx) {
 
 async function expandPackage(ctx) {
   ctx.body = await service.expandPackage(ctx.app.db, ctx.params.id, ctx.query.qty, ctx.state.user);
+}
+
+// 套餐明细 PDF：请求时即时生成临时文件，流式下载，响应流关闭后立即删除
+async function exportPackagePdf(ctx) {
+  const detail = await service.getProduct(ctx.app.db, ctx.params.id, ctx.state.user);
+  if (detail.product_type !== 'package') notFound('package_not_found');
+  const lang = String(ctx.query.lang || 'zh').toLowerCase();
+  const { filePath, size, filename } = buildPackagePdfFile(detail, lang);
+  ctx.status = 200;
+  ctx.type = 'application/pdf';
+  ctx.set('Content-Disposition', `attachment; filename="${filename}"`);
+  ctx.set('Content-Length', String(size));
+  ctx.set('Cache-Control', 'no-store');
+
+  const stream = fs.createReadStream(filePath);
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    fs.unlink(filePath, () => {});
+  };
+  stream.once('close', cleanup);
+  stream.once('error', () => stream.destroy());
+  ctx.res.once('close', () => {
+    if (!stream.destroyed) stream.destroy();
+  });
+  ctx.body = stream;
 }
 
 // 成本仅系统管理员可见：查询结果按当前用户过滤成本字段
@@ -86,6 +120,31 @@ async function setPackageStatus(ctx) {
   ctx.body = await service.setPackageStatus(ctx.app.db, ctx.params.id, body.action, ctx.state.user);
 }
 
+async function listServicePackages(ctx) {
+  ctx.body = await service.listServicePackages(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+async function getServicePackage(ctx) {
+  ctx.body = await service.getServicePackage(ctx.app.db, ctx.params.id, ctx.state.user);
+}
+
+async function createServicePackage(ctx) {
+  ctx.body = await service.createServicePackage(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+  ctx.status = 201;
+}
+
+async function updateServicePackage(ctx) {
+  ctx.body = await service.updateServicePackage(ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user);
+}
+
+async function deleteServicePackage(ctx) {
+  ctx.body = await service.deleteServicePackage(ctx.app.db, ctx.params.id, ctx.state.user);
+}
+
+async function previewPackage(ctx) {
+  ctx.body = await service.previewPackage(ctx.app.db, ctx.request.body || {});
+}
+
 function mount(router, app) {
   // 查询类：所有登录用户可用（销售开单 / 报价需要选套餐）；成本相关字段仅管理员可见
   router.get('/pv/api/erp/pdm/products', app.auth, hideCost(listProducts));
@@ -93,6 +152,15 @@ function mount(router, app) {
   router.get('/pv/api/erp/pdm/packages', app.auth, hideCost(listPackages));
   router.get('/pv/api/erp/pdm/combinations', app.auth, hideCost(listCombinations));
   router.get('/pv/api/erp/pdm/packages/:id/expand', app.auth, hideCost(expandPackage));
+  router.get('/pv/api/erp/pdm/packages/:id/export-pdf', app.auth, exportPackagePdf);
+  // 服务包：所有登录用户可查看，仅系统管理员可维护
+  router.get('/pv/api/erp/pdm/service-packages', app.auth, hideCost(listServicePackages));
+  router.get('/pv/api/erp/pdm/service-packages/:id', app.auth, hideCost(getServicePackage));
+  router.post('/pv/api/erp/pdm/service-packages', app.auth, roles('admin'), createServicePackage);
+  router.patch('/pv/api/erp/pdm/service-packages/:id', app.auth, roles('admin'), updateServicePackage);
+  router.delete('/pv/api/erp/pdm/service-packages/:id', app.auth, roles('admin'), deleteServicePackage);
+  // 套餐模拟器实时预览：按当前产品/组合/服务/服务包明细计算比例服务价
+  router.post('/pv/api/erp/pdm/package-preview', app.auth, hideCost(previewPackage));
 
   // 套餐：门店角色可自建模拟套餐，默认仅创建者可见；上架需店长审批
   router.post('/pv/api/erp/pdm/products', app.auth, roles('admin', 'store_manager', 'store_clerk'), createProduct);

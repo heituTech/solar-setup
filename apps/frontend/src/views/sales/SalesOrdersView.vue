@@ -112,7 +112,10 @@ function onStoreChange() {
 
 const orderTotal = computed(() => form.items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unit_price || 0), 0));
 
-const LINE_TYPE_LABELS = { material: '产品', service: '服务', package: '套餐', combination: '产品组合' };
+const LINE_TYPE_LABELS = {
+  material: '产品', service: '服务', package: '套餐', combination: '产品组合',
+  service_package: '服务包', project_package: '项目套餐',
+};
 function lineTypeLabel(type) { return t(LINE_TYPE_LABELS[type] || '产品'); }
 
 function parseComponents(value) {
@@ -189,7 +192,7 @@ async function chooseProduct(row) {
 async function submit() {
   const items = form.items.filter((item) => item.product_id && Number(item.qty) > 0)
     .map((item) => ({ product_id: item.product_id, qty: item.qty, unit_price: item.unit_price }));
-  if (!items.length) return ElMessage.warning(t('请至少选择一项产品或服务'));
+  if (!items.length) return ElMessage.warning(t('请至少选择一项产品或产品组合'));
   // 零售单必须关联客户档案：未选择时强制提醒，并询问是否新建客户（已绑定商机时由商机客户档案兜底）
   if (!form.customer_id && !form.prospect_id) {
     const customerName = String(form.customer_name || '').trim();
@@ -363,7 +366,7 @@ onMounted(async () => { await loadOptions(); });
                 <el-tag v-if="line.product_type" size="small"
                   :type="line.product_type === 'package' ? 'warning' : (line.product_type === 'service' ? 'success' : 'info')"
                   style="flex:none">{{ lineTypeLabel(line.product_type) }}</el-tag>
-                <el-input :model-value="line.product_label || ''" readonly :placeholder="$t('选择产品 / 服务 / 产品组合 / 套餐')" style="flex:1" />
+                <el-input :model-value="line.product_label || ''" readonly :placeholder="$t('选择产品 / 产品组合')" style="flex:1" />
                 <el-button @click="openItemPicker(index)">{{ $t('选择') }}</el-button>
                 <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:120px" />
                 <span style="width:140px;text-align:right">{{ money(line.unit_price) }}</span>
@@ -417,8 +420,8 @@ onMounted(async () => { await loadOptions(); });
       </ScrollTable>
     </el-dialog>
 
-    <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品 / 服务 / 产品组合 / 套餐')"
-      :selected-items="form.items" @select="chooseProduct" />
+    <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品 / 产品组合')"
+      :types="['material', 'combination']" :selected-items="form.items" @select="chooseProduct" />
 
     <el-dialog v-model="detailDialog" :title="$t('销售单详情')" width="700px">
       <template v-if="detail">

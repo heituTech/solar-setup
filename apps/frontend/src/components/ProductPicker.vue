@@ -11,7 +11,7 @@ import ScrollTable from '@/components/ScrollTable.vue';
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   title: { type: String, default: '' },
-  types: { type: Array, default: () => ['material', 'service', 'combination', 'package'] },
+  types: { type: Array, default: () => ['material', 'combination', 'service', 'service_package', 'package'] },
   // 当前单据已选明细：用于按"逆变器 → 光伏板 → 电池"的补齐顺序给出默认分类筛选
   selectedItems: { type: Array, default: () => [] },
 });
@@ -33,8 +33,9 @@ const typeOptions = computed(() => {
   const allowed = new Set(props.types);
   return [
     { value: 'material', label: t('产品') },
-    { value: 'service', label: t('服务') },
     { value: 'combination', label: t('产品组合') },
+    { value: 'service', label: t('服务') },
+    { value: 'service_package', label: t('服务包') },
     { value: 'package', label: t('套餐') },
   ].filter((item) => allowed.has(item.value));
 });
@@ -98,6 +99,7 @@ function typeLabel(row) {
   if (row.product_type === 'package') return t('套餐');
   if (row.product_type === 'combination') return t('产品组合');
   if (row.product_type === 'service') return t('服务');
+  if (row.product_type === 'service_package') return t('服务包');
   const matched = categories.value.find((item) => item.value === row.category);
   return matched ? matched.label : t('产品');
 }

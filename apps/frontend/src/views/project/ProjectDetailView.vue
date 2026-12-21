@@ -1,11 +1,11 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, put, fileUrl } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import FileUploader from '@/components/FileUploader.vue';
-import ProductPicker from '@/components/ProductPicker.vue';
+import PackageSimulator from '@/components/PackageSimulator.vue';
 import ScrollTable from '@/components/ScrollTable.vue';
 import ProjectExecutionPanel from './ProjectExecutionPanel.vue';
 import {
@@ -372,10 +372,7 @@ function quoteRecommendedPackage() {
   const product = (options.value.packages || []).find((item) => Number(item.id) === Number(solutionForm.product_id));
   if (!product) return ElMessage.warning(t('请选择推荐套餐'));
   openQuote();
-  Object.assign(quoteForm.items[0], {
-    product_id: product.id, code: product.code, name: product.name, unit: product.unit,
-    sale_price: Number(product.sale_price || 0), product_type: 'package',
-  });
+  openProjectPackageFromMaster(product.id);
 }
 
 // ---------------- 结构工程报价 ----------------
@@ -483,19 +480,22 @@ async function rejectStructural() {
   }
 }
 
-// ---------------- 报价 ----------------
+// ---------------- 报价（项目订单：仅通过项目套餐订制，不写入产品主数据） ----------------
 const quoteDialog = ref(false);
-const quoteForm = reactive({ items: [], discount_amount: 0, remark: '', down_ratio: 30, terms: 12 });
+const quoteForm = reactive({ packages: [], discount_amount: 0, remark: '', down_ratio: 30, terms: 12 });
 const precheckRows = ref([]);
 const precheckOk = ref(true);
 const precheckLoading = ref(false);
 let precheckTimer = null;
+const projectPackages = computed(() => detail.value?.project_packages || []);
+const savedPackageOptions = computed(() => projectPackages.value
+  .filter((pkg) => !quoteForm.packages.some((item) => Number(item.project_package_id) === Number(pkg.id))));
 
-function blankQuoteItem() {
-  return { product_id: null, code: '', name: '', unit: '', sale_price: 0, qty: 1 };
+function packageAmount(item) {
+  return Math.round(Number(item.qty || 0) * Number(item.unit_price || 0) * 100) / 100;
 }
 function openQuote() {
-  quoteForm.items = [blankQuoteItem()];
+  quoteForm.packages = [];
   quoteForm.discount_amount = 0;
   quoteForm.remark = '';
   quoteForm.down_ratio = 30;
@@ -504,10 +504,7 @@ function openQuote() {
   precheckOk.value = true;
   quoteDialog.value = true;
 }
-function lineAmount(item) {
-  return Math.round(Number(item.qty || 0) * Number(item.sale_price || 0) * 100) / 100;
-}
-const quoteTotal = computed(() => quoteForm.items.reduce((sum, item) => sum + lineAmount(item), 0));
+const quoteTotal = computed(() => quoteForm.packages.reduce((sum, item) => sum + packageAmount(item), 0));
 const quoteFinalAmount = computed(() => Math.round((quoteTotal.value - Number(quoteForm.discount_amount || 0)) * 100) / 100);
 const quoteDownAmount = computed(() => Math.round(quoteFinalAmount.value * Number(quoteForm.down_ratio || 0)) / 100);
 const quotePerPeriod = computed(() => {
@@ -516,37 +513,110 @@ const quotePerPeriod = computed(() => {
   return Math.round((quoteFinalAmount.value - quoteDownAmount.value) / terms * 100) / 100;
 });
 
-// 报价产品选择器：产品 + 服务 + 套餐 + 产品组合（共用 ProductPicker 组件）
-const itemPickerVisible = ref(false);
-const itemPickerIndex = ref(-1);
-function quoteItemPrefix(item) {
-  if (item.product_type === 'package') return t('【套餐】');
-  if (item.product_type === 'combination') return t('【产品组合】');
-  return '';
-}
-function quoteItemLabel(item) {
-  if (!item || !item.product_id) return '';
-  return `${quoteItemPrefix(item)}${item.code} ${item.name}（${item.unit}）`;
-}
-function openItemPicker(index) {
-  itemPickerIndex.value = index;
-  itemPickerVisible.value = true;
-}
-function chooseItemPicker(row) {
-  const item = quoteForm.items[itemPickerIndex.value];
-  if (item) {
-    Object.assign(item, {
-      product_id: row.id, code: row.code, name: row.name, unit: row.unit || '',
-      sale_price: Number(row.sale_price || 0), product_type: row.product_type,
-      category: row.category || '',
-    });
+function addProjectPackageToQuote(pkg) {
+  if (!pkg) return;
+  const existing = quoteForm.packages.find((item) => Number(item.project_package_id) === Number(pkg.id));
+  if (existing) {
+    existing.qty = Number(existing.qty || 0) + 1;
+    return;
   }
-  itemPickerVisible.value = false;
+  quoteForm.packages.push({
+    project_package_id: Number(pkg.id),
+    package_no: pkg.package_no || '',
+    name: pkg.name,
+    spec: pkg.spec || pkg.name,
+    unit_price: Number(pkg.total_amount || 0),
+    qty: 1,
+    items: pkg.items || [],
+  });
 }
+const savedPackagePick = ref(null);
+function chooseSavedPackage(id) {
+  const pkg = projectPackages.value.find((item) => Number(item.id) === Number(id));
+  if (pkg) addProjectPackageToQuote(pkg);
+  savedPackagePick.value = null;
+}
+
+// 项目自定义套餐（复用产品主数据的套餐模拟器组件）
+const projectPackageDialog = ref(false);
+const projectPackageSaving = ref(false);
+const projectPackageSimulatorRef = ref(null);
+const projectPackageForm = ref({ name: '', name_en: '', name_km: '', spec: '' });
+const projectPackageLines = ref([]);
+const projectPackageExtraProducts = ref([]);
+
+function resetProjectPackageForm() {
+  projectPackageForm.value = { name: '', name_en: '', name_km: '', spec: '' };
+  projectPackageLines.value = [];
+  projectPackageExtraProducts.value = [];
+}
+function openProjectPackageCreate() {
+  resetProjectPackageForm();
+  projectPackageDialog.value = true;
+}
+async function openProjectPackageFromMaster(masterPackageId) {
+  resetProjectPackageForm();
+  projectPackageDialog.value = true;
+  await nextTick();
+  await projectPackageSimulatorRef.value?.applyTemplate(masterPackageId);
+}
+async function saveProjectPackage() {
+  if (!projectPackageForm.value.name) return ElMessage.warning(t('请填写套餐名称'));
+  if (!projectPackageLines.value.length) return ElMessage.warning(t('至少添加一个组件'));
+  projectPackageSaving.value = true;
+  try {
+    const pkg = await post(`/project/projects/${id}/packages`, {
+      ...projectPackageForm.value,
+      lines: projectPackageLines.value.map((line, index) => ({
+        component_product_id: line.component_product_id,
+        qty: Number(line.qty),
+        sort_order: index,
+      })),
+    });
+    if (detail.value) {
+      detail.value.project_packages = [pkg, ...(detail.value.project_packages || [])];
+    }
+    addProjectPackageToQuote(pkg);
+    ElMessage.success(t('项目套餐已保存并加入报价'));
+    projectPackageDialog.value = false;
+  } catch (error) {
+    ElMessage.error(error.code === 'combination_required'
+      ? t('套餐至少包含一个产品组合')
+      : (error.message || t('保存失败')));
+  } finally {
+    projectPackageSaving.value = false;
+  }
+}
+
+function packageStockItems(pkg, multiplier = 1) {
+  const stock = [];
+  const items = Array.isArray(pkg.items) ? pkg.items : [];
+  for (const line of items) {
+    const lineQty = Number(line.qty || 0) * multiplier;
+    const type = line.component_product_type;
+    if (type === 'combination') {
+      for (const member of line.component_members || []) {
+        if (['service', 'service_package'].includes(member.product_type)) continue;
+        stock.push({ product_id: Number(member.product_id), qty: Number(member.qty || 0) * lineQty });
+      }
+    } else if (['service', 'service_package'].includes(type)) {
+      // 服务与服务包不占库存
+    } else if (line.component_product_id) {
+      stock.push({ product_id: Number(line.component_product_id), qty: lineQty });
+    }
+  }
+  return stock;
+}
+
 async function runPrecheck() {
-  const items = quoteForm.items
-    .filter((item) => item.product_id && Number(item.qty) > 0)
-    .map((item) => ({ product_id: item.product_id, qty: Number(item.qty) }));
+  const items = [];
+  for (const pkg of quoteForm.packages) {
+    const qtyValue = Number(pkg.qty || 0);
+    if (qtyValue <= 0) continue;
+    const saved = projectPackages.value.find((row) => Number(row.id) === Number(pkg.project_package_id));
+    const itemsSnapshot = (saved && Array.isArray(saved.items) && saved.items.length) ? saved.items : pkg.items;
+    items.push(...packageStockItems({ items: itemsSnapshot }, qtyValue));
+  }
   if (!items.length) { precheckRows.value = []; precheckOk.value = true; return; }
   precheckLoading.value = true;
   try {
@@ -558,7 +628,7 @@ async function runPrecheck() {
   } finally { precheckLoading.value = false; }
 }
 watch(
-  () => quoteForm.items.map((item) => `${item.product_id}:${item.qty}`).join('|'),
+  () => quoteForm.packages.map((item) => `${item.project_package_id}:${item.qty}`).join('|'),
   () => {
     if (!quoteDialog.value) return;
     clearTimeout(precheckTimer);
@@ -566,13 +636,13 @@ watch(
   }
 );
 async function submitQuote() {
-  const items = quoteForm.items
-    .filter((item) => item.product_id && Number(item.qty) > 0)
-    .map((item) => ({ product_id: item.product_id, qty: Number(item.qty) }));
-  if (!items.length) return ElMessage.warning(t('请选择报价产品'));
+  const packages = quoteForm.packages
+    .filter((item) => item.project_package_id && Number(item.qty) > 0)
+    .map((item) => ({ project_package_id: item.project_package_id, qty: Number(item.qty) }));
+  if (!packages.length) return ElMessage.warning(t('请至少添加一个套餐'));
   try {
     const result = await post(`/project/projects/${id}/quotes`, {
-      items,
+      packages,
       discount_amount: Number(quoteForm.discount_amount || 0),
       remark: quoteForm.remark,
       payment_terms: { down_ratio: Number(quoteForm.down_ratio), terms: Number(quoteForm.terms) },
@@ -1541,26 +1611,37 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
 
     <el-dialog v-model="quoteDialog" :title="$t('新建报价')" width="900px">
       <el-form label-position="top">
-        <el-form-item :label="$t('报价明细')">
+        <el-form-item :label="$t('项目套餐')">
           <div style="width:100%">
             <div class="line-head" style="display:flex;gap:8px;margin-bottom:6px;font-size:12px;color:var(--el-text-color-secondary)">
-              <span style="flex:1">{{ $t('产品') }}</span>
+              <span style="flex:1">{{ $t('套餐') }}</span>
               <span style="width:130px">{{ $t('数量') }}</span>
               <span style="width:110px;text-align:right">{{ $t('单价') }}</span>
               <span style="width:120px;text-align:right">{{ $t('金额') }}</span>
               <span style="width:44px"></span>
             </div>
-            <div v-for="(item, index) in quoteForm.items" :key="index" class="line-row" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
-              <div style="flex:1;display:flex;gap:6px">
-                <el-input :model-value="quoteItemLabel(item)" readonly :placeholder="$t('选择报价产品')" style="flex:1" />
-                <el-button @click="openItemPicker(index)">{{ $t('选择') }}</el-button>
+            <div v-for="(pkg, index) in quoteForm.packages" :key="pkg.project_package_id" class="line-row"
+              style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
+              <div style="flex:1;min-width:0">
+                <div>{{ pkg.package_no ? `${pkg.package_no} ` : '' }}{{ pkg.name }}</div>
+                <div class="muted">{{ pkg.spec || '-' }}</div>
               </div>
-              <el-input-number v-model="item.qty" :min="1" :precision="0" :step="1" style="width:130px" />
-              <span style="width:110px;text-align:right">{{ money(item.sale_price) }}</span>
-              <span style="width:120px;text-align:right">{{ money(lineAmount(item)) }}</span>
-              <el-button text type="danger" style="width:44px" @click="quoteForm.items.splice(index, 1)">{{ $t('删除') }}</el-button>
+              <el-input-number v-model="pkg.qty" :min="1" :precision="0" :step="1" style="width:130px" />
+              <span style="width:110px;text-align:right">{{ money(pkg.unit_price) }}</span>
+              <span style="width:120px;text-align:right">{{ money(packageAmount(pkg)) }}</span>
+              <el-button text type="danger" style="width:44px" @click="quoteForm.packages.splice(index, 1)">{{ $t('删除') }}</el-button>
             </div>
-            <el-button text type="primary" @click="quoteForm.items.push(blankQuoteItem())">+ {{ $t('添加一行') }}</el-button>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <el-button text type="primary" @click="openProjectPackageCreate">+ {{ $t('增加套餐') }}</el-button>
+              <el-select v-if="savedPackageOptions.length" v-model="savedPackagePick" clearable
+                :placeholder="$t('从已保存的项目套餐添加')" style="width:280px" @change="chooseSavedPackage">
+                <el-option v-for="pkg in savedPackageOptions" :key="pkg.id" :value="pkg.id"
+                  :label="`${pkg.package_no || ''} ${pkg.name}`" />
+              </el-select>
+            </div>
+            <div v-if="!quoteForm.packages.length" class="muted" style="margin-top:6px">
+              {{ $t('项目订单通过增加套餐订制，项目套餐仅保存在当前项目下，不进入产品主数据') }}
+            </div>
           </div>
         </el-form-item>
 
@@ -1603,9 +1684,15 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
       </template>
     </el-dialog>
 
-    <ProductPicker v-model="itemPickerVisible" :title="$t('选择报价产品')"
-      :types="['material', 'service', 'package', 'combination']"
-      :selected-items="quoteForm.items" @select="chooseItemPicker" />
+    <el-dialog v-model="projectPackageDialog" :title="$t('项目套餐订制')" width="860px" append-to-body>
+      <PackageSimulator ref="projectPackageSimulatorRef" v-model:form="projectPackageForm"
+        v-model:lines="projectPackageLines" :options="options"
+        :extra-products="projectPackageExtraProducts" :show-cost="false" show-template />
+      <template #footer>
+        <el-button @click="projectPackageDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" :loading="projectPackageSaving" @click="saveProjectPackage">{{ $t('保存并加入报价') }}</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="receiveDialog" :title="$t('收款核销')" width="480px">
       <el-form label-width="90px">

@@ -97,6 +97,14 @@ async function createOrder(db, payload, user) {
     `SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds
   );
   const productMap = new Map(products.map((product) => [Number(product.id), product]));
+  // 零售订单仅可添加产品和产品组合，不允许服务、服务包、套餐（提前拦截，避免触发套餐可见性校验）
+  for (const item of items) {
+    const product = productMap.get(Number(item.product_id));
+    if (!product) badRequest('product_not_found');
+    if (!['material', 'combination'].includes(product.product_type)) {
+      badRequest('retail_order_item_type_forbidden');
+    }
+  }
 
   // 套餐/产品组合行：按 BOM 生成组件快照，历史单据不受后续 BOM 变更影响
   const bundleIds = products
@@ -107,14 +115,9 @@ async function createOrder(db, payload, user) {
   const lines = items.map((item) => {
     const product = productMap.get(Number(item.product_id));
     if (!product) badRequest('product_not_found');
-    // 模拟套餐仅创建者可使用，作废套餐不可开单
-    if (product.product_type === 'package' && !isAdmin(user)
-      && product.package_status !== 'on_sale'
-      && Number(product.created_by) !== Number(user.id)) {
-      badRequest('package_not_found');
-    }
-    if (product.product_type === 'package' && product.package_status === 'void') {
-      badRequest('package_not_found');
+    // 零售订单仅可添加产品和产品组合，不允许服务、服务包、套餐
+    if (!['material', 'combination'].includes(product.product_type)) {
+      badRequest('retail_order_item_type_forbidden');
     }
     const amount = qty(item.qty);
     // 单价以产品资料为准，销售开单不允许改价
@@ -152,7 +155,7 @@ async function createOrder(db, payload, user) {
     const components = line.package_components ? expandComponents(line.package_components) : [];
     if (components.length) {
       for (const component of components) {
-        if (component.product_type === 'service') continue;
+        if (['service', 'service_package'].includes(component.product_type)) continue;
         stockItems.push({ product_id: component.product_id, qty: Number(component.qty) });
       }
     } else {
@@ -336,8 +339,8 @@ async function createOrderFromQuote(db, payload, user) {
   const finalAmount = money(quote.final_amount, 0);
   const discount = money(quote.discount_amount, 0);
   const lines = quoteItems.map((item) => {
-    const productId = Number(item.product_id);
-    if (!productId) fail('quote_not_pdm_compatible', 409);
+    const productId = Number(item.product_id) || 0;
+    if (!productId && item.item_type !== 'project_package') fail('quote_not_pdm_compatible', 409);
     const lineQty = Number(item.qty);
     const unitPrice = Number(item.unit_price);
     return {
@@ -372,15 +375,15 @@ async function createOrderFromQuote(db, payload, user) {
   const precheckItems = [];
   for (const line of lines) {
     // 服务类不占库存
-    if (line.item_type === 'service') continue;
-    const components = (line.item_type === 'package' || line.item_type === 'combination')
+    if (['service', 'service_package'].includes(line.item_type)) continue;
+    const components = ['package', 'combination', 'project_package'].includes(line.item_type)
       ? line.package_components : null;
     if (components && components.length) {
       for (const component of components) {
-        if (component.product_type === 'service') continue;
+        if (['service', 'service_package'].includes(component.product_type)) continue;
         precheckItems.push({ product_id: component.product_id, qty: Number(component.qty) });
       }
-    } else {
+    } else if (line.product_id) {
       precheckItems.push({ product_id: line.product_id, qty: line.qty });
     }
   }
@@ -515,10 +518,10 @@ async function cancelOrder(db, id, user) {
         const components = expandComponents(item.package_components);
         if (components.length) {
           for (const component of components) {
-            if (component.product_type === 'service') continue;
+            if (['service', 'service_package'].includes(component.product_type)) continue;
             restoreItems.push({ product_id: component.product_id, qty: Number(component.qty) });
           }
-        } else if (item.item_type !== 'service') {
+        } else if (!['service', 'service_package'].includes(item.item_type) && Number(item.product_id)) {
           restoreItems.push({ product_id: item.product_id, qty: Number(item.qty) });
         }
       }

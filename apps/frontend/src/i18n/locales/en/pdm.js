@@ -18,6 +18,7 @@ export default {
   服务名称: 'Service Name',
   套餐名称: 'Package Name',
   套餐明细: 'Package Details',
+  '导出 PDF': 'Export PDF',
   套餐编码: 'Package Code',
   组件编码: 'Component Code',
   组件名称: 'Component Name',

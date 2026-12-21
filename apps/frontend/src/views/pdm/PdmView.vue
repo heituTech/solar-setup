@@ -6,9 +6,12 @@ import { get, post, patch, put, del } from '@/api/client';
 import { money } from '@/utils/format';
 import { salePriceByMargin, DEFAULT_GROSS_MARGIN } from '@/utils/pricing';
 import { defaultCategoryFor } from '@/utils/pickerCategory';
+import { downloadPackagePdf } from '@/utils/packagePdf';
 import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
 import ScrollTable from '@/components/ScrollTable.vue';
+import PackageSimulator from '@/components/PackageSimulator.vue';
+import ProductPicker from '@/components/ProductPicker.vue';
 
 const auth = useAuthStore();
 // 产品主数据维护仅系统管理员；店长/店员只读查看，且接口层已对非管理员隐藏成本
@@ -193,8 +196,10 @@ function blankProduct(productType = 'material') {
   return {
     product_type: productType, name: '', name_en: '', name_km: '',
     category: productType === 'service' ? 'other' : 'module',
-    brand: '', model: '', spec: '', unit: 'pcs', sale_price: 0, cost_price: 0,
-    gross_margin: DEFAULT_GROSS_MARGIN, supplier_id: null,
+    brand: '', model: '', spec: '', unit: productType === 'service' ? '项' : 'pcs',
+    sale_price: 0, cost_price: 0, gross_margin: DEFAULT_GROSS_MARGIN, supplier_id: null,
+    service_description: '', service_pricing_mode: 'fixed',
+    service_ratio_module: 0, service_ratio_inverter: 0, service_ratio_battery: 0,
   };
 }
 
@@ -216,6 +221,11 @@ async function openProductEdit(row) {
     gross_margin: Number(detail.gross_margin === null || detail.gross_margin === undefined
       ? DEFAULT_GROSS_MARGIN : detail.gross_margin),
     supplier_id: detail.supplier_id || null,
+    service_description: detail.service_description || '',
+    service_pricing_mode: detail.service_pricing_mode === 'ratio' ? 'ratio' : 'fixed',
+    service_ratio_module: Number(detail.service_ratio_module || 0),
+    service_ratio_inverter: Number(detail.service_ratio_inverter || 0),
+    service_ratio_battery: Number(detail.service_ratio_battery || 0),
   };
   specForm.value = detail.spec_json || {};
   productEditingId.value = row.id;
@@ -223,8 +233,23 @@ async function openProductEdit(row) {
 }
 
 async function saveProduct() {
-  if (!productForm.value.name) return ElMessage.warning(t('请填写产品名称'));
-  const payload = { ...productForm.value, sale_price: productSalePrice.value, spec_json: specForm.value };
+  if (!productForm.value.name) {
+    return ElMessage.warning(t(productForm.value.product_type === 'service' ? '请填写服务名称' : '请填写产品名称'));
+  }
+  if (productForm.value.product_type === 'service') {
+    const description = String(productForm.value.service_description || '').trim();
+    if (!description) return ElMessage.warning(t('请填写服务简介'));
+    if (description.length > 500) return ElMessage.warning(t('服务简介不能超过 500 字'));
+    productForm.value.service_description = description;
+  }
+  const payload = { ...productForm.value, spec_json: specForm.value };
+  if (productForm.value.product_type === 'service') {
+    payload.sale_price = payload.service_pricing_mode === 'ratio' ? 0 : Number(payload.sale_price || 0);
+    payload.cost_price = 0;
+    payload.gross_margin = 0;
+  } else {
+    payload.sale_price = productSalePrice.value;
+  }
   try {
     if (productEditingId.value) await patch(`/pdm/products/${productEditingId.value}`, payload);
     else await post('/pdm/products', payload);
@@ -262,13 +287,15 @@ async function toggleProduct(row) {
 // ---------------- 套餐 ----------------
 const PACKAGE_GROUPS = [
   { key: 'product', label: '产品' },
-  { key: 'service', label: '服务' },
   { key: 'combination', label: '产品组合' },
+  { key: 'service', label: '服务' },
+  { key: 'service_package', label: '服务包' },
 ];
 const packageDialog = ref(false);
 const packageEditingId = ref(null);
 const packageForm = ref({});
 const packageLines = ref([]);
+const packageExtraProducts = ref([]);
 
 const PACKAGE_STATUS_LABEL = { draft: '模拟', on_sale: '在售', void: '作废' };
 const packageStatusLabel = (value) => t(PACKAGE_STATUS_LABEL[value] || value || '-');
@@ -278,11 +305,9 @@ function groupOfProduct(product) {
   if (!product) return null;
   if (product.product_type === 'combination') return 'combination';
   if (product.product_type === 'service') return 'service';
+  if (product.product_type === 'service_package') return 'service_package';
   return 'product';
 }
-const packageGroupLines = (group) => packageLines.value
-  .map((line, index) => ({ line, index }))
-  .filter(({ line }) => line.group === group);
 
 const pickedProducts = ref(new Map());
 const componentMap = computed(() => {
@@ -290,23 +315,23 @@ const componentMap = computed(() => {
   for (const [id, product] of pickedProducts.value) if (!map.has(Number(id))) map.set(Number(id), product);
   return map;
 });
-const bomCost = computed(() => Math.round(packageLines.value.reduce((sum, line) => {
-  const product = componentMap.value.get(Number(line.component_product_id));
-  return sum + (product ? Number(product.cost_price) * Number(line.qty || 0) : 0);
-}, 0) * 100) / 100);
-// 套餐售价由组件售价自动汇总，不允许人工维护
-const packageSaleTotal = computed(() => Math.round(packageLines.value.reduce((sum, line) => {
-  const product = componentMap.value.get(Number(line.component_product_id));
-  return sum + (product ? Number(product.sale_price) * Number(line.qty || 0) : 0);
-}, 0) * 100) / 100);
-const packageMargin = computed(() => {
-  const price = packageSaleTotal.value;
-  if (!price) return 0;
-  return Math.round((price - bomCost.value) / price * 10000) / 100;
-});
 
 function blankPackage() {
   return { name: '', name_en: '', name_km: '', spec: '' };
+}
+
+function extraProductFromLine(line) {
+  return {
+    id: Number(line.component_product_id),
+    code: line.component_code,
+    name: line.component_name,
+    unit: line.component_unit,
+    product_type: line.component_product_type,
+    category: line.component_category,
+    sale_price: line.component_sale_price,
+    cost_price: line.component_cost_price,
+    service_pricing_mode: line.component_service_pricing_mode,
+  };
 }
 
 // 套餐明细（只读）：在售套餐全员可见，可查看套餐各项内容与各项售价；创建者与管理员另可编辑、删除
@@ -342,9 +367,24 @@ async function openPackageDetail(row) {
   }
 }
 
+const exportingPackagePdf = ref(false);
+
+async function exportPackagePdf() {
+  if (!packageDetail.value || exportingPackagePdf.value) return;
+  exportingPackagePdf.value = true;
+  try {
+    await downloadPackagePdf(packageDetail.value);
+  } catch (error) {
+    ElMessage.error(error.message || t('导出失败'));
+  } finally {
+    exportingPackagePdf.value = false;
+  }
+}
+
 function openPackageCreate() {
   packageForm.value = blankPackage();
   packageLines.value = [];
+  packageExtraProducts.value = [];
   packageEditingId.value = null;
   packageDialog.value = true;
 }
@@ -355,6 +395,7 @@ async function openPackageEdit(row) {
     name: detail.name || '', name_en: detail.name_en || '', name_km: detail.name_km || '',
     spec: detail.spec || '',
   };
+  packageExtraProducts.value = (detail.components || []).map(extraProductFromLine);
   packageLines.value = (detail.components || []).map((line) => ({
     component_product_id: line.component_product_id,
     qty: Number(line.qty || 1),
@@ -364,19 +405,12 @@ async function openPackageEdit(row) {
   packageDialog.value = true;
 }
 
-function addComponent(group) { packageLines.value.push({ component_product_id: null, qty: 1, group }); }
-function removeComponent(index) { packageLines.value.splice(index, 1); }
-
 async function savePackage() {
   if (!packageForm.value.name) return ElMessage.warning(t('请填写产品名称'));
   if (!packageLines.value.length) return ElMessage.warning(t('至少添加一个组件'));
   if (packageLines.value.some((line) => !line.component_product_id)) return ElMessage.warning(t('请选择所有组件'));
   const lines = packageLines.value.filter((line) => line.component_product_id && Number(line.qty) > 0);
   if (!lines.length) return ElMessage.warning(t('至少添加一个组件'));
-  const hasCombination = lines.some(
-    (line) => componentMap.value.get(Number(line.component_product_id))?.product_type === 'combination'
-  );
-  if (!hasCombination) return ElMessage.warning(t('套餐至少包含一个产品组合'));
   // 售价/成本由组件自动汇总，不提交人工价格
   const payload = { ...packageForm.value, product_type: 'package', category: 'package', unit: 'set' };
   try {
@@ -451,6 +485,133 @@ async function deletePackage(row) {
   } catch (error) {
     ElMessage.error(error.code === 'product_in_use'
       ? t('该套餐已被业务单据引用，不能删除')
+      : (error.message || t('操作失败')));
+  }
+}
+
+// ---------------- 服务包（仅管理员维护，销售/店长可查看） ----------------
+const servicePackageTableRef = ref(null);
+const servicePackageState = reactive({ keyword: '', status: '' });
+const servicePackageDialog = ref(false);
+const servicePackageEditingId = ref(null);
+const servicePackageForm = ref({});
+const servicePackageExtraServices = ref([]);
+const servicePackageDetailVisible = ref(false);
+const servicePackageDetail = ref(null);
+
+function fetchServicePackages({ page, page_size, sort_by, sort_order }) {
+  const query = new URLSearchParams({ page, page_size });
+  if (servicePackageState.keyword) query.set('keyword', servicePackageState.keyword);
+  if (servicePackageState.status) query.set('status', servicePackageState.status);
+  if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
+  return get(`/pdm/service-packages?${query.toString()}`);
+}
+function loadServicePackages() { servicePackageTableRef.value?.reload(); }
+
+const serviceOptions = computed(() => {
+  const map = new Map((options.value.products || [])
+    .filter((item) => item.product_type === 'service')
+    .map((item) => [Number(item.id), item]));
+  for (const item of servicePackageExtraServices.value) map.set(Number(item.id), item);
+  return [...map.values()];
+});
+const servicePackageSelectedServices = computed(() => (servicePackageForm.value.service_ids || [])
+  .map((id) => serviceOptions.value.find((item) => Number(item.id) === Number(id)))
+  .filter(Boolean));
+const servicePackageComponentNames = (row) => (row.components || [])
+  .map((item) => item.component_name)
+  .filter(Boolean)
+  .join('、');
+
+function openServicePackageCreate() {
+  servicePackageForm.value = {
+    name: '', name_en: '', name_km: '', spec: '', service_ids: [],
+  };
+  servicePackageExtraServices.value = [];
+  servicePackageEditingId.value = null;
+  servicePackageDialog.value = true;
+}
+async function openServicePackageEdit(row) {
+  try {
+    const detail = await get(`/pdm/service-packages/${row.id}`);
+    servicePackageExtraServices.value = (detail.components || []).map((line) => ({
+      id: Number(line.component_product_id),
+      code: line.component_code,
+      name: line.component_name,
+      unit: line.component_unit,
+      product_type: 'service',
+      service_pricing_mode: line.component_service_pricing_mode,
+      service_ratio_module: line.component_service_ratio_module,
+      service_ratio_inverter: line.component_service_ratio_inverter,
+      service_ratio_battery: line.component_service_ratio_battery,
+      service_description: line.component_service_description,
+    }));
+    servicePackageForm.value = {
+      name: detail.name || '', name_en: detail.name_en || '', name_km: detail.name_km || '',
+      spec: detail.spec || '',
+      service_ids: (detail.components || []).map((line) => Number(line.component_product_id)),
+    };
+    servicePackageEditingId.value = row.id;
+    servicePackageDialog.value = true;
+  } catch (error) { ElMessage.error(error.message || t('加载服务包失败')); }
+}
+async function openServicePackageDetail(row) {
+  try {
+    servicePackageDetail.value = await get(`/pdm/service-packages/${row.id}`);
+    servicePackageDetailVisible.value = true;
+  } catch (error) { ElMessage.error(error.message || t('加载服务包失败')); }
+}
+async function saveServicePackage() {
+  if (!servicePackageForm.value.name) return ElMessage.warning(t('请填写服务包名称'));
+  if (!servicePackageForm.value.service_ids.length) return ElMessage.warning(t('请至少选择一个服务项'));
+  const payload = {
+    name: servicePackageForm.value.name,
+    name_en: servicePackageForm.value.name_en,
+    name_km: servicePackageForm.value.name_km,
+    spec: servicePackageForm.value.spec,
+    items: servicePackageForm.value.service_ids.map((id) => ({ component_product_id: id, qty: 1 })),
+  };
+  try {
+    if (servicePackageEditingId.value) {
+      await patch(`/pdm/service-packages/${servicePackageEditingId.value}`, payload);
+    } else {
+      await post('/pdm/service-packages', payload);
+    }
+    ElMessage.success(t('已保存'));
+    servicePackageDialog.value = false;
+    await loadServicePackages();
+    await loadOptions();
+  } catch (error) { ElMessage.error(error.message || t('保存失败')); }
+}
+async function toggleServicePackage(row) {
+  const next = row.status === 'active' ? 'inactive' : 'active';
+  try {
+    if (next === 'inactive') {
+      await ElMessageBox.confirm(t('确认停用服务包「{name}」？', { name: row.name }), t('提示'), {
+        confirmButtonText: t('确认停用'), cancelButtonText: t('取消'), type: 'warning',
+      });
+    }
+    await patch(`/pdm/service-packages/${row.id}`, { status: next });
+    ElMessage.success(next === 'active' ? t('启用') : t('已停用'));
+    await loadServicePackages();
+    await loadOptions();
+  } catch (error) { if (error !== 'cancel') ElMessage.error(error.message || t('操作失败')); }
+}
+async function deleteServicePackage(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认永久删除服务包「{name}」？删除后不可恢复。', { name: row.name }), t('删除服务包'),
+      { confirmButtonText: t('删除'), cancelButtonText: t('取消'), type: 'error' }
+    );
+  } catch { return; }
+  try {
+    await del(`/pdm/service-packages/${row.id}`);
+    ElMessage.success(t('已删除'));
+    await loadServicePackages();
+    await loadOptions();
+  } catch (error) {
+    ElMessage.error(error.code === 'service_package_in_use'
+      ? t('该服务包已被套餐引用，不能删除')
       : (error.message || t('操作失败')));
   }
 }
@@ -638,17 +799,19 @@ onMounted(loadOptions);
     <div class="page-header">
       <div class="page-title">{{ $t('产品主数据（PDM）') }}</div>
       <el-button v-if="active === 'packages' && canMaintainPackages" type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>
+      <el-button v-else-if="active === 'service_packages' && canMaintain" type="primary" @click="openServicePackageCreate">+ {{ $t('新增服务包') }}</el-button>
       <template v-else-if="canMaintain">
         <el-button v-if="active === 'products'" type="primary" @click="openProductCreate('material')">+ {{ $t('新增产品') }}</el-button>
-        <el-button v-else-if="active === 'services'" type="primary" @click="openProductCreate('service')">+ {{ $t('新增服务') }}</el-button>
         <el-button v-else-if="active === 'combinations'" type="primary" @click="openComboCreate">+ {{ $t('新增产品组合') }}</el-button>
+        <el-button v-else-if="active === 'services'" type="primary" @click="openProductCreate('service')">+ {{ $t('新增服务') }}</el-button>
       </template>
     </div>
 
     <el-tabs v-model="active" type="border-card">
       <el-tab-pane :label="$t('产品')" name="products" />
-      <el-tab-pane :label="$t('服务')" name="services" />
       <el-tab-pane :label="$t('产品组合')" name="combinations" />
+      <el-tab-pane :label="$t('服务')" name="services" />
+      <el-tab-pane :label="$t('服务包')" name="service_packages" />
       <el-tab-pane :label="$t('套餐')" name="packages" />
     </el-tabs>
 
@@ -670,21 +833,41 @@ onMounted(loadOptions);
       <ScrollTable ref="productTableRef" :key="active" :loader="fetchProducts" height="calc(100vh - 360px)">
         <el-table-column prop="code" :label="$t('编码')" min-width="110" sortable="custom" />
         <el-table-column prop="name" :label="$t(active === 'services' ? '服务名称' : '产品名称')" min-width="180" sortable="custom" />
-        <el-table-column prop="category" :label="$t('分类')" min-width="110" sortable="custom">
-          <template #default="{ row }">{{ $t(categoryLabel(row.category)) }}</template>
-        </el-table-column>
-        <el-table-column prop="brand" :label="$t('品牌')" min-width="110" sortable="custom" />
-        <el-table-column prop="model" :label="$t('型号')" min-width="130" sortable="custom" />
-        <el-table-column prop="unit" :label="$t('单位')" width="80" sortable="custom" />
-        <el-table-column prop="sale_price" :label="$t('售价')" min-width="110" align="right" sortable="custom">
-          <template #default="{ row }">{{ money(row.sale_price) }}</template>
-        </el-table-column>
-        <el-table-column v-if="canMaintain" prop="cost_price" :label="$t('成本')" min-width="110" align="right" sortable="custom">
-          <template #default="{ row }">{{ money(row.cost_price) }}</template>
-        </el-table-column>
-        <el-table-column v-if="canMaintain" prop="gross_margin" :label="$t('毛利润率')" min-width="110" align="right" sortable="custom">
-          <template #default="{ row }">{{ Number(row.gross_margin || 0) }}%</template>
-        </el-table-column>
+        <template v-if="active === 'products'">
+          <el-table-column prop="category" :label="$t('分类')" min-width="110" sortable="custom">
+            <template #default="{ row }">{{ $t(categoryLabel(row.category)) }}</template>
+          </el-table-column>
+          <el-table-column prop="brand" :label="$t('品牌')" min-width="110" sortable="custom" />
+          <el-table-column prop="model" :label="$t('型号')" min-width="130" sortable="custom" />
+          <el-table-column prop="unit" :label="$t('单位')" width="80" sortable="custom" />
+          <el-table-column prop="sale_price" :label="$t('售价')" min-width="110" align="right" sortable="custom">
+            <template #default="{ row }">{{ money(row.sale_price) }}</template>
+          </el-table-column>
+          <el-table-column v-if="canMaintain" prop="cost_price" :label="$t('成本')" min-width="110" align="right" sortable="custom">
+            <template #default="{ row }">{{ money(row.cost_price) }}</template>
+          </el-table-column>
+          <el-table-column v-if="canMaintain" prop="gross_margin" :label="$t('毛利润率')" min-width="110" align="right" sortable="custom">
+            <template #default="{ row }">{{ Number(row.gross_margin || 0) }}%</template>
+          </el-table-column>
+        </template>
+        <template v-else>
+          <el-table-column prop="service_description" :label="$t('服务简介')" min-width="260" show-overflow-tooltip />
+          <el-table-column :label="$t('定价方式')" width="150">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.service_pricing_mode === 'ratio' ? 'warning' : 'info'">
+                {{ row.service_pricing_mode === 'ratio' ? $t('按比例计算') : $t('固定价格') }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="sale_price" :label="$t('售价')" min-width="140" align="right">
+            <template #default="{ row }">
+              <span v-if="row.service_pricing_mode === 'ratio'">
+                {{ $t('按比例') }}：{{ row.service_ratio_module }}% / {{ row.service_ratio_inverter }}% / {{ row.service_ratio_battery }}%
+              </span>
+              <span v-else>{{ money(row.sale_price) }}</span>
+            </template>
+          </el-table-column>
+        </template>
         <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
           <template #default="{ row }">
             <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
@@ -698,6 +881,52 @@ onMounted(loadOptions);
             <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="toggleProduct(row)">
               {{ row.status === 'active' ? $t('停用') : $t('启用') }}
             </el-button>
+          </template>
+        </el-table-column>
+      </ScrollTable>
+    </template>
+
+    <!-- 服务包：所有角色可查看，仅系统管理员可新增/编辑/停用/删除 -->
+    <template v-else-if="active === 'service_packages'">
+      <div class="filters mt12">
+        <el-input v-model="servicePackageState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:220px"
+          @keyup.enter="loadServicePackages" />
+        <el-select v-model="servicePackageState.status" :placeholder="$t('状态')" clearable style="width:110px" @change="loadServicePackages">
+          <el-option :label="$t('启用')" value="active" />
+          <el-option :label="$t('停用')" value="inactive" />
+        </el-select>
+        <el-button @click="loadServicePackages">{{ $t('查询') }}</el-button>
+      </div>
+      <ScrollTable ref="servicePackageTableRef" :loader="fetchServicePackages" height="calc(100vh - 360px)">
+        <el-table-column prop="code" :label="$t('编码')" min-width="110" sortable="custom" />
+        <el-table-column prop="name" :label="$t('服务包名称')" min-width="180" sortable="custom" />
+        <el-table-column :label="$t('包含服务')" min-width="260" show-overflow-tooltip>
+          <template #default="{ row }">{{ servicePackageComponentNames(row) || '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="component_count" :label="$t('服务项数')" width="90" align="center" />
+        <el-table-column :label="$t('参考售价')" min-width="130" align="right">
+          <template #default="{ row }">
+            <span v-if="row.has_ratio_pricing">{{ $t('按比例计价') }}</span>
+            <span v-else>{{ money(row.sale_price) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="status" :label="$t('状态')" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
+              {{ row.status === 'active' ? $t('启用') : $t('停用') }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="$t('操作')" width="210" class-name="col-actions" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" text type="primary" @click="openServicePackageDetail(row)">{{ $t('查看') }}</el-button>
+            <template v-if="canMaintain">
+              <el-button size="small" text type="primary" @click="openServicePackageEdit(row)">{{ $t('编辑') }}</el-button>
+              <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="toggleServicePackage(row)">
+                {{ row.status === 'active' ? $t('停用') : $t('启用') }}
+              </el-button>
+              <el-button size="small" text type="danger" @click="deleteServicePackage(row)">{{ $t('删除') }}</el-button>
+            </template>
           </template>
         </el-table-column>
       </ScrollTable>
@@ -760,7 +989,7 @@ onMounted(loadOptions);
     </template>
 
     <!-- 产品组合 -->
-    <template v-else>
+    <template v-else-if="active === 'combinations'">
       <div class="filters mt12">
         <el-input v-model="comboState.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:220px"
           @keyup.enter="loadCombos" />
@@ -884,43 +1113,81 @@ onMounted(loadOptions);
         </el-row>
         <el-row :gutter="12">
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="productForm.name_km" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="12">
-            <el-form-item :label="$t('分类')">
-              <el-select v-model="productForm.category" style="width:100%">
-                <el-option v-for="item in options.product_categories.filter((c) => c.value !== 'package')" :key="item.value"
-                  :label="$t(item.label)" :value="item.value" />
-              </el-select>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('单位')"><el-input v-model="productForm.unit" /></el-form-item></el-col>
+        </el-row>
+
+        <template v-if="productForm.product_type === 'service'">
+          <el-form-item :label="$t('服务简介')" required>
+            <el-input v-model="productForm.service_description" type="textarea" :rows="4"
+              maxlength="500" show-word-limit :placeholder="$t('请输入服务简介（500字以内）')" />
+          </el-form-item>
+          <el-form-item :label="$t('定价方式')" required>
+            <el-radio-group v-model="productForm.service_pricing_mode">
+              <el-radio value="fixed">{{ $t('固定价格') }}</el-radio>
+              <el-radio value="ratio">{{ $t('按比例计算') }}</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item v-if="productForm.service_pricing_mode === 'fixed'" :label="$t('固定价格')">
+            <el-input-number v-model="productForm.sale_price" :min="0" :precision="2" style="width:220px" />
+          </el-form-item>
+          <template v-else>
+            <el-form-item label="光伏板价格比例">
+              <el-input-number v-model="productForm.service_ratio_module" :min="0" :max="100" :precision="2" style="width:180px" />
+              <span class="muted" style="margin-left:8px">%</span>
             </el-form-item>
-          </el-col>
-        </el-row>
-        <el-row :gutter="12">
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('供应商')">
-            <el-select v-model="productForm.supplier_id" clearable filterable style="width:100%">
-              <el-option v-for="item in options.suppliers" :key="item.id" :label="item.name" :value="item.id" />
-            </el-select>
-          </el-form-item></el-col>
-        </el-row>
-        <el-row :gutter="12">
-          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('品牌')"><el-input v-model="productForm.brand" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('型号')"><el-input v-model="productForm.model" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('单位')"><el-input v-model="productForm.unit" /></el-form-item></el-col>
-        </el-row>
-        <el-form-item :label="$t('规格')"><el-input v-model="productForm.spec" /></el-form-item>
-        <el-row :gutter="12">
-          <el-col :xs="24" :sm="8"><el-form-item :label="$t('成本价')"><el-input-number v-model="productForm.cost_price" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="8"><el-form-item :label="$t('毛利润率')"><el-input-number v-model="productForm.gross_margin" :min="0" :max="99.99" :precision="2" style="width:100%" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="8"><el-form-item :label="$t('销售价')"><el-input-number :model-value="productSalePrice" disabled :precision="2" style="width:100%" /></el-form-item></el-col>
-        </el-row>
-        <div class="muted" style="margin:0 0 12px 120px">{{ $t('售价 = 成本价 ÷（1 - 毛利润率）') }}</div>
-        <el-form-item v-if="specFields.length" :label="$t('规格参数')">
-          <el-row :gutter="12" style="width:100%;max-height:320px;overflow:auto">
-            <el-col v-for="field in specFields" :key="field.key" :xs="24" :sm="12" :lg="8">
-              <div class="muted" style="margin-bottom:4px">{{ $t(field.label) }}</div>
-              <el-input v-if="field.type === 'text'" v-model="specForm[field.key]" />
-              <el-input-number v-else v-model="specForm[field.key]" :min="0" :precision="2" style="width:100%" />
+            <el-form-item label="逆变器价格比例">
+              <el-input-number v-model="productForm.service_ratio_inverter" :min="0" :max="100" :precision="2" style="width:180px" />
+              <span class="muted" style="margin-left:8px">%</span>
+            </el-form-item>
+            <el-form-item label="电池价格比例">
+              <el-input-number v-model="productForm.service_ratio_battery" :min="0" :max="100" :precision="2" style="width:180px" />
+              <span class="muted" style="margin-left:8px">%</span>
+            </el-form-item>
+            <div class="muted" style="margin:0 0 12px 120px">
+              {{ $t('服务项售价 = 套餐内光伏板金额 × 光伏板比例 + 套餐内逆变器金额 × 逆变器比例 + 套餐内电池金额 × 电池比例') }}
+            </div>
+          </template>
+        </template>
+
+        <template v-else>
+          <el-row :gutter="12">
+            <el-col :xs="24" :sm="12">
+              <el-form-item :label="$t('分类')">
+                <el-select v-model="productForm.category" style="width:100%">
+                  <el-option v-for="item in options.product_categories.filter((c) => c.value !== 'package')" :key="item.value"
+                    :label="$t(item.label)" :value="item.value" />
+                </el-select>
+              </el-form-item>
             </el-col>
           </el-row>
-        </el-form-item>
+          <el-row :gutter="12">
+            <el-col :xs="24" :sm="12"><el-form-item :label="$t('供应商')">
+              <el-select v-model="productForm.supplier_id" clearable filterable style="width:100%">
+                <el-option v-for="item in options.suppliers" :key="item.id" :label="item.name" :value="item.id" />
+              </el-select>
+            </el-form-item></el-col>
+          </el-row>
+          <el-row :gutter="12">
+            <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('品牌')"><el-input v-model="productForm.brand" /></el-form-item></el-col>
+            <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('型号')"><el-input v-model="productForm.model" /></el-form-item></el-col>
+            <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('规格')"><el-input v-model="productForm.spec" /></el-form-item></el-col>
+          </el-row>
+          <el-row :gutter="12">
+            <el-col :xs="24" :sm="8"><el-form-item :label="$t('成本价')"><el-input-number v-model="productForm.cost_price" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+            <el-col :xs="24" :sm="8"><el-form-item :label="$t('毛利润率')"><el-input-number v-model="productForm.gross_margin" :min="0" :max="99.99" :precision="2" style="width:100%" /></el-form-item></el-col>
+            <el-col :xs="24" :sm="8"><el-form-item :label="$t('销售价')"><el-input-number :model-value="productSalePrice" disabled :precision="2" style="width:100%" /></el-form-item></el-col>
+          </el-row>
+          <div class="muted" style="margin:0 0 12px 120px">{{ $t('售价 = 成本价 ÷（1 - 毛利润率）') }}</div>
+          <el-form-item v-if="specFields.length" :label="$t('规格参数')">
+            <el-row :gutter="12" style="width:100%;max-height:320px;overflow:auto">
+              <el-col v-for="field in specFields" :key="field.key" :xs="24" :sm="12" :lg="8">
+                <div class="muted" style="margin-bottom:4px">{{ $t(field.label) }}</div>
+                <el-input v-if="field.type === 'text'" v-model="specForm[field.key]" />
+                <el-input-number v-else v-model="specForm[field.key]" :min="0" :precision="2" style="width:100%" />
+              </el-col>
+            </el-row>
+          </el-form-item>
+        </template>
       </el-form>
       <template #footer>
         <el-button @click="productDialog = false">{{ $t('取消') }}</el-button>
@@ -958,6 +1225,11 @@ onMounted(loadOptions);
                   {{ money(member.component_sale_price) }}，{{ $t('小计') }}
                   {{ money(Number(member.component_sale_price || 0) * Number(member.qty || 0) * Number(row.qty || 0)) }}）
                 </div>
+                <div v-for="(service, serviceIndex) in (row.service_members || [])" :key="`s-${serviceIndex}`" class="muted">
+                  {{ $t('包含服务') }}：{{ service.product_name }} ×
+                  {{ Number(service.qty || 0) * Number(row.qty || 0) }}{{ service.unit }}（{{ $t('服务单价') }}
+                  {{ money(service.unit_price) }}{{ service.pricing_mode === 'ratio' ? `，${$t('按比例计算')}` : '' }}）
+                </div>
               </template>
             </el-table-column>
             <el-table-column prop="qty" :label="$t('数量')" width="80" align="right" />
@@ -973,49 +1245,97 @@ onMounted(loadOptions);
         <div v-if="!packageDetailGroups.length" class="muted" style="margin-top:12px">{{ $t('套餐暂无组件') }}</div>
       </template>
       <template #footer>
+        <el-button type="primary" :loading="exportingPackagePdf" @click="exportPackagePdf">{{ $t('导出 PDF') }}</el-button>
         <el-button @click="packageDetailVisible = false">{{ $t('关闭') }}</el-button>
       </template>
     </el-dialog>
 
-    <!-- 套餐编辑 -->
-    <el-dialog v-model="packageDialog" :title="$t(`${packageEditingId ? '编辑' : '新增'}套餐`)" width="820px">
-      <el-form label-width="110px">
-        <el-row :gutter="12">
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('套餐名称')" required><el-input v-model="packageForm.name" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="packageForm.name_en" /></el-form-item></el-col>
-        </el-row>
-        <el-form-item :label="$t('高棉语名称')"><el-input v-model="packageForm.name_km" /></el-form-item>
-        <el-form-item :label="$t('说明')"><el-input v-model="packageForm.spec" /></el-form-item>
-        <el-form-item :label="$t('组件清单')">
-          <div class="component-lines" style="width:100%">
-            <div v-for="group in PACKAGE_GROUPS" :key="group.key" class="pkg-group">
-              <div class="pkg-group-title">{{ $t(group.label) }}</div>
-              <div v-for="{ line, index } in packageGroupLines(group.key)" :key="index" class="line-row">
-                <el-input class="picker-field" :model-value="line.component_product_id ? componentLabel(line.component_product_id) : ''"
-                  :placeholder="$t('选择组件')" :suffix-icon="ArrowDown" readonly @click="openPicker('package', index)" />
-                <el-input-number v-model="line.qty" class="line-qty" :min="1" :precision="0" :step="1" />
-                <span class="muted line-price">
-                  {{ money((componentMap.get(line.component_product_id)?.sale_price || 0) * Number(line.qty || 0)) }}
-                </span>
-                <el-button class="line-delete" type="danger" circle plain :icon="Close"
-                  :title="$t('删除')" :aria-label="$t('删除')" @click="removeComponent(index)" />
-              </div>
-              <el-button text type="primary" @click="addComponent(group.key)">+ {{ $t(group.label) }}</el-button>
-            </div>
-          </div>
-        </el-form-item>
-        <el-row :gutter="12">
-          <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('套餐售价')"><b>{{ money(packageSaleTotal) }}</b></el-form-item></el-col>
-          <template v-if="canMaintain">
-            <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('套餐成本')"><b>{{ money(bomCost) }}</b></el-form-item></el-col>
-            <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('毛利率')"><b>{{ packageMargin }}%</b></el-form-item></el-col>
-          </template>
-        </el-row>
-        <div class="muted package-pricing-note">{{ $t('套餐售价与成本由组件价格自动汇总，不可手工修改') }}</div>
-      </el-form>
+    <!-- 套餐编辑（使用公共套餐模拟器组件） -->
+    <el-dialog v-model="packageDialog" :title="$t(`${packageEditingId ? '编辑' : '新增'}套餐`)" width="860px">
+      <PackageSimulator v-model:form="packageForm" v-model:lines="packageLines"
+        :options="options" :extra-products="packageExtraProducts" :show-cost="canMaintain" />
       <template #footer>
         <el-button @click="packageDialog = false">{{ $t('取消') }}</el-button>
         <el-button type="primary" @click="savePackage">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 服务包查看 -->
+    <el-dialog v-model="servicePackageDetailVisible" :title="$t('服务包明细')" width="820px">
+      <template v-if="servicePackageDetail">
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item :label="$t('服务包编码')">{{ servicePackageDetail.code }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('服务包名称')">{{ servicePackageDetail.name }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('服务项数')">{{ servicePackageDetail.component_count }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('状态')">
+            <el-tag size="small" :type="servicePackageDetail.status === 'active' ? 'success' : 'info'">
+              {{ servicePackageDetail.status === 'active' ? $t('启用') : $t('停用') }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item :label="$t('参考售价')">
+            <span v-if="servicePackageDetail.has_ratio_pricing">{{ $t('按比例计价') }}</span>
+            <span v-else>{{ money(servicePackageDetail.sale_price) }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item :label="$t('说明')">{{ servicePackageDetail.spec || '-' }}</el-descriptions-item>
+        </el-descriptions>
+        <el-table :data="servicePackageDetail.components || []" size="small" border style="margin-top:12px">
+          <el-table-column prop="component_code" :label="$t('服务编码')" width="110" />
+          <el-table-column prop="component_name" :label="$t('服务名称')" min-width="150" />
+          <el-table-column :label="$t('服务简介')" min-width="260">
+            <template #default="{ row }">{{ row.component_service_description || '-' }}</template>
+          </el-table-column>
+          <el-table-column :label="$t('定价方式')" width="150">
+            <template #default="{ row }">
+              <span v-if="row.component_service_pricing_mode === 'ratio'">
+                {{ $t('按比例') }}：{{ row.component_service_ratio_module }}% / {{ row.component_service_ratio_inverter }}% / {{ row.component_service_ratio_battery }}%
+              </span>
+              <span v-else>{{ $t('固定价格') }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column :label="$t('价格')" width="110" align="right">
+            <template #default="{ row }">
+              <span v-if="row.component_service_pricing_mode === 'ratio'">{{ $t('按比例计价') }}</span>
+              <span v-else>{{ money(row.component_sale_price) }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
+      <template #footer>
+        <el-button @click="servicePackageDetailVisible = false">{{ $t('关闭') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 服务包编辑（仅系统管理员） -->
+    <el-dialog v-model="servicePackageDialog" :title="$t(`${servicePackageEditingId ? '编辑' : '新增'}服务包`)" width="760px">
+      <el-form label-width="110px">
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('服务包名称')" required><el-input v-model="servicePackageForm.name" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('英文名称')"><el-input v-model="servicePackageForm.name_en" /></el-form-item></el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="servicePackageForm.name_km" /></el-form-item></el-col>
+          <el-col :xs="24" :sm="12"><el-form-item :label="$t('说明')"><el-input v-model="servicePackageForm.spec" /></el-form-item></el-col>
+        </el-row>
+        <el-form-item :label="$t('包含服务项')" required>
+          <el-select v-model="servicePackageForm.service_ids" multiple filterable style="width:100%"
+            :placeholder="$t('请选择一个或多个服务项')">
+            <el-option v-for="item in serviceOptions" :key="item.id" :value="item.id"
+              :label="`${item.code} ${item.name}`" />
+          </el-select>
+        </el-form-item>
+        <div v-for="service in servicePackageSelectedServices" :key="service.id" class="service-pkg-preview">
+          <div>
+            <b>{{ service.code }} {{ service.name }}</b>
+            <el-tag size="small" style="margin-left:8px" :type="service.service_pricing_mode === 'ratio' ? 'warning' : 'info'">
+              {{ service.service_pricing_mode === 'ratio' ? $t('按比例计算') : $t('固定价格') }}
+            </el-tag>
+          </div>
+          <div class="muted">{{ service.service_description || '-' }}</div>
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="servicePackageDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" @click="saveServicePackage">{{ $t('保存') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -1034,6 +1354,7 @@ onMounted(loadOptions);
 .component-lines .line-price { width: 110px; text-align: right; }
 .component-lines .line-delete { width: 30px; height: 30px; min-height: 30px; padding: 0; margin: 0; justify-self: end; }
 .package-pricing-note { margin-left: 110px; }
+.service-pkg-preview { margin: 0 0 10px 110px; padding: 8px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; font-size: 12px; line-height: 1.6; }
 .picker-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
 .picker-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .picker-actions .el-button { margin-left: 0; }
@@ -1052,5 +1373,6 @@ onMounted(loadOptions);
   .component-lines .line-price { width: auto !important; text-align: right !important; }
   .component-lines .line-delete { grid-column: 3; }
   .package-pricing-note { margin-left: 0; }
+  .service-pkg-preview { margin-left: 0; }
 }
 </style>

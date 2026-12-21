@@ -371,6 +371,21 @@ const packageDetailGroups = computed(() => {
     }))
     .filter((group) => group.lines.length);
 });
+const packageDetailTotals = computed(() => {
+  const lines = packageDetail.value?.components || [];
+  const round = (value) => Math.round(value * 100) / 100;
+  let product = 0;
+  let service = 0;
+  for (const line of lines) {
+    const amount = Number(line.component_sale_price || 0) * Number(line.qty || 0);
+    const group = groupOfProduct({ product_type: line.component_product_type });
+    if (group === 'service' || group === 'service_package') service += amount;
+    else product += amount;
+  }
+  product = round(product);
+  service = round(service);
+  return { product, service, total: round(product + service) };
+});
 
 async function openPackageDetail(row) {
   try {
@@ -1360,6 +1375,11 @@ onMounted(loadOptions);
           </el-table>
         </div>
         <div v-if="!packageDetailGroups.length" class="muted" style="margin-top:12px">{{ $t('套餐暂无组件') }}</div>
+        <div class="pkg-detail-totals">
+          <span>{{ $t('产品价格小计') }}：<b>{{ money(packageDetailTotals.product) }}</b></span>
+          <span>{{ $t('服务价格小计') }}：<b>{{ money(packageDetailTotals.service) }}</b></span>
+          <span class="pkg-detail-total">{{ $t('总计价格') }}：<b>{{ money(packageDetailTotals.total) }}</b></span>
+        </div>
       </template>
       <template #footer>
         <el-button type="primary" :loading="exportingPackagePdf" @click="exportPackagePdf">{{ $t('导出 PDF') }}</el-button>
@@ -1553,6 +1573,9 @@ onMounted(loadOptions);
 .service-pkg-qty { display: flex; align-items: center; gap: 6px; flex: none; }
 .service-pkg-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px 110px; padding: 8px 10px; border-radius: 6px; background: var(--el-fill-color-light); font-size: 13px; }
 .service-pkg-summary b { color: var(--el-color-primary); }
+.pkg-detail-totals { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 16px; margin-top: 14px; padding: 10px 12px; border-radius: 6px; background: var(--el-fill-color-light); font-size: 13px; }
+.pkg-detail-totals b { color: var(--el-color-primary); }
+.pkg-detail-totals .pkg-detail-total { padding-left: 16px; border-left: 1px solid var(--el-border-color); font-weight: 600; }
 .picker-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
 .picker-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .picker-actions .el-button { margin-left: 0; }

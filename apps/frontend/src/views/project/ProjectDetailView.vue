@@ -105,20 +105,29 @@ async function load() {
 async function loadOptions() { options.value = await get('/master/options'); }
 
 // ---------------- 商机信息 ----------------
-const opportunityForm = reactive({ capacity_kw: 0, system_type: '', customer_address: '', requirements: '' });
+const opportunityForm = reactive({ capacity_kw: 0, has_grid_connection: null, customer_address: '', requirements: '' });
+const GRID_CONNECTION_OPTIONS = [{ value: 1, label: '是' }, { value: 0, label: '否' }];
+function gridConnectionLabel(value) {
+  if (value === null || value === undefined || value === '') return '-';
+  return Number(value) ? t('是') : t('否');
+}
 function resetOpportunityForm() {
   Object.assign(opportunityForm, {
     capacity_kw: Number(project.value.capacity_kw || 0),
-    system_type: project.value.system_type || '',
+    has_grid_connection: project.value.has_grid_connection === null || project.value.has_grid_connection === undefined
+      ? null : Number(project.value.has_grid_connection),
     customer_address: project.value.customer_address || '',
     requirements: project.value.requirements || '',
   });
 }
 async function saveOpportunity() {
+  if (opportunityForm.has_grid_connection === null || opportunityForm.has_grid_connection === undefined || opportunityForm.has_grid_connection === '') {
+    return ElMessage.warning(t('请选择是否有电网接通'));
+  }
   try {
     await patch(`/project/projects/${id}`, {
       capacity_kw: Number(opportunityForm.capacity_kw || 0),
-      system_type: opportunityForm.system_type,
+      has_grid_connection: opportunityForm.has_grid_connection,
       customer_address: opportunityForm.customer_address,
       requirements: opportunityForm.requirements,
     });
@@ -918,7 +927,7 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
           </el-row>
           <el-row :gutter="12">
             <el-col :xs="24" :sm="12"><el-form-item :label="$t('安装地址')"><el-input v-model="opportunityForm.customer_address" /></el-form-item></el-col>
-            <el-col :xs="24" :sm="12"><el-form-item :label="$t('系统类型')"><el-input v-model="opportunityForm.system_type" /></el-form-item></el-col>
+            <el-col :xs="24" :sm="12"><el-form-item :label="$t('是否有电网接通')" required><el-select v-model="opportunityForm.has_grid_connection" style="width:100%" :placeholder="$t('请选择是否有电网接通')"><el-option v-for="item in GRID_CONNECTION_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" /></el-select></el-form-item></el-col>
           </el-row>
           <el-form-item :label="$t('客户需求')"><el-input v-model="opportunityForm.requirements" type="textarea" :rows="3" /></el-form-item>
           <el-form-item><el-button type="primary" @click="saveOpportunity">{{ $t('保存') }}</el-button></el-form-item>
@@ -936,7 +945,7 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
           </div>
           <el-descriptions :column="2" border>
             <el-descriptions-item :label="$t('项目编号')">{{ project.project_no }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('系统类型')">{{ project.system_type }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('是否有电网接通')">{{ gridConnectionLabel(project.has_grid_connection) }}</el-descriptions-item>
             <el-descriptions-item :label="$t('客户')">{{ project.customer_name }}</el-descriptions-item>
             <el-descriptions-item :label="$t('联系电话')">{{ project.customer_phone }}</el-descriptions-item>
             <el-descriptions-item :label="$t('安装地址')" :span="2">{{ project.customer_address }}</el-descriptions-item>

@@ -12,6 +12,8 @@ const props = defineProps({
   modelValue: { type: Boolean, default: false },
   title: { type: String, default: '' },
   types: { type: Array, default: () => ['material', 'combination', 'service', 'service_package', 'package'] },
+  // 服务使用场景：retail=仅可零售服务，package=仅套餐服务；不传则不限制
+  serviceUsage: { type: String, default: '' },
   // 当前单据已选明细：用于按"逆变器 → 光伏板 → 电池"的补齐顺序给出默认分类筛选
   selectedItems: { type: Array, default: () => [] },
 });
@@ -191,6 +193,7 @@ function fetchRows({ page, page_size }) {
   // 分类仅对产品页签生效
   if (filters.category && filters.type === 'material') query.set('category', filters.category);
   if (filters.status) query.set('status', filters.status);
+  if (props.serviceUsage) query.set('service_usage', props.serviceUsage);
   return get(`/pdm/products?${query.toString()}`);
 }
 

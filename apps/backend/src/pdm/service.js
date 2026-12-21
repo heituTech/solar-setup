@@ -77,6 +77,8 @@ function buildPayload(body, { partial }) {
   ratioField('service_ratio_module');
   ratioField('service_ratio_inverter');
   ratioField('service_ratio_battery');
+  if (has('service_retail_enabled')) payload.service_retail_enabled = body.service_retail_enabled ? 1 : 0;
+  if (has('service_package_enabled')) payload.service_package_enabled = body.service_package_enabled ? 1 : 0;
   if (!partial) {
     payload.service_ratio_module = payload.service_ratio_module || 0;
     payload.service_ratio_inverter = payload.service_ratio_inverter || 0;
@@ -529,6 +531,11 @@ async function listProducts(db, query = {}, user) {
   }
   else if (query.exclude_package === '1') where.push("p.product_type NOT IN ('package','combination')");
   if (query.category) { where.push('p.category = ?'); params.push(query.category); }
+  if (query.service_usage === 'retail') {
+    where.push("(p.product_type <> 'service' OR p.service_retail_enabled = 1)");
+  } else if (query.service_usage === 'package') {
+    where.push("(p.product_type <> 'service' OR p.service_package_enabled = 1)");
+  }
   if (query.status) { where.push('p.status = ?'); params.push(query.status); }
   if (query.keyword) {
     where.push('(p.code LIKE ? OR p.name LIKE ? OR p.name_en LIKE ? OR p.brand LIKE ? OR p.model LIKE ?)');

@@ -16,10 +16,9 @@ const filters = reactive({ keyword: '', status: '', include_cancelled: false });
 
 const STAGES = computed(() => Object.entries(STAGE_LABEL).map(([value, label]) => ({ value, label: t(label) })));
 
-const SYSTEM_TYPES = [
-  { value: 'roof', label: '屋顶' },
-  { value: 'ground', label: '地面' },
-  { value: 'hybrid', label: '光储' },
+const GRID_CONNECTION_OPTIONS = [
+  { value: 1, label: '是' },
+  { value: 0, label: '否' },
 ];
 
 const opportunityDialog = ref(false);
@@ -27,7 +26,7 @@ const opportunitySaving = ref(false);
 const prospectOptions = ref([]);
 const opportunityForm = reactive({
   prospect_id: null, customer_address: '', capacity_kw: 0,
-  system_type: 'roof', requirements: '', remark: '',
+  has_grid_connection: null, requirements: '', remark: '',
 });
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
@@ -52,7 +51,7 @@ const canCancel = (row) => row.status !== 'cancelled'
 async function openOpportunity() {
   Object.assign(opportunityForm, {
     prospect_id: null, customer_address: '', capacity_kw: 0,
-    system_type: 'roof', requirements: '', remark: '',
+    has_grid_connection: null, requirements: '', remark: '',
   });
   opportunityDialog.value = true;
   try {
@@ -71,6 +70,9 @@ function onProspectChange(prospectId) {
 async function submitOpportunity() {
   if (!opportunityForm.prospect_id) return ElMessage.warning(t('请选择商机'));
   if (!(Number(opportunityForm.capacity_kw) >= 0.1)) return ElMessage.warning(t('请填写装机容量'));
+  if (opportunityForm.has_grid_connection === null || opportunityForm.has_grid_connection === undefined || opportunityForm.has_grid_connection === '') {
+    return ElMessage.warning(t('请选择是否有电网接通'));
+  }
   opportunitySaving.value = true;
   try {
     const data = await post('/project/opportunities', { ...opportunityForm });
@@ -138,9 +140,9 @@ async function submitOpportunity() {
         <el-form-item :label="$t('装机容量（kW）')">
           <el-input-number v-model="opportunityForm.capacity_kw" :min="0.1" :precision="3" style="width:100%" />
         </el-form-item>
-        <el-form-item :label="$t('系统类型')">
-          <el-select v-model="opportunityForm.system_type" style="width:100%">
-            <el-option v-for="item in SYSTEM_TYPES" :key="item.value" :value="item.value" :label="$t(item.label)" />
+        <el-form-item :label="$t('是否有电网接通')" required>
+          <el-select v-model="opportunityForm.has_grid_connection" style="width:100%" :placeholder="$t('请选择是否有电网接通')">
+            <el-option v-for="item in GRID_CONNECTION_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" />
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('客户需求')">

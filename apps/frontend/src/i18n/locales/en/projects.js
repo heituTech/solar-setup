@@ -110,4 +110,6 @@ export default {
   '确认通过删除客户「{name}」？终审通过后将永久删除且不可恢复。': 'Approve deletion of customer "{name}"? Final approval will permanently delete it and it cannot be recovered.',
   '申请删除客户「{name}」？需店长和系统管理员两级审批通过后才会删除。': 'Request deletion of customer "{name}"? It will be deleted only after both the store manager and system administrator approve.',
   操作失败: 'Operation failed',
+  '是否有电网接通': 'Has Grid Connection',
+  '请选择是否有电网接通': 'Please select whether grid connection is available',
 };

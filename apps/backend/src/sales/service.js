@@ -97,11 +97,13 @@ async function createOrder(db, payload, user) {
     `SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds
   );
   const productMap = new Map(products.map((product) => [Number(product.id), product]));
-  // 零售订单仅可添加产品和产品组合，不允许服务、服务包、套餐（提前拦截，避免触发套餐可见性校验）
+  // 零售订单可添加产品、产品组合，以及已勾选“可零售服务”的服务；不允许服务包、套餐
+  const isRetailProductAllowed = (product) => ['material', 'combination'].includes(product.product_type)
+    || (product.product_type === 'service' && Number(product.service_retail_enabled) === 1);
   for (const item of items) {
     const product = productMap.get(Number(item.product_id));
     if (!product) badRequest('product_not_found');
-    if (!['material', 'combination'].includes(product.product_type)) {
+    if (!isRetailProductAllowed(product)) {
       badRequest('retail_order_item_type_forbidden');
     }
   }
@@ -115,8 +117,7 @@ async function createOrder(db, payload, user) {
   const lines = items.map((item) => {
     const product = productMap.get(Number(item.product_id));
     if (!product) badRequest('product_not_found');
-    // 零售订单仅可添加产品和产品组合，不允许服务、服务包、套餐
-    if (!['material', 'combination'].includes(product.product_type)) {
+    if (!isRetailProductAllowed(product)) {
       badRequest('retail_order_item_type_forbidden');
     }
     const amount = qty(item.qty);

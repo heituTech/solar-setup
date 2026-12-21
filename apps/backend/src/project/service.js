@@ -747,6 +747,19 @@ async function deleteCustomer(db, id, user) {
 // ---------------------------------------------------------------------------
 const LEVEL_STATUS = ['active', 'inactive'];
 
+function parseGridConnectionFlag(value, { required = false } = {}) {
+  if (value === undefined || value === null || value === '') {
+    if (required) badRequest('grid_connection_required');
+    return null;
+  }
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  const text = String(value).trim().toLowerCase();
+  if (['1', 'true', 'yes', '是', '有'].includes(text)) return 1;
+  if (['0', 'false', 'no', '否', '无'].includes(text)) return 0;
+  badRequest('invalid_grid_connection');
+  return null;
+}
+
 function parseId(value) {
   const num = Number(value);
   return Number.isInteger(num) && num > 0 ? num : null;
@@ -2493,6 +2506,7 @@ async function createOpportunity(db, payload, user) {
   if (!prospectId) badRequest('prospect_required');
   const capacity = money(payload.capacity_kw, 0);
   if (capacity <= 0) badRequest('invalid_capacity_kw');
+  const hasGridConnection = parseGridConnectionFlag(payload.has_grid_connection, { required: true });
   return withTransaction(db, async (conn) => {
     const [prospects] = await conn.query('SELECT * FROM prospects WHERE id = ? LIMIT 1', [prospectId]);
     if (!prospects.length) notFound('prospect_not_found');
@@ -2537,14 +2551,14 @@ async function createOpportunity(db, payload, user) {
     const [inserted] = await conn.query(
       `INSERT INTO projects
        (project_no, prospect_id, sales_order_id, store_id, customer_id, customer_name, customer_phone, customer_address,
-        capacity_kw, system_type, status, sales_user_id, sales_user_name, requirements, remark, created_by)
+        capacity_kw, status, sales_user_id, sales_user_name, requirements, remark, created_by, has_grid_connection)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [projectNo, prospect.id, null, storeId, customer.id, customer.name,
         customer.phone || prospect.phone || null,
         str(payload.customer_address, { max: 255 }) || customer.address || null,
-        capacity, str(payload.system_type, { max: 30 }) || 'roof', STATUS.CREATED,
+        capacity, STATUS.CREATED,
         prospect.owner_user_id || user.id, prospect.owner_user_name || user.name,
-        requirements, str(payload.remark, { max: 500 }), user.id]
+        requirements, str(payload.remark, { max: 500 }), user.id, hasGridConnection]
     );
     await record(conn, {
       module: 'project', entity: 'opportunity', entityId: inserted.insertId, action: 'create',
@@ -2572,9 +2586,9 @@ async function updateProjectBasics(db, id, payload, user) {
     sets.push('capacity_kw = ?');
     params.push(money(payload.capacity_kw, 0));
   }
-  if (payload.system_type !== undefined) {
-    sets.push('system_type = ?');
-    params.push(str(payload.system_type, { max: 30 }) || 'roof');
+  if (payload.has_grid_connection !== undefined) {
+    sets.push('has_grid_connection = ?');
+    params.push(parseGridConnectionFlag(payload.has_grid_connection));
   }
   if (payload.customer_address !== undefined) {
     sets.push('customer_address = ?');

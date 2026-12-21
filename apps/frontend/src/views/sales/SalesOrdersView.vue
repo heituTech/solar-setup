@@ -165,7 +165,9 @@ async function chooseProduct(row) {
   line.product_type = row.product_type || 'material';
   line.category = row.category || '';
   line.unit_price = Number(row.sale_price || 0);
-  line.product_label = `${row.code || ''} ${row.name || ''}（${row.unit || ''}）`.trim();
+  line.product_label = line.product_type === 'service'
+    ? `${row.code || ''} ${row.name || ''}`.trim()
+    : `${row.code || ''} ${row.name || ''}（${row.unit || ''}）`.trim();
   line.show_components = ['package', 'combination'].includes(line.product_type);
   line.components = [];
   if (!line.show_components) return;
@@ -421,7 +423,8 @@ onMounted(async () => { await loadOptions(); });
     </el-dialog>
 
     <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品 / 产品组合')"
-      :types="['material', 'combination']" :selected-items="form.items" @select="chooseProduct" />
+      :types="['material', 'combination', 'service']" service-usage="retail"
+      :selected-items="form.items" @select="chooseProduct" />
 
     <el-dialog v-model="detailDialog" :title="$t('销售单详情')" width="700px">
       <template v-if="detail">

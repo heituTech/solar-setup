@@ -200,6 +200,7 @@ function blankProduct(productType = 'material') {
     sale_price: 0, cost_price: 0, gross_margin: DEFAULT_GROSS_MARGIN, supplier_id: null,
     service_description: '', service_pricing_mode: 'fixed',
     service_ratio_module: 0, service_ratio_inverter: 0, service_ratio_battery: 0,
+    service_retail_enabled: false, service_package_enabled: false,
   };
 }
 
@@ -222,6 +223,8 @@ async function openProductEdit(row) {
       ? DEFAULT_GROSS_MARGIN : detail.gross_margin),
     supplier_id: detail.supplier_id || null,
     service_description: detail.service_description || '',
+    service_retail_enabled: Boolean(Number(detail.service_retail_enabled)),
+    service_package_enabled: Boolean(Number(detail.service_package_enabled)),
     service_pricing_mode: detail.service_pricing_mode === 'ratio' ? 'ratio' : 'fixed',
     service_ratio_module: Number(detail.service_ratio_module || 0),
     service_ratio_inverter: Number(detail.service_ratio_inverter || 0),
@@ -541,13 +544,27 @@ const servicePackageSelectedServices = computed(() => (servicePackageForm.value.
   .map((id) => serviceOptions.value.find((item) => Number(item.id) === Number(id)))
   .filter(Boolean));
 const servicePackageComponentNames = (row) => (row.components || [])
-  .map((item) => item.component_name)
+  .map((item) => {
+    const name = item.component_name || '';
+    if (!name) return '';
+    return Number(item.qty) > 1 ? `${name} ×${item.qty}` : name;
+  })
   .filter(Boolean)
   .join('、');
 
+function syncServicePackageQuantities() {
+  const ids = servicePackageForm.value.service_ids || [];
+  const next = {};
+  ids.forEach((id) => {
+    const key = String(id);
+    next[key] = Number(servicePackageForm.value.service_qtys?.[key] || 1);
+  });
+  servicePackageForm.value.service_qtys = next;
+}
+
 function openServicePackageCreate() {
   servicePackageForm.value = {
-    name: '', name_en: '', name_km: '', spec: '', service_ids: [],
+    name: '', name_en: '', name_km: '', spec: '', service_ids: [], service_qtys: {},
   };
   servicePackageExtraServices.value = [];
   servicePackageEditingId.value = null;
@@ -568,10 +585,16 @@ async function openServicePackageEdit(row) {
       service_ratio_battery: line.component_service_ratio_battery,
       service_description: line.component_service_description,
     }));
+    const serviceIds = (detail.components || []).map((line) => Number(line.component_product_id));
+    const serviceQtys = {};
+    (detail.components || []).forEach((line) => {
+      serviceQtys[String(line.component_product_id)] = Math.max(1, Number(line.qty) || 1);
+    });
     servicePackageForm.value = {
       name: detail.name || '', name_en: detail.name_en || '', name_km: detail.name_km || '',
       spec: detail.spec || '',
-      service_ids: (detail.components || []).map((line) => Number(line.component_product_id)),
+      service_ids: serviceIds,
+      service_qtys: serviceQtys,
     };
     servicePackageEditingId.value = row.id;
     servicePackageDialog.value = true;
@@ -586,12 +609,16 @@ async function openServicePackageDetail(row) {
 async function saveServicePackage() {
   if (!servicePackageForm.value.name) return ElMessage.warning(t('请填写服务组合名称'));
   if (!servicePackageForm.value.service_ids.length) return ElMessage.warning(t('请至少选择一个服务项'));
+  const items = servicePackageForm.value.service_ids.map((id) => ({
+    component_product_id: id,
+    qty: Math.max(1, Math.floor(Number(servicePackageForm.value.service_qtys?.[String(id)] || 1))),
+  }));
   const payload = {
     name: servicePackageForm.value.name,
     name_en: servicePackageForm.value.name_en,
     name_km: servicePackageForm.value.name_km,
     spec: servicePackageForm.value.spec,
-    items: servicePackageForm.value.service_ids.map((id) => ({ component_product_id: id, qty: 1 })),
+    items,
   };
   try {
     if (servicePackageEditingId.value) {
@@ -882,6 +909,13 @@ onMounted(loadOptions);
               </el-tag>
             </template>
           </el-table-column>
+          <el-table-column :label="$t('服务用途')" width="160">
+            <template #default="{ row }">
+              <el-tag v-if="Number(row.service_retail_enabled)" size="small" type="success">{{ $t('可零售服务') }}</el-tag>
+              <el-tag v-if="Number(row.service_package_enabled)" size="small" type="warning" style="margin-left:4px">{{ $t('套餐服务') }}</el-tag>
+              <span v-if="!Number(row.service_retail_enabled) && !Number(row.service_package_enabled)">-</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="sale_price" :label="$t('售价')" min-width="140" align="right">
             <template #default="{ row }">
               <span v-if="row.service_pricing_mode === 'ratio'">
@@ -1148,6 +1182,11 @@ onMounted(loadOptions);
             <el-input v-model="productForm.service_description" type="textarea" :rows="4"
               maxlength="500" show-word-limit :placeholder="$t('请输入服务简介（500字以内）')" />
           </el-form-item>
+          <el-form-item :label="$t('服务用途')">
+            <el-checkbox v-model="productForm.service_retail_enabled">{{ $t('可零售服务') }}</el-checkbox>
+            <el-checkbox v-model="productForm.service_package_enabled">{{ $t('套餐服务') }}</el-checkbox>
+            <div class="muted" style="width:100%">{{ $t('勾选“可零售服务”后可在门店销售选择；勾选“套餐服务”后可在套餐定制中选择') }}</div>
+          </el-form-item>
           <el-form-item :label="$t('定价方式')" required>
             <el-radio-group v-model="productForm.service_pricing_mode">
               <el-radio value="fixed">{{ $t('固定价格') }}</el-radio>
@@ -1308,6 +1347,7 @@ onMounted(loadOptions);
         <el-table :data="servicePackageDetail.components || []" size="small" border style="margin-top:12px">
           <el-table-column prop="component_code" :label="$t('服务编码')" width="110" />
           <el-table-column prop="component_name" :label="$t('服务名称')" min-width="150" />
+          <el-table-column prop="qty" :label="$t('数量')" width="80" align="right" />
           <el-table-column :label="$t('服务简介')" min-width="260">
             <template #default="{ row }">{{ row.component_service_description || '-' }}</template>
           </el-table-column>
@@ -1345,17 +1385,24 @@ onMounted(loadOptions);
         </el-row>
         <el-form-item :label="$t('包含服务项')" required>
           <el-select v-model="servicePackageForm.service_ids" multiple filterable style="width:100%"
-            :placeholder="$t('请选择一个或多个服务项')">
+            :placeholder="$t('请选择一个或多个服务项')" @change="syncServicePackageQuantities">
             <el-option v-for="item in serviceOptions" :key="item.id" :value="item.id"
               :label="`${item.code} ${item.name}`" />
           </el-select>
         </el-form-item>
         <div v-for="service in servicePackageSelectedServices" :key="service.id" class="service-pkg-preview">
-          <div>
-            <b>{{ service.code }} {{ service.name }}</b>
-            <el-tag size="small" style="margin-left:8px" :type="service.service_pricing_mode === 'ratio' ? 'warning' : 'info'">
-              {{ service.service_pricing_mode === 'ratio' ? $t('按比例计算') : $t('固定价格') }}
-            </el-tag>
+          <div class="service-pkg-row">
+            <div>
+              <b>{{ service.code }} {{ service.name }}</b>
+              <el-tag size="small" style="margin-left:8px" :type="service.service_pricing_mode === 'ratio' ? 'warning' : 'info'">
+                {{ service.service_pricing_mode === 'ratio' ? $t('按比例计算') : $t('固定价格') }}
+              </el-tag>
+            </div>
+            <div class="service-pkg-qty">
+              <span class="muted">{{ $t('数量') }}</span>
+              <el-input-number v-model="servicePackageForm.service_qtys[String(service.id)]"
+                :min="1" :precision="0" :step="1" size="small" style="width:110px" />
+            </div>
           </div>
           <div class="muted">{{ service.service_description || '-' }}</div>
         </div>
@@ -1382,6 +1429,8 @@ onMounted(loadOptions);
 .component-lines .line-delete { width: 30px; height: 30px; min-height: 30px; padding: 0; margin: 0; justify-self: end; }
 .package-pricing-note { margin-left: 110px; }
 .service-pkg-preview { margin: 0 0 10px 110px; padding: 8px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; font-size: 12px; line-height: 1.6; }
+.service-pkg-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.service-pkg-qty { display: flex; align-items: center; gap: 6px; flex: none; }
 .picker-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
 .picker-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .picker-actions .el-button { margin-left: 0; }

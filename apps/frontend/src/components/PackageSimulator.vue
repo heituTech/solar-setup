@@ -295,7 +295,7 @@ defineExpose({ applyTemplate });
       </div>
     </el-form>
     <ProductPicker v-model="pickerVisible" :title="pickerTitle" :types="pickerTypes"
-      :selected-items="pickerSelectedItems" @select="onPickerSelect" />
+      service-usage="package" :selected-items="pickerSelectedItems" @select="onPickerSelect" />
   </div>
 </template>
 

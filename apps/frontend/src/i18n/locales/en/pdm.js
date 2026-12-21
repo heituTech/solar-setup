@@ -216,4 +216,8 @@ export default {
   双玻: 'Dual-glass',
   单玻: 'Single-glass',
   关键参数: 'Key Specs',
+  '可零售服务': 'Retail Service',
+  '套餐服务': 'Package Service',
+  '服务用途': 'Service Usage',
+  '勾选“可零售服务”后可在门店销售选择；勾选“套餐服务”后可在套餐定制中选择': 'Check "Retail Service" to show in Store Sales; check "Package Service" to show in package customization',
 };

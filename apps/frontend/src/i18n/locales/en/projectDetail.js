@@ -533,4 +533,6 @@ export default {
   '已安装 CT（防逆流）': 'CT installed (anti-backflow)',
   '混网系统必须安装 CT': 'Hybrid systems require a CT',
   '系统默认不向电网售电，市电仅作备用；混网系统必须安装 CT 并逐项完成防逆流测试。': 'The system does not export power to the grid by default; the grid is backup only. Hybrid systems must have a CT and pass the anti-backflow test.',
+  '是否有电网接通': 'Has Grid Connection',
+  '请选择是否有电网接通': 'Please select whether grid connection is available',
 };

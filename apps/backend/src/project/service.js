@@ -1920,37 +1920,28 @@ async function updateLead(db, id, payload, user) {
     storeChanged = true;
   }
   if (payload.owner_user_id !== undefined && !storeChanged) {
-    if (user.role === 'store_clerk') {
-      // 店员只能保持本人负责人，不能改派
-      if (payload.owner_user_id !== null
-        && Number(payload.owner_user_id) !== Number(lead.owner_user_id)) {
+    const requestedOwnerId = payload.owner_user_id === null || payload.owner_user_id === ''
+      ? null : Number(payload.owner_user_id);
+    const currentOwnerId = lead.owner_user_id ? Number(lead.owner_user_id) : null;
+    if (requestedOwnerId !== currentOwnerId) {
+      // 线索不存在移交：已有负责人的线索不可改派或退回；仅未分配线索可由店长/管理员分配
+      if (currentOwnerId) fail('lead_transfer_forbidden', 409);
+      if (user.role === 'store_clerk' || (!isAdmin(user) && user.role !== 'store_manager')) {
         fail('lead_owner_change_forbidden', 403);
       }
-    } else if (isAdmin(user) || user.role === 'store_manager') {
-      // 店长/管理员可把线索退回公共池，或重新分配
-      if (payload.owner_user_id === null || payload.owner_user_id === '') {
-        sets.push('owner_user_id = NULL', 'owner_user_name = NULL',
-          "claim_stage = 'clerk'",
-          "status = 'unassigned'",
-          'claimed_by = NULL', 'claimed_by_name = NULL', 'claimed_at = NULL');
-      } else {
-        const owner = await resolveLeadOwner(db, payload, user);
-        sets.push('owner_user_id = ?', 'owner_user_name = ?', "claim_stage = 'claimed'");
-        // 未显式指定状态时，归属到人即视为已分配
-        if (payload.status === undefined) sets.push("status = 'assigned'");
-        params.push(owner.id, owner.name);
-        ownerAssigned = true;
-        if (owner.role === 'store_clerk' && Number(owner.id) !== Number(lead.owner_user_id)) {
-          assignedClerkId = Number(owner.id);
-        }
-        // 管理员跨门店指派时同步线索归属门店，保证数据权限一致
-        if (isAdmin(user) && owner.store_id) {
-          sets.push('store_id = ?');
-          params.push(owner.store_id);
-        }
+      if (requestedOwnerId === null) fail('lead_owner_required', 409);
+      const owner = await resolveLeadOwner(db, payload, user);
+      sets.push('owner_user_id = ?', 'owner_user_name = ?', "claim_stage = 'claimed'");
+      // 未显式指定状态时，归属到人即视为已分配
+      if (payload.status === undefined) sets.push("status = 'assigned'");
+      params.push(owner.id, owner.name);
+      ownerAssigned = true;
+      if (owner.role === 'store_clerk') assignedClerkId = Number(owner.id);
+      // 管理员跨门店指派时同步线索归属门店，保证数据权限一致
+      if (isAdmin(user) && owner.store_id) {
+        sets.push('store_id = ?');
+        params.push(owner.store_id);
       }
-    } else {
-      fail('lead_owner_change_forbidden', 403);
     }
   }
   if (payload.remark !== undefined) {
@@ -1989,70 +1980,6 @@ async function updateLead(db, id, payload, user) {
   });
   if (assignedClerkId) updated.owner_assigned_clerk_id = assignedClerkId;
   return updated;
-}
-
-/** 店长/管理员移交线索提供人或跟进负责人；两种角色变更均留系统日志。 */
-async function transferLead(db, id, payload, user) {
-  if (!isAdmin(user) && user.role !== 'store_manager') fail('lead_transfer_forbidden', 403);
-  const leadId = parseId(id);
-  if (!leadId) notFound('lead_not_found');
-  const hasProvider = payload.provider_user_id !== undefined;
-  const hasOwner = payload.owner_user_id !== undefined;
-  if (!hasProvider && !hasOwner) badRequest('lead_transfer_target_required');
-  const reason = str(payload.reason, { max: 500 });
-
-  return withTransaction(db, async (conn) => {
-    const [rows] = await conn.query('SELECT * FROM leads WHERE id = ? FOR UPDATE', [leadId]);
-    if (!rows.length) notFound('lead_not_found');
-    const lead = rows[0];
-    if (!isAdmin(user) && Number(lead.store_id) !== Number(user.store_id)) fail('store_forbidden', 403);
-
-    let provider = null;
-    let owner = null;
-    if (hasProvider) provider = await resolveLeadProvider(conn, payload.provider_user_id, lead.store_id);
-    if (hasOwner) {
-      if (!parseId(payload.owner_user_id)) badRequest('lead_owner_required');
-      owner = await resolveLeadOwner(conn, { owner_user_id: payload.owner_user_id }, user);
-      if (Number(owner.store_id) !== Number(lead.store_id)) badRequest('lead_owner_store_mismatch');
-    }
-    const next = {
-      ...lead,
-      provider_user_id: provider ? provider.id : lead.provider_user_id,
-      provider_user_name: provider ? provider.name : lead.provider_user_name,
-      owner_user_id: owner ? owner.id : lead.owner_user_id,
-      owner_user_name: owner ? owner.name : lead.owner_user_name,
-    };
-    const providerChanged = Number(next.provider_user_id || 0) !== Number(lead.provider_user_id || 0);
-    const ownerChanged = Number(next.owner_user_id || 0) !== Number(lead.owner_user_id || 0);
-    if (!providerChanged && !ownerChanged) badRequest('nothing_to_transfer');
-
-    const sets = ['provider_user_id = ?', 'provider_user_name = ?', 'owner_user_id = ?', 'owner_user_name = ?'];
-    const params = [next.provider_user_id || null, next.provider_user_name || null,
-      next.owner_user_id || null, next.owner_user_name || null];
-    if (ownerChanged) {
-      sets.push("claim_stage = 'claimed'", "status = IF(status = 'unassigned', 'assigned', status)");
-    }
-    params.push(lead.id);
-    await conn.query(`UPDATE leads SET ${sets.join(', ')} WHERE id = ?`, params);
-    await writeLeadTransfer(conn, lead, next, reason || '线索角色移交', user);
-    const [afterRows] = await conn.query('SELECT * FROM leads WHERE id = ?', [lead.id]);
-    await record(conn, {
-      module: 'project', entity: 'lead', entityId: lead.id, action: 'transfer',
-      actor: { id: user.id, name: user.name },
-      before: {
-        provider_user_id: lead.provider_user_id, provider_user_name: lead.provider_user_name,
-        owner_user_id: lead.owner_user_id, owner_user_name: lead.owner_user_name,
-      },
-      after: {
-        provider_user_id: next.provider_user_id, provider_user_name: next.provider_user_name,
-        owner_user_id: next.owner_user_id, owner_user_name: next.owner_user_name, reason,
-      },
-    });
-    if (ownerChanged && owner && owner.role === 'store_clerk') {
-      afterRows[0].owner_assigned_clerk_id = Number(owner.id);
-    }
-    return afterRows[0];
-  });
 }
 
 /** 删除线索：管理员全部；店长本门店全部；店员本人负责的线索。 */
@@ -5477,7 +5404,7 @@ module.exports = {
   listProspectLevels, prospectLevelOptions, createProspectLevel, updateProspectLevel, deleteProspectLevel,
   recomputeCustomerTier, leadCompleteness,
   listLeads, listLeadOwners, leadQuizStats, checkDuplicateLeads, matchCustomerByPhone,
-  createLead, claimLead, getLeadDetail, updateLead, transferLead, deleteLead, addLeadFollowup, convertLeadToCustomer,
+  createLead, claimLead, getLeadDetail, updateLead, deleteLead, addLeadFollowup, convertLeadToCustomer,
   reviewLeadClaimRequest,
   listDuplicateArbitrations, reviewDuplicateArbitration,
   getUserHandoverSummary, transferUserOwnership,

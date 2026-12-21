@@ -80,6 +80,45 @@ const statusType = (value) => PROSPECT_STATUS_TYPE[value] || 'info';
 const canWrite = (row) => auth.isAdmin || auth.role === 'store_manager'
   || (auth.role === 'store_clerk' && Number(row.owner_user_id) === Number(auth.user?.id));
 const canAssignOwner = auth.isAdmin || auth.role === 'store_manager';
+const ownersForStore = (storeId) => owners.value.filter(
+  (owner) => !storeId || Number(owner.store_id) === Number(storeId),
+);
+
+// 商机负责人移交（仅店长/管理员）
+const transferDialog = ref(false);
+const transferSaving = ref(false);
+const transferTarget = ref(null);
+const transferForm = reactive({ owner_user_id: null, reason: '' });
+
+function openTransfer(row) {
+  transferTarget.value = row;
+  transferForm.owner_user_id = row.owner_user_id ?? null;
+  transferForm.reason = '';
+  transferDialog.value = true;
+}
+
+async function submitTransfer() {
+  const row = transferTarget.value;
+  if (!row) return;
+  if (!transferForm.owner_user_id) return ElMessage.warning(t('请选择负责人'));
+  if (Number(transferForm.owner_user_id) === Number(row.owner_user_id || 0)) {
+    return ElMessage.warning(t('请选择新的负责人'));
+  }
+  transferSaving.value = true;
+  try {
+    await patch(`/project/prospects/${row.id}`, {
+      owner_user_id: transferForm.owner_user_id,
+      transfer_reason: transferForm.reason,
+    });
+    ElMessage.success(t('移交成功'));
+    transferDialog.value = false;
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || t('移交失败'));
+  } finally {
+    transferSaving.value = false;
+  }
+}
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
@@ -232,10 +271,12 @@ onMounted(async () => {
       <el-table-column prop="customer_code" :label="$t('关联客户')" width="120" />
       <el-table-column prop="store_name" :label="$t('门店')" min-width="120" />
       <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
-      <el-table-column :label="$t('操作')" width="300" class-name="col-actions" fixed="right">
+      <el-table-column :label="$t('操作')" width="360" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button v-if="auth.isAdmin || (canWrite(row) && !['won', 'lost'].includes(row.status))"
             size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
+          <el-button v-if="canAssignOwner && row.status !== 'lost'"
+            size="small" text type="warning" @click="openTransfer(row)">{{ $t('移交') }}</el-button>
           <el-button v-if="canWrite(row)" size="small" text @click="openQuiz(row)">{{ $t('问卷') }}</el-button>
           <el-button v-if="canWrite(row) && !['won', 'lost', 'on_hold'].includes(row.status)"
             size="small" text type="success" @click="win(row)">{{ $t('成交') }}</el-button>
@@ -283,6 +324,30 @@ onMounted(async () => {
       <template #footer>
         <el-button @click="dialog = false">{{ $t('取消') }}</el-button>
         <el-button type="primary" :loading="saving" @click="save">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 商机负责人移交 -->
+    <el-dialog v-model="transferDialog" :title="$t('移交商机')" width="520px">
+      <el-alert :title="$t('商机负责人负责跟进，移交后由新负责人继续 follow-up')" type="info" :closable="false" show-icon />
+      <el-form label-position="top" style="margin-top:16px">
+        <el-form-item :label="$t('当前负责人')">
+          <el-input :model-value="transferTarget?.owner_user_name || '-'" disabled />
+        </el-form-item>
+        <el-form-item :label="$t('新负责人')" required>
+          <el-select v-model="transferForm.owner_user_id" filterable style="width:100%"
+            :placeholder="$t('请选择新的负责人')">
+            <el-option v-for="owner in ownersForStore(transferTarget?.store_id)" :key="owner.id" :value="owner.id"
+              :label="owner.store_name ? `${owner.name}（${owner.store_name}）` : owner.name" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="$t('移交原因')">
+          <el-input v-model="transferForm.reason" type="textarea" :rows="3" maxlength="500" show-word-limit />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="transferDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" :loading="transferSaving" @click="submitTransfer">{{ $t('确认移交') }}</el-button>
       </template>
     </el-dialog>
 

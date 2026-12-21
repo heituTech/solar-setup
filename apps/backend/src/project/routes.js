@@ -248,21 +248,6 @@ async function updateLead(ctx) {
   }
 }
 
-async function transferLead(ctx) {
-  const lead = await projectService.transferLead(
-    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
-  );
-  ctx.body = lead;
-  if (lead.owner_assigned_clerk_id) {
-    await notificationService.dispatch(ctx.app, {
-      userIds: [lead.owner_assigned_clerk_id],
-      title: '线索已移交给你',
-      content: `线索「${lead.contact_name}」（${lead.lead_no}）已移交给你跟进，请及时处理。`,
-      type: 'lead', bizType: 'lead', bizId: lead.id,
-    });
-  }
-}
-
 async function getCommissionRule(ctx) {
   ctx.body = await commissionService.getRule(ctx.app.db, ctx.query, ctx.state.user);
 }
@@ -1046,7 +1031,6 @@ function mount(router, app) {
   router.post('/pv/api/erp/project/leads/:id/claim', app.auth, roles('store_manager', 'store_clerk'), claimLead);
   router.get('/pv/api/erp/project/leads/:id', app.auth, storeTeam, getLeadDetail);
   router.patch('/pv/api/erp/project/leads/:id', app.auth, storeTeam, updateLead);
-  router.post('/pv/api/erp/project/leads/:id/transfer', app.auth, managers, transferLead);
   router.delete('/pv/api/erp/project/leads/:id', app.auth, storeTeam, deleteLead);
   router.post('/pv/api/erp/project/leads/:id/followups', app.auth, storeTeam, addLeadFollowup);
   router.post('/pv/api/erp/project/leads/:id/convert', app.auth, storeTeam, convertLead);

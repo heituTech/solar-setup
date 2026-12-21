@@ -292,6 +292,7 @@ async function updateProspect(db, id, payload, user) {
 
   const sets = [];
   const params = [];
+  let ownerChanged = false;
   if (payload.name !== undefined) {
     sets.push('name = ?');
     params.push(str(payload.name, { required: true, max: 120, field: 'name' }));
@@ -328,6 +329,7 @@ async function updateProspect(db, id, payload, user) {
   }
   if (payload.owner_user_id !== undefined) {
     const owner = await resolveProspectOwner(db, payload, user, prospect);
+    ownerChanged = Number(owner.id) !== Number(prospect.owner_user_id || 0);
     sets.push('owner_user_id = ?', 'owner_user_name = ?');
     params.push(owner.id, owner.name);
   }
@@ -338,8 +340,12 @@ async function updateProspect(db, id, payload, user) {
       await conn.query(`UPDATE prospects SET ${sets.join(', ')} WHERE id = ?`, params);
       const [rows] = await conn.query('SELECT * FROM prospects WHERE id = ?', [prospect.id]);
       await record(conn, {
-        module: 'project', entity: 'prospect', entityId: prospect.id, action: 'update',
-        actor: { id: user.id, name: user.name }, before: prospect, after: rows[0],
+        module: 'project', entity: 'prospect', entityId: prospect.id, action: ownerChanged ? 'transfer' : 'update',
+        actor: { id: user.id, name: user.name }, before: prospect,
+        after: {
+          ...rows[0],
+          ...(ownerChanged ? { transfer_reason: str(payload.transfer_reason, { max: 500 }) || '商机负责人移交' } : {}),
+        },
       });
     });
   }

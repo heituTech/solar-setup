@@ -59,6 +59,7 @@ function componentLabel(id) {
   let prefix = '';
   if (product.product_type === 'combination') prefix = `【${t('产品组合')}】`;
   else if (product.product_type === 'service_package') prefix = `【${t('服务组合')}】`;
+  if (product.product_type === 'service') return `${prefix}${product.code} ${product.name}`;
   return `${prefix}${product.code} ${product.name}（${product.unit}）`;
 }
 

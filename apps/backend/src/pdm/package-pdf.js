@@ -300,7 +300,7 @@ function buildRowCells(line, L) {
     const servicePrice = Number(service.unit_price) || 0;
     const subtotal = servicePrice * serviceQty;
     const desc = L.serviceMember(
-      service.product_name || '-', formatQty(serviceQty), service.unit || '',
+      service.product_name || '-', formatQty(serviceQty), '',
       formatMoney(servicePrice), formatMoney(subtotal), service.pricing_mode === 'ratio'
     );
     for (const text of wrapText(desc, nameWidth - 8, 8)) {

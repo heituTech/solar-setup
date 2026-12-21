@@ -196,7 +196,7 @@ function blankProduct(productType = 'material') {
   return {
     product_type: productType, name: '', name_en: '', name_km: '',
     category: productType === 'service' ? 'other' : 'module',
-    brand: '', model: '', spec: '', unit: productType === 'service' ? '项' : 'pcs',
+    brand: '', model: '', spec: '', unit: productType === 'service' ? '' : 'pcs',
     sale_price: 0, cost_price: 0, gross_margin: DEFAULT_GROSS_MARGIN, supplier_id: null,
     service_description: '', service_pricing_mode: 'fixed',
     service_ratio_module: 0, service_ratio_inverter: 0, service_ratio_battery: 0,
@@ -216,7 +216,7 @@ async function openProductEdit(row) {
     product_type: detail.product_type === 'service' ? 'service' : 'material',
     name: detail.name || '', name_en: detail.name_en || '', name_km: detail.name_km || '',
     category: detail.category || 'other', brand: detail.brand || '', model: detail.model || '',
-    spec: detail.spec || '', unit: detail.unit || 'pcs',
+    spec: detail.spec || '', unit: detail.product_type === 'service' ? '' : (detail.unit || 'pcs'),
     sale_price: Number(detail.sale_price || 0), cost_price: Number(detail.cost_price || 0),
     gross_margin: Number(detail.gross_margin === null || detail.gross_margin === undefined
       ? DEFAULT_GROSS_MARGIN : detail.gross_margin),
@@ -247,6 +247,7 @@ async function saveProduct() {
     payload.sale_price = payload.service_pricing_mode === 'ratio' ? 0 : Number(payload.sale_price || 0);
     payload.cost_price = 0;
     payload.gross_margin = 0;
+    payload.unit = '';
   } else {
     payload.sale_price = productSalePrice.value;
   }
@@ -748,6 +749,7 @@ function componentLabel(id) {
   const product = componentMap.value.get(Number(id));
   if (!product) return '';
   const prefix = product.product_type === 'combination' ? `【${t('产品组合')}】` : '';
+  if (product.product_type === 'service') return `${prefix}${product.code} ${product.name}`;
   return `${prefix}${product.code} ${product.name}（${product.unit}）`;
 }
 function openPicker(mode, index) {
@@ -1229,7 +1231,7 @@ onMounted(loadOptions);
                 </div>
                 <div v-for="(service, serviceIndex) in (row.service_members || [])" :key="`s-${serviceIndex}`" class="muted">
                   {{ $t('包含服务') }}：{{ service.product_name }} ×
-                  {{ Number(service.qty || 0) * Number(row.qty || 0) }}{{ service.unit }}（{{ $t('服务单价') }}
+                  {{ Number(service.qty || 0) * Number(row.qty || 0) }}（{{ $t('服务单价') }}
                   {{ money(service.unit_price) }}{{ service.pricing_mode === 'ratio' ? `，${$t('按比例计算')}` : '' }}）
                 </div>
               </template>

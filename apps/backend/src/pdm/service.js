@@ -122,7 +122,6 @@ function buildPayload(body, { partial }) {
   if (!partial) {
     if (!payload.unit) {
       if (['package', 'service_package'].includes(payload.product_type)) payload.unit = 'set';
-      else if (payload.product_type === 'service') payload.unit = '项';
       else payload.unit = 'pcs';
     }
   }
@@ -639,6 +638,7 @@ async function createProduct(db, body, user) {
     payload.store_id = user.store_id || null;
     payload.status = 'inactive';
   } else if (payload.product_type === 'service') {
+    payload.unit = '';
     if (!payload.service_description) badRequest('service_description_required');
     const mode = payload.service_pricing_mode || 'fixed';
     payload.service_pricing_mode = mode;
@@ -700,6 +700,7 @@ async function updateProduct(db, id, body, user) {
     }
   } else if (before.product_type === 'service') {
     for (const field of ['product_type', 'category', 'cost_price', 'gross_margin']) delete payload[field];
+    payload.unit = '';
     const nextDescription = Object.prototype.hasOwnProperty.call(payload, 'service_description')
       ? payload.service_description
       : before.service_description;

@@ -1,6 +1,13 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
+import { t } from '../i18n';
+
+// PC 端操作列最多直接展示 3 个控件：超过 3 个操作时，保留前 2 个，其余收进“更多”下拉菜单
+const PC_ACTION_FOLD_THRESHOLD = 3;
+const PC_ACTION_VISIBLE_COUNT = 2;
+const ACTION_MORE_CLASS = 'row-actions-more';
+const ACTION_OVERFLOW_CLASS = 'action-overflow-hidden';
 
 defineOptions({ inheritAttrs: false });
 
@@ -43,6 +50,9 @@ let observer = null;
 let openActionCell = null;
 let backdropEl = null;
 let sheetEl = null;
+let actionMenuEl = null;
+let actionMenuTrigger = null;
+let actionMenuCleanup = null;
 const measureCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
 
 function measureText(text, el) {
@@ -120,6 +130,128 @@ function updateActionVisibility() {
   }
 }
 
+// PC 端操作列折叠：单行操作超过 3 个时，保留前 2 个，其余放入“更多”下拉菜单
+// 手机端维持现状：由全局 CSS 统一折叠为 ⋯ 并弹出底部面板，这里不生成“更多”按钮
+function closeActionMenu() {
+  if (actionMenuCleanup) {
+    actionMenuCleanup();
+    actionMenuCleanup = null;
+  }
+  if (actionMenuEl && actionMenuEl.parentNode) actionMenuEl.parentNode.removeChild(actionMenuEl);
+  actionMenuEl = null;
+  if (actionMenuTrigger) actionMenuTrigger.classList.remove('is-open');
+  actionMenuTrigger = null;
+}
+
+function openActionMenu(cell, trigger, buttons) {
+  if (actionMenuTrigger === trigger && actionMenuEl) {
+    closeActionMenu();
+    return;
+  }
+  closeActionMenu();
+  if (!buttons.length) return;
+  const menu = document.createElement('div');
+  menu.className = 'row-actions-menu';
+  buttons.forEach((source) => {
+    const clone = source.cloneNode(true);
+    clone.classList.remove(ACTION_OVERFLOW_CLASS);
+    clone.classList.add('row-actions-menu__item');
+    const disabled = source.disabled
+      || source.classList.contains('is-disabled')
+      || source.getAttribute('aria-disabled') === 'true';
+    if (disabled) {
+      clone.classList.add('is-disabled');
+      clone.setAttribute('aria-disabled', 'true');
+    }
+    clone.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (disabled) return;
+      closeActionMenu();
+      source.click();
+    });
+    menu.appendChild(clone);
+  });
+  document.body.appendChild(menu);
+  const triggerRect = trigger.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  let left = triggerRect.right - menuRect.width;
+  left = Math.max(8, Math.min(left, window.innerWidth - menuRect.width - 8));
+  let top = triggerRect.bottom + 4;
+  if (top + menuRect.height > window.innerHeight - 8) {
+    top = Math.max(8, triggerRect.top - menuRect.height - 4);
+  }
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  trigger.classList.add('is-open');
+  actionMenuEl = menu;
+  actionMenuTrigger = trigger;
+
+  const onDocClick = (event) => {
+    if (menu.contains(event.target) || trigger.contains(event.target)) return;
+    closeActionMenu();
+  };
+  const onScroll = () => closeActionMenu();
+  const onResize = () => closeActionMenu();
+  const onKeydown = (event) => {
+    if (event.key === 'Escape') closeActionMenu();
+  };
+  const timer = setTimeout(() => {
+    document.addEventListener('click', onDocClick, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
+    document.addEventListener('keydown', onKeydown);
+  }, 0);
+  actionMenuCleanup = () => {
+    clearTimeout(timer);
+    document.removeEventListener('click', onDocClick, true);
+    window.removeEventListener('scroll', onScroll, true);
+    window.removeEventListener('resize', onResize);
+    document.removeEventListener('keydown', onKeydown);
+  };
+}
+
+function actionButtonsOf(cell) {
+  return Array.from(cell.querySelectorAll('.el-button'))
+    .filter((btn) => !btn.classList.contains(ACTION_MORE_CLASS) && !btn.closest('.row-actions-menu'));
+}
+
+function syncActionFolding() {
+  const root = tableRef.value?.$el;
+  if (!root) return;
+  root.querySelectorAll('td.col-actions').forEach((cell) => {
+    const buttons = actionButtonsOf(cell);
+    const shouldFold = !isMobile.value && buttons.length > PC_ACTION_FOLD_THRESHOLD;
+    const existingMore = cell.querySelector(`.${ACTION_MORE_CLASS}`);
+    if (!shouldFold) {
+      if (existingMore) existingMore.remove();
+      buttons.forEach((btn) => btn.classList.remove(ACTION_OVERFLOW_CLASS));
+      return;
+    }
+    buttons.forEach((btn, index) => {
+      btn.classList.toggle(ACTION_OVERFLOW_CLASS, index >= PC_ACTION_VISIBLE_COUNT);
+    });
+    const label = t('更多');
+    if (!existingMore) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = `el-button is-link ${ACTION_MORE_CLASS}`;
+      more.textContent = label;
+      more.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const currentButtons = actionButtonsOf(cell);
+        openActionMenu(cell, more, currentButtons.slice(PC_ACTION_VISIBLE_COUNT));
+      });
+      const container = cell.querySelector('.row-actions') || cell;
+      container.appendChild(more);
+    } else if (existingMore.textContent !== label) {
+      existingMore.textContent = label;
+    }
+  });
+  if (actionMenuTrigger && !actionMenuTrigger.isConnected) closeActionMenu();
+}
+
 // 操作列宽度自适应内容；手机端折叠为 ⋯，固定窄宽度
 function fitActionColumns() {
   const table = tableRef.value;
@@ -129,6 +261,7 @@ function fitActionColumns() {
   if (!targets.length) return;
   const root = table.$el;
   if (!root) return;
+  syncActionFolding();
   let width;
   if (isMobile.value) {
     // 手机端操作列折叠只显示 ⋯，但列宽需保证表头「操作 / Action」完整显示
@@ -320,6 +453,7 @@ function onPageSizeChange(size) {
 }
 
 async function reload() {
+  closeActionMenu();
   seq += 1;
   page = 0;
   currentPage.value = 1;
@@ -342,6 +476,7 @@ function onSortChange({ prop, order }) {
 function onScroll() {
   if (!wrap) return;
   if (openActionCell) closeActionSheet();
+  if (actionMenuEl) closeActionMenu();
   if (!isMobile.value) return;
   const { scrollTop, scrollHeight, clientHeight } = wrap;
   if (scrollHeight - scrollTop - clientHeight < 150) loadMore();
@@ -362,6 +497,7 @@ function bindScroll() {
   scheduleFit();
   if (el) {
     resizeHandler = () => {
+      closeActionMenu();
       const nowMobile = window.innerWidth <= 768;
       if (nowMobile !== isMobile.value) {
         closeActionSheet();
@@ -378,7 +514,10 @@ function bindScroll() {
 }
 
 // 数据变更后强制再校准一次列宽（含权限差异导致的按钮增删）
-watch(rows, () => { scheduleFit(); });
+watch(rows, () => {
+  closeActionMenu();
+  scheduleFit();
+});
 
 onMounted(() => {
   nextTick(() => {
@@ -396,6 +535,7 @@ onBeforeUnmount(() => {
   if (observer) observer.disconnect();
   if (fitTimer) clearTimeout(fitTimer);
   closeActionSheet();
+  closeActionMenu();
 });
 
 defineExpose({ reload, rows, total });

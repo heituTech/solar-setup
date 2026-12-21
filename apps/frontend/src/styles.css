@@ -13,6 +13,57 @@ body {
 .card-value { font-size: 24px; font-weight: 600; margin-top: 6px; }
 .muted { color: #909399; font-size: 12px; }
 .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+/* PC 端：操作列超过 3 个操作时折叠，前 2 个直接展示，其余收进“更多”下拉菜单 */
+.action-overflow-hidden { display: none !important; }
+/* 操作列按钮与“更多”始终同一行，不换行 */
+td.col-actions .cell { white-space: nowrap; }
+td.col-actions .row-actions { flex-wrap: nowrap; align-items: center; }
+td.col-actions .el-button { flex-shrink: 0; white-space: nowrap; vertical-align: middle; }
+.el-button.row-actions-more {
+  height: auto;
+  margin-left: 12px;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--el-color-primary);
+  background: transparent;
+  border: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.row-actions .el-button.row-actions-more { margin-left: 0; }
+.el-button.row-actions-more.is-open { color: var(--el-color-primary-dark-2); }
+.row-actions-menu {
+  position: fixed;
+  z-index: 3000;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 112px;
+  padding: 6px;
+  background: #fff;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .14);
+}
+.row-actions-menu .row-actions-menu__item.el-button {
+  width: 100%;
+  height: auto;
+  margin: 0 !important;
+  padding: 8px 12px;
+  justify-content: flex-start;
+  font-size: 13px;
+  font-weight: 400;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 6px;
+}
+.row-actions-menu .row-actions-menu__item.el-button:hover {
+  background: var(--el-fill-color-light) !important;
+}
+.row-actions-menu .row-actions-menu__item.el-button.is-disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
 /* 页头功能按钮组：桌面端横向排列，手机端由下方媒体查询改为两列 */
 .header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .header-actions .el-button { margin-left: 0; }

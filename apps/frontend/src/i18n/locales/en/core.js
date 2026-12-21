@@ -82,6 +82,7 @@ export default {
   // 通用字段
   状态: 'Status',
   操作: 'Actions',
+  更多: 'More',
   取消: 'Cancel',
   电话: 'Phone',
   备注: 'Remark',

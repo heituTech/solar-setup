@@ -113,6 +113,20 @@ function buildPayload(body, { partial }) {
   if (has('spec_json')) payload.spec_json = normalizeSpec(body.spec_json);
   if (has('sale_price')) payload.sale_price = money(body.sale_price, 0);
   if (has('cost_price')) payload.cost_price = money(body.cost_price, 0);
+  // 最低限价：产品/组合/套餐使用最低售价，服务/服务组合使用最低服务价
+  const minPriceField = (field) => {
+    if (!has(field)) return;
+    const raw = body[field];
+    if (raw === null || raw === undefined || raw === '') {
+      payload[field] = null;
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 0) badRequest(`invalid_${field}`);
+    payload[field] = Math.round(value * 100) / 100;
+  };
+  minPriceField('min_sale_price');
+  minPriceField('min_service_price');
   if (has('gross_margin')) {
     const value = Number(body.gross_margin);
     if (body.gross_margin === null || body.gross_margin === '' || !Number.isFinite(value)
@@ -722,6 +736,8 @@ async function createProduct(db, body, user) {
     if (payload.gross_margin === undefined) payload.gross_margin = 30;
     payload.sale_price = salePriceByMargin(payload.cost_price, payload.gross_margin);
   }
+  if (['service', 'service_package'].includes(payload.product_type)) delete payload.min_sale_price;
+  else delete payload.min_service_price;
   const id = await withTransaction(db, async (conn) => {
     await assertProductUnique(conn, payload);
     payload.code = await nextCode(conn, 'product', 'PRD', { width: 4 });
@@ -744,9 +760,13 @@ async function createProduct(db, body, user) {
 async function updateProduct(db, id, body, user) {
   const before = await rawProduct(db, id);
   const actor = { id: user && user.id, name: user && user.name };
-  // 套餐仅在模拟态可编辑；在售/作废需先下架或恢复为模拟，避免改动已上架内容
-  if (isPackage(before) && before.package_status !== 'draft') conflict('package_not_editable');
-  if (!isAdmin(user)) {
+  // 套餐仅在模拟态可编辑；在售/作废仅允许管理员维护最低售价，避免改动已上架内容
+  if (isPackage(before) && before.package_status !== 'draft') {
+    const changedKeys = Object.keys(body || {}).filter((key) => body[key] !== undefined);
+    const floorOnly = changedKeys.length > 0 && changedKeys.every((key) => key === 'min_sale_price');
+    if (!floorOnly) conflict('package_not_editable');
+    if (!isAdmin(user)) fail('package_edit_forbidden', 403);
+  } else if (!isAdmin(user)) {
     if (!canEditPackage(user, before)) fail('package_edit_forbidden', 403);
     // 上架审批期间锁定套餐，避免审批内容与提交内容不一致
     await assertNoPendingPublish(db, id);
@@ -754,6 +774,9 @@ async function updateProduct(db, id, body, user) {
   const payload = buildPayload(body, { partial: true });
   // 非物料类型不保存物料分类标签
   if (before.product_type !== 'material') delete payload.material_tag;
+  // 最低限价按产品类型区分：服务类只保留最低服务价，其余只保留最低售价
+  if (['service', 'service_package'].includes(before.product_type)) delete payload.min_sale_price;
+  else delete payload.min_service_price;
   if (isPackage(before)) {
     // 套餐的类型、分类、状态与价格均不允许人工维护
     for (const field of ['product_type', 'category', 'status', 'sale_price', 'cost_price', 'gross_margin']) {
@@ -1911,16 +1934,22 @@ async function createServicePackage(db, body = {}, user) {
     manualPrice = roundMoney(value);
   }
   const items = await normalizeServicePackageItems(db, body.items || []);
+  let minServicePrice = null;
+  if (body.min_service_price !== undefined && body.min_service_price !== null && body.min_service_price !== '') {
+    const value = Number(body.min_service_price);
+    if (!Number.isFinite(value) || value < 0) badRequest('invalid_min_service_price');
+    minServicePrice = roundMoney(value);
+  }
   const actor = { id: user && user.id, name: user && user.name };
   const id = await withTransaction(db, async (conn) => {
     const code = await nextCode(conn, 'product', 'PRD', { width: 4 });
     const [inserted] = await conn.query(
       `INSERT INTO products
-       (code, name, name_en, name_km, product_type, category, unit, spec, sale_price, cost_price,
+       (code, name, name_en, name_km, product_type, category, unit, spec, sale_price, min_service_price, cost_price,
         gross_margin, status, service_pricing_mode, service_ratio_module, service_ratio_inverter,
         service_ratio_battery, service_package_pricing_mode, created_by, created_by_name, store_id)
-       VALUES (?,?,?,?, 'service_package', 'other', 'set', ?, ?, 0, 0, ?, 'fixed', 0, 0, 0, ?, ?, ?, ?)`,
-      [code, name, nameEn, nameKm, spec, manualPrice, status, pricingMode,
+       VALUES (?,?,?,?, 'service_package', 'other', 'set', ?, ?, ?, 0, 0, ?, 'fixed', 0, 0, 0, ?, ?, ?, ?)`,
+      [code, name, nameEn, nameKm, spec, manualPrice, minServicePrice, status, pricingMode,
         user.id, user.name || null, user.store_id || null]
     );
     await insertServicePackageItems(conn, inserted.insertId, items);
@@ -1948,6 +1977,15 @@ async function updateServicePackage(db, id, body = {}, user) {
   if (Object.prototype.hasOwnProperty.call(body, 'name_en')) updates.name_en = str(body.name_en, { max: 160 });
   if (Object.prototype.hasOwnProperty.call(body, 'name_km')) updates.name_km = str(body.name_km, { max: 160 });
   if (Object.prototype.hasOwnProperty.call(body, 'spec')) updates.spec = str(body.spec, { max: 255 });
+  if (Object.prototype.hasOwnProperty.call(body, 'min_service_price')) {
+    if (body.min_service_price === null || body.min_service_price === undefined || body.min_service_price === '') {
+      updates.min_service_price = null;
+    } else {
+      const value = Number(body.min_service_price);
+      if (!Number.isFinite(value) || value < 0) badRequest('invalid_min_service_price');
+      updates.min_service_price = roundMoney(value);
+    }
+  }
   if (Object.prototype.hasOwnProperty.call(body, 'status')) {
     if (!STATUS_ENUM.includes(body.status)) badRequest('invalid_status');
     updates.status = body.status;

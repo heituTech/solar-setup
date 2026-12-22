@@ -3,6 +3,7 @@ import login from './km/login';
 import layout from './km/layout';
 import dashboard from './km/dashboard';
 import sales from './km/sales';
+import promotions from './km/promotions';
 import projects from './km/projects';
 import projectDetail from './km/projectDetail';
 import inventory from './km/inventory';
@@ -17,7 +18,7 @@ import fileUploader from './km/fileUploader';
 
 export default Object.assign(
   {},
-  login, layout, dashboard, sales, projects, projectDetail, inventory, finance,
+  login, layout, dashboard, sales, promotions, projects, projectDetail, inventory, finance,
   master, pdm, users, agent, notification, aftersales, fileUploader,
   core,
 );

@@ -13,6 +13,7 @@ const {
 } = require('../common/http');
 const { isAdmin, storeFilter } = require('../common/scope');
 const commissionService = require('./commission-service');
+const promotionService = require('../promotions/service');
 
 const REFUND_STATUS = ['pending_manager', 'pending_admin', 'completed', 'rejected'];
 const REFUND_TYPES = ['full', 'partial'];
@@ -202,6 +203,11 @@ async function reviewRefund(db, id, action, payload, user) {
     await commissionService.refundForOrder(conn, {
       orderId: current.order_id, refundAmount: Number(current.amount),
       refundedTotal, orderTotal,
+    });
+    // 退款完成时按累计退款比例回滚促销优惠额度，并写入促销日志
+    await promotionService.rollbackForRefund(conn, {
+      orderId: current.order_id, refundId: current.id,
+      refundedTotal, orderTotal, user,
     });
     await record(conn, {
       module: 'project', entity: 'customer_refund', entityId: current.id, action: 'complete',

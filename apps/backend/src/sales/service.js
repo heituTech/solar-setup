@@ -12,6 +12,7 @@ const commissionService = require('../project/commission-service');
 const financeService = require('../finance/service');
 const pdmService = require('../pdm/service');
 const inventoryService = require('../inventory/service');
+const promotionService = require('../promotions/service');
 const { phoneKeywordCondition } = require('../common/phone');
 
 /** 列表查询是否显式要求包含已作废订单 */
@@ -155,23 +156,6 @@ async function createOrder(db, payload, user) {
         : null,
     };
   });
-  const totalAmount = Math.round(lines.reduce((sum, line) => sum + line.amount, 0) * 100) / 100;
-  // 库存口径：套餐/组合展开到最小单元产品，服务类不占库存
-  const stockItems = [];
-  for (const line of lines) {
-    if (line.item_type === 'service') continue;
-    const components = line.package_components ? expandComponents(line.package_components) : [];
-    if (components.length) {
-      for (const component of components) {
-        if (['service', 'service_package'].includes(component.product_type)) continue;
-        stockItems.push({ product_id: component.product_id, qty: Number(component.qty) });
-      }
-    } else {
-      stockItems.push({ product_id: line.product_id, qty: line.qty });
-    }
-  }
-  // 门店零售单无定金概念：开单即全额收款
-  const depositAmount = totalAmount;
   // 门店开单收款方式：仅银行转账/二维码
   const depositMethod = str(payload.deposit_method, { max: 30 }) || 'bank';
   if (depositMethod !== 'bank') badRequest('invalid_payment_method');
@@ -261,6 +245,28 @@ async function createOrder(db, payload, user) {
     // 零售订单必须关联客户档案：前端会提示关联已有客户或新建客户
     if (!customerId) badRequest('customer_required');
 
+    // 订单结算：按门店、客户标签、时间与商品范围匹配促销，并执行最低限价保护
+    const promotionResult = await promotionService.applyPromotions(conn, {
+      storeId, customer: customerSnapshot, lines, user, persist: false,
+    });
+    const finalLines = promotionResult.lines;
+    const totalAmount = promotionResult.total_after;
+    // 库存口径：套餐/组合展开到最小单元产品，服务类不占库存
+    const stockItems = [];
+    for (const line of finalLines) {
+      if (line.item_type === 'service') continue;
+      const components = line.package_components ? expandComponents(line.package_components) : [];
+      if (components.length) {
+        for (const component of components) {
+          if (['service', 'service_package'].includes(component.product_type)) continue;
+          stockItems.push({ product_id: component.product_id, qty: Number(component.qty) });
+        }
+      } else {
+        stockItems.push({ product_id: line.product_id, qty: line.qty });
+      }
+    }
+    // 门店零售单无定金概念：开单即全额收款（按促销后应收金额收款）
+    const depositAmount = totalAmount;
     const orderNo = await nextCode(conn, 'sales_order', 'SO', { period: dayPeriod(), separator: '-', width: 4 });
     const [inserted] = await conn.query(
       `INSERT INTO sales_orders
@@ -272,15 +278,22 @@ async function createOrder(db, payload, user) {
         totalAmount, depositAmount, str(payload.remark, { max: 500 }),
         payload.include_minor_items ? 1 : 0, user.id, user.name]
     );
-    for (const line of lines) {
+    for (const line of finalLines) {
       await conn.query(
         `INSERT INTO sales_order_items
-         (order_id, product_id, item_type, product_code, product_name, unit, qty, unit_price, amount, package_components)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+         (order_id, product_id, item_type, product_code, product_name, unit, qty, unit_price, amount,
+          original_amount, discount_amount, promotion_names, is_gift, package_components)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [inserted.insertId, line.product_id, line.item_type, line.product_code, line.product_name,
-          line.unit, line.qty, line.unit_price, line.amount, line.package_components]
+          line.unit, line.qty, line.unit_price, line.amount,
+          line.original_amount !== undefined ? line.original_amount : line.amount,
+          line.discount_amount || 0, line.promotion_names || null, line.is_gift ? 1 : 0,
+          line.package_components]
       );
     }
+    await promotionService.commitPromotions(conn, promotionResult, {
+      orderId: inserted.insertId, orderNo, projectId: null, storeId, customerId, user,
+    });
 
     // 订单落库后刷新客户的订单量与重要性分层
     await projectService.recomputeCustomerTier(conn, customerId);
@@ -315,7 +328,14 @@ async function createOrder(db, payload, user) {
     await record(conn, {
       module: 'sales', entity: 'sales_order', entityId: inserted.insertId, action: 'create',
       actor: { id: user.id, name: user.name },
-      after: { order_no: orderNo, prospect_id: prospectId, total_amount: totalAmount, deposit_amount: depositAmount },
+      after: {
+        order_no: orderNo, prospect_id: prospectId, total_amount: totalAmount,
+        total_discount: promotionResult.total_discount, deposit_amount: depositAmount,
+        promotions: promotionResult.applications.map((item) => ({
+          promotion_id: item.promotion_id, promotion_name: item.promotion_name,
+          discount_amount: item.discount_amount,
+        })),
+      },
     });
 
     return {
@@ -323,6 +343,8 @@ async function createOrder(db, payload, user) {
       order_no: orderNo,
       prospect_id: prospectId,
       total_amount: totalAmount,
+      total_discount: promotionResult.total_discount,
+      promotions: promotionResult.applications,
       deposit_amount: depositAmount,
       deposit_receipt_no: deposit ? deposit.receipt_no : null,
       stock_shortages: stockShortages,
@@ -427,6 +449,18 @@ async function createOrderFromQuote(db, payload, user) {
     const availability = await inventoryService.checkAvailability(conn, current.store_id, precheckItems);
     const stockShortages = availability.rows.filter((row) => row.shortage > 0);
 
+    let customer = null;
+    if (current.customer_id) {
+      const [customers] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [current.customer_id]);
+      customer = customers[0] || null;
+    }
+    // 订单结算：匹配生效促销并记录日志（最低限价保护在引擎内完成）
+    const promotionResult = await promotionService.applyPromotions(conn, {
+      storeId: current.store_id, customer, lines, user, persist: false, projectId: current.id,
+    });
+    const finalLines = promotionResult.lines;
+    const totalAmount = promotionResult.total_after;
+
     const orderNo = await nextCode(conn, 'sales_order', 'SO', { period: dayPeriod(), separator: '-', width: 4 });
     const [inserted] = await conn.query(
       `INSERT INTO sales_orders
@@ -435,19 +469,26 @@ async function createOrderFromQuote(db, payload, user) {
        VALUES (?,?,?,?,?,?,?,?,?,'draft',?,?,?,?)`,
       [orderNo, current.store_id, current.customer_id || null, prospectId, current.customer_name,
         current.customer_phone || null, current.customer_address || null,
-        finalAmount, depositAmount, str(payload.remark, { max: 500 }),
+        totalAmount, depositAmount, str(payload.remark, { max: 500 }),
         payload.include_minor_items ? 1 : 0, user.id, user.name]
     );
-    for (const line of lines) {
+    for (const line of finalLines) {
       await conn.query(
         `INSERT INTO sales_order_items
-         (order_id, product_id, item_type, product_code, product_name, unit, qty, unit_price, amount, package_components)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+         (order_id, product_id, item_type, product_code, product_name, unit, qty, unit_price, amount,
+          original_amount, discount_amount, promotion_names, is_gift, package_components)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [inserted.insertId, line.product_id, line.item_type, line.product_code, line.product_name,
           line.unit, line.qty, line.unit_price, line.amount,
+          line.original_amount !== undefined ? line.original_amount : line.amount,
+          line.discount_amount || 0, line.promotion_names || null, line.is_gift ? 1 : 0,
           line.package_components ? JSON.stringify(line.package_components) : null]
       );
     }
+    await promotionService.commitPromotions(conn, promotionResult, {
+      orderId: inserted.insertId, orderNo, projectId: current.id,
+      storeId: current.store_id, customerId: current.customer_id || null, user,
+    });
 
     if (depositAmount > 0) {
       await financeService.createDepositReceipt(conn, {
@@ -465,12 +506,19 @@ async function createOrderFromQuote(db, payload, user) {
     await conn.query(
       `UPDATE projects SET sales_order_id = ?, contract_amount = ?, sales_user_id = ?, sales_user_name = ?
        WHERE id = ?`,
-      [inserted.insertId, finalAmount, user.id, user.name, current.id]
+      [inserted.insertId, totalAmount, user.id, user.name, current.id]
     );
     await record(conn, {
       module: 'sales', entity: 'sales_order', entityId: inserted.insertId, action: 'create_from_quote',
       actor: { id: user.id, name: user.name },
-      after: { order_no: orderNo, project_no: current.project_no, prospect_id: prospectId, total_amount: finalAmount },
+      after: {
+        order_no: orderNo, project_no: current.project_no, prospect_id: prospectId,
+        total_amount: totalAmount, total_discount: promotionResult.total_discount,
+        promotions: promotionResult.applications.map((item) => ({
+          promotion_id: item.promotion_id, promotion_name: item.promotion_name,
+          discount_amount: item.discount_amount,
+        })),
+      },
     });
 
     return {
@@ -479,7 +527,9 @@ async function createOrderFromQuote(db, payload, user) {
       project_no: current.project_no,
       prospect_id: prospectId,
       store_id: current.store_id,
-      total_amount: finalAmount,
+      total_amount: totalAmount,
+      total_discount: promotionResult.total_discount,
+      promotions: promotionResult.applications,
       deposit_amount: depositAmount,
       quote_id: quoteId,
       stock_shortages: stockShortages,
@@ -522,6 +572,9 @@ async function cancelOrder(db, id, user) {
   if (!['draft', 'confirmed'].includes(rows[0].status)) fail('order_not_cancellable', 409);
   return withTransaction(db, async (conn) => {
     await conn.query("UPDATE sales_orders SET status = 'cancelled' WHERE id = ?", [id]);
+    await promotionService.rollbackForCancel(conn, {
+      orderId: Number(id), orderNo: rows[0].order_no, user,
+    });
     await commissionService.reverseForOrder(conn, id);
     // 已按最小单元产品出库的订单，作废时回补库存（历史订单无出库流水则跳过）
     const [[moveRow]] = await conn.query(

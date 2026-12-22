@@ -202,6 +202,7 @@ function blankProduct(productType = 'material') {
     material_tag: productType === 'service' ? null : 'main_material',
     brand: '', model: '', spec: '', unit: productType === 'service' ? '' : 'pcs',
     sale_price: 0, cost_price: 0, gross_margin: DEFAULT_GROSS_MARGIN, supplier_id: null,
+    min_sale_price: null, min_service_price: null,
     service_description: '', service_pricing_mode: 'fixed',
     service_ratio_module: 0, service_ratio_inverter: 0, service_ratio_battery: 0,
     service_retail_enabled: false, service_package_enabled: false,
@@ -227,6 +228,10 @@ async function openProductEdit(row) {
     gross_margin: Number(detail.gross_margin === null || detail.gross_margin === undefined
       ? DEFAULT_GROSS_MARGIN : detail.gross_margin),
     supplier_id: detail.supplier_id || null,
+    min_sale_price: detail.min_sale_price === null || detail.min_sale_price === undefined
+      ? null : Number(detail.min_sale_price),
+    min_service_price: detail.min_service_price === null || detail.min_service_price === undefined
+      ? null : Number(detail.min_service_price),
     service_description: detail.service_description || '',
     service_retail_enabled: Boolean(Number(detail.service_retail_enabled)),
     service_package_enabled: Boolean(Number(detail.service_package_enabled)),
@@ -463,7 +468,7 @@ const componentMap = computed(() => {
 });
 
 function blankPackage() {
-  return { name: '', name_en: '', name_km: '', spec: '' };
+  return { name: '', name_en: '', name_km: '', spec: '', min_sale_price: null };
 }
 
 function extraProductFromLine(line) {
@@ -555,6 +560,8 @@ async function openPackageEdit(row) {
   packageForm.value = {
     name: detail.name || '', name_en: detail.name_en || '', name_km: detail.name_km || '',
     spec: detail.spec || '',
+    min_sale_price: detail.min_sale_price === null || detail.min_sale_price === undefined
+      ? null : Number(detail.min_sale_price),
   };
   packageExtraProducts.value = (detail.components || []).map(extraProductFromLine);
   packageLines.value = (detail.components || []).map((line) => ({
@@ -728,7 +735,7 @@ function syncServicePackageQuantities() {
 function openServicePackageCreate() {
   servicePackageForm.value = {
     name: '', name_en: '', name_km: '', spec: '', service_ids: [], service_qtys: {},
-    service_package_pricing_mode: 'auto', sale_price: 0,
+    service_package_pricing_mode: 'auto', sale_price: 0, min_service_price: null,
   };
   servicePackageExtraServices.value = [];
   servicePackageEditingId.value = null;
@@ -763,6 +770,8 @@ async function openServicePackageEdit(row) {
       service_qtys: serviceQtys,
       service_package_pricing_mode: detail.service_package_pricing_mode === 'manual' ? 'manual' : 'auto',
       sale_price: Number(detail.sale_price || 0),
+      min_service_price: detail.min_service_price === null || detail.min_service_price === undefined
+        ? null : Number(detail.min_service_price),
     };
     servicePackageEditingId.value = row.id;
     servicePackageDialog.value = true;
@@ -795,6 +804,7 @@ async function saveServicePackage() {
     name_km: servicePackageForm.value.name_km,
     spec: servicePackageForm.value.spec,
     service_package_pricing_mode: pricingMode,
+    min_service_price: servicePackageForm.value.min_service_price,
     items,
   };
   if (pricingMode === 'manual') {
@@ -873,7 +883,7 @@ function fetchCombos({ page, page_size, sort_by, sort_order }) {
 function loadCombos() { comboTableRef.value?.reload(); }
 
 function openComboCreate() {
-  comboForm.value = { name: '', name_en: '', name_km: '', spec: '' };
+  comboForm.value = { name: '', name_en: '', name_km: '', spec: '', min_sale_price: null };
   comboLines.value = [{ component_product_id: null, qty: 1 }];
   comboEditingId.value = null;
   comboDialog.value = true;
@@ -883,6 +893,8 @@ async function openComboEdit(row) {
   comboForm.value = {
     name: detail.name || '', name_en: detail.name_en || '', name_km: detail.name_km || '',
     spec: detail.spec || '',
+    min_sale_price: detail.min_sale_price === null || detail.min_sale_price === undefined
+      ? null : Number(detail.min_sale_price),
   };
   comboLines.value = (detail.components || []).map((line) => ({
     component_product_id: line.component_product_id, qty: Number(line.qty || 1),
@@ -1289,6 +1301,10 @@ onMounted(loadOptions);
           <el-col :xs="24" :sm="8"><el-form-item :label="$t('组合成本')"><b>{{ money(comboCost) }}</b></el-form-item></el-col>
         </el-row>
         <el-form-item :label="$t('说明')"><el-input v-model="comboForm.spec" /></el-form-item>
+        <el-form-item :label="$t('最低售价')">
+          <el-input-number v-model="comboForm.min_sale_price" :min="0" :precision="2" :value-on-clear="null" style="width:220px" />
+          <span class="muted" style="margin-left:8px">{{ $t('促销后金额不得低于该价格，留空表示不限制') }}</span>
+        </el-form-item>
         <el-form-item :label="$t('组合成员')">
           <div class="component-lines" style="width:100%">
             <div v-for="(line, index) in comboLines" :key="index" class="line-row">
@@ -1403,6 +1419,10 @@ onMounted(loadOptions);
               {{ $t('服务项售价 = 套餐内光伏板金额 × 光伏板比例 + 套餐内逆变器金额 × 逆变器比例 + 套餐内电池金额 × 电池比例') }}
             </div>
           </template>
+          <el-form-item :label="$t('最低服务价')">
+            <el-input-number v-model="productForm.min_service_price" :min="0" :precision="2" :value-on-clear="null" style="width:220px" />
+            <span class="muted" style="margin-left:8px">{{ $t('促销后金额不得低于该价格，留空表示不限制') }}</span>
+          </el-form-item>
         </template>
 
         <template v-else>
@@ -1441,6 +1461,16 @@ onMounted(loadOptions);
             <el-col :xs="24" :sm="8"><el-form-item :label="$t('销售价')"><el-input-number :model-value="productSalePrice" disabled :precision="2" style="width:100%" /></el-form-item></el-col>
           </el-row>
           <div class="muted" style="margin:0 0 12px 120px">{{ $t('售价 = 成本价 ÷（1 - 毛利润率）') }}</div>
+          <el-row :gutter="12">
+            <el-col :xs="24" :sm="8">
+              <el-form-item :label="$t('最低售价')">
+                <el-input-number v-model="productForm.min_sale_price" :min="0" :precision="2" :value-on-clear="null" style="width:100%" />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="16">
+              <div class="muted" style="line-height:32px">{{ $t('促销后金额不得低于该价格，留空表示不限制') }}</div>
+            </el-col>
+          </el-row>
           <el-form-item v-if="specFields.length" :label="$t('规格参数')">
             <el-row :gutter="12" style="width:100%;max-height:320px;overflow:auto">
               <el-col v-for="field in specFields" :key="field.key" :xs="24" :sm="12" :lg="8">
@@ -1527,7 +1557,7 @@ onMounted(loadOptions);
     <!-- 套餐编辑（使用公共套餐模拟器组件） -->
     <el-dialog v-model="packageDialog" :title="$t(`${packageEditingId ? '编辑' : '新增'}套餐`)" width="860px">
       <PackageSimulator v-model:form="packageForm" v-model:lines="packageLines"
-        :options="options" :extra-products="packageExtraProducts" :show-cost="canMaintain" />
+        :options="options" :extra-products="packageExtraProducts" :show-cost="canMaintain" show-min-price />
       <template #footer>
         <el-button @click="packageDialog = false">{{ $t('取消') }}</el-button>
         <el-button type="primary" @click="savePackage">{{ $t('保存') }}</el-button>
@@ -1634,6 +1664,10 @@ onMounted(loadOptions);
             </el-form-item>
           </el-col>
         </el-row>
+        <el-form-item :label="$t('最低服务价')">
+          <el-input-number v-model="servicePackageForm.min_service_price" :min="0" :precision="2" :value-on-clear="null" style="width:220px" />
+          <span class="muted" style="margin-left:8px">{{ $t('促销后金额不得低于该价格，留空表示不限制') }}</span>
+        </el-form-item>
         <el-form-item :label="$t('包含服务项')" required>
           <el-select v-model="servicePackageForm.service_ids" multiple filterable style="width:100%"
             :placeholder="$t('请选择一个或多个服务项')" @change="syncServicePackageQuantities">

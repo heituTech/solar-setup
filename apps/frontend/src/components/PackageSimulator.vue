@@ -27,6 +27,7 @@ const props = defineProps({
   extraProducts: { type: Array, default: () => [] },
   showCost: { type: Boolean, default: false },
   showTemplate: { type: Boolean, default: false },
+  showMinPrice: { type: Boolean, default: false },
 });
 
 const form = defineModel('form', { type: Object, required: true });
@@ -290,6 +291,10 @@ defineExpose({ applyTemplate });
           </el-col>
         </template>
       </el-row>
+      <el-form-item v-if="showMinPrice" :label="$t('最低售价')">
+        <el-input-number v-model="form.min_sale_price" :min="0" :precision="2" :value-on-clear="null" style="width:220px" />
+        <span class="muted" style="margin-left:8px">{{ $t('促销后金额不得低于该价格，留空表示不限制') }}</span>
+      </el-form-item>
       <div class="muted package-pricing-note">
         {{ $t('套餐售价与成本由组件价格自动汇总；比例服务项按套餐内光伏板、逆变器、电池金额计算') }}
       </div>

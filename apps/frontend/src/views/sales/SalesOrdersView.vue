@@ -498,6 +498,15 @@ onMounted(async () => { await loadOptions(); });
           <el-table-column prop="qty" :label="$t('数量')" width="90" />
           <el-table-column prop="unit_price" :label="$t('单价')" width="100" />
           <el-table-column prop="amount" :label="$t('金额')" width="110" />
+          <el-table-column :label="$t('促销优惠')" width="110">
+            <template #default="{ row }">
+              <span v-if="Number(row.discount_amount || 0) > 0" style="color:#f56c6c">-{{ money(row.discount_amount) }}</span>
+              <span v-else>-</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="promotion_names" :label="$t('促销活动')" min-width="150">
+            <template #default="{ row }">{{ row.promotion_names || '-' }}</template>
+          </el-table-column>
         </el-table>
       </template>
     </el-dialog>

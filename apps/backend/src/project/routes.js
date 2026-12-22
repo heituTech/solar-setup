@@ -415,7 +415,7 @@ async function createRefund(ctx) {
   ctx.status = 201;
 }
 
-async function reviewRefund(action) {
+function reviewRefund(action) {
   return async function handler(ctx) {
     ctx.body = await refundService.reviewRefund(
       ctx.app.db, ctx.params.id, action, ctx.request.body || {}, ctx.state.user

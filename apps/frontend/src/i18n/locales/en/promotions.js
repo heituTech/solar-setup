@@ -152,6 +152,8 @@ export default {
   低风险: 'Low',
   中风险: 'Medium',
   高风险: 'High',
+  继续上滑加载更多: 'Scroll up to load more',
+  '加载中…': 'Loading…',
   促销优惠: 'Promotion Discount',
   促销活动: 'Promotions',
   最低售价: 'Minimum Sale Price',

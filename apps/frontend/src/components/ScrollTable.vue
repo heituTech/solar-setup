@@ -23,6 +23,7 @@ const props = defineProps({
 const emit = defineEmits(['loaded']);
 
 const tableRef = ref(null);
+const scrollWrap = ref(null);
 const rows = ref([]);
 const loading = ref(false);
 const initialLoading = ref(true);
@@ -436,7 +437,7 @@ async function loadMore() {
     if (current === seq) {
       loading.value = false;
       initialLoading.value = false;
-      nextTick(() => { measure(); scheduleFit(); });
+      nextTick(() => { scheduleFit(); });
     }
   }
 }
@@ -459,7 +460,7 @@ async function loadPage(targetPage) {
     if (current === seq) {
       loading.value = false;
       initialLoading.value = false;
-      nextTick(() => { measure(); scheduleFit(); });
+      nextTick(() => { scheduleFit(); });
     }
   }
 }
@@ -499,23 +500,14 @@ function onScroll() {
   if (!wrap) return;
   if (openActionCell) closeActionSheet();
   if (actionMenuEl) closeActionMenu();
-  if (!isMobile.value) return;
-  const { scrollTop, scrollHeight, clientHeight } = wrap;
-  if (scrollHeight - scrollTop - clientHeight < 150) loadMore();
-}
-
-function measure() {
-  if (!wrap || !isMobile.value || finished.value || loading.value) return;
-  // 首屏内容不足一屏时继续补页，保证可滚动
-  if (wrap.scrollHeight <= wrap.clientHeight + 4) loadMore();
 }
 
 function bindScroll() {
   const el = tableRef.value?.$el;
   wrap = el?.querySelector('.el-table__body-wrapper .el-scrollbar__wrap')
     || el?.querySelector('.el-table__body-wrapper');
+  scrollWrap.value = wrap || null;
   if (wrap) wrap.addEventListener('scroll', onScroll, { passive: true });
-  measure();
   scheduleFit();
   if (el) {
     resizeHandler = () => {
@@ -582,25 +574,26 @@ defineExpose({ reload, rows, total });
         <slot />
         <template #append>
           <div v-if="isMobile" class="scroll-table__append">
-            <span v-if="loading">加载中…</span>
-            <span v-else-if="finished && rows.length">{{ $t('已加载全部') }}</span>
-            <span v-else-if="finished">{{ $t('暂无数据') }}</span>
+            <MobileScrollPagination
+              :loading="loading"
+              :finished="finished"
+              :total="total"
+              :loaded-count="rows.length"
+              :scroll-target="scrollWrap"
+              @load-more="loadMore"
+            />
           </div>
         </template>
       </el-table>
     </div>
-    <div v-if="!isMobile" class="scroll-table__pager">
-      <el-pagination
-        v-model:current-page="currentPage"
-        v-model:page-size="currentPageSize"
-        :page-sizes="[10, 20, 50, 100]"
-        :total="total"
-        background
-        layout="total, sizes, prev, pager, next, jumper"
-        @current-change="onPageChange"
-        @size-change="onPageSizeChange"
-      />
-    </div>
+    <PcPagination
+      v-if="!isMobile"
+      v-model:current-page="currentPage"
+      v-model:page-size="currentPageSize"
+      :total="total"
+      @page-change="onPageChange"
+      @size-change="onPageSizeChange"
+    />
   </div>
 </template>
 
@@ -614,18 +607,6 @@ defineExpose({ reload, rows, total });
 .scroll-table__body {
   flex: 1;
   min-height: 0;
-}
-
-.scroll-table__pager {
-  display: flex;
-  justify-content: flex-end;
-  padding-top: 10px;
-}
-
-.scroll-table__pager :deep(.el-pagination) {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  row-gap: 6px;
 }
 
 /* 单元格不换行，超出省略；表格超出容器时出现横向滚动条 */

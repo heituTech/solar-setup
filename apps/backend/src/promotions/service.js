@@ -259,8 +259,10 @@ async function listPromotions(db, query = {}, user) {
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const order = sortClause(query, {
     id: 'p.id', code: 'p.code', name: 'p.name', promotion_type: 'p.promotion_type',
-    priority: 'p.priority', status: 'p.status', start_at: 'p.start_at', end_at: 'p.end_at',
-    used_discount_amount: 'p.used_discount_amount', created_at: 'p.created_at',
+    priority: 'p.priority', stackable: 'p.stackable', status: 'p.status',
+    start_at: 'p.start_at', end_at: 'p.end_at',
+    used_discount_amount: 'p.used_discount_amount', used_order_count: 'p.used_order_count',
+    max_discount_amount: 'p.max_discount_amount', created_at: 'p.created_at',
   }, 'p.priority DESC, p.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM promotions p ${clause}`, params);
   const [rows] = await db.query(

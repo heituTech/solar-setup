@@ -28,10 +28,6 @@ const typeTag = (value) => ({
   order_discount: 'primary', bogo: 'info',
 }[value] || 'info');
 const statusTag = (value) => ({ draft: 'info', active: 'success', paused: 'warning', ended: 'danger' }[value] || 'info');
-const productLabel = (id) => {
-  const product = (options.value.products || []).find((row) => Number(row.id) === Number(id));
-  return product ? `${product.code} ${product.name}` : `#${id}`;
-};
 const ruleSummary = (row) => {
   const rule = row.rule_json || {};
   switch (row.promotion_type) {
@@ -45,30 +41,32 @@ const ruleSummary = (row) => {
 };
 
 // ---------------- 列表 ----------------
+const tableRef = ref(null);
 const listFilters = reactive({ keyword: '', status: '', promotion_type: '' });
-const listRows = ref([]);
-const listTotal = ref(0);
-const listPage = ref(1);
-const listPageSize = ref(20);
-const listLoading = ref(false);
+const reportPromotions = ref([]);
 
-async function loadList() {
-  listLoading.value = true;
-  try {
-    const params = new URLSearchParams({
-      page: listPage.value, page_size: listPageSize.value,
-    });
-    if (listFilters.keyword.trim()) params.set('keyword', listFilters.keyword.trim());
-    if (listFilters.status) params.set('status', listFilters.status);
-    if (listFilters.promotion_type) params.set('promotion_type', listFilters.promotion_type);
-    const data = await get(`/promotions?${params.toString()}`);
-    listRows.value = data.items || [];
-    listTotal.value = Number(data.total) || 0;
-  } catch (error) {
-    ElMessage.error(error.message || t('加载促销列表失败'));
-  } finally { listLoading.value = false; }
+// ScrollTable 统一负责 PC 分页 / 手机滚动分页 / 排序 / 操作列折叠 / 列宽拖动
+function fetchPromotionPage({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size });
+  if (listFilters.keyword.trim()) params.set('keyword', listFilters.keyword.trim());
+  if (listFilters.status) params.set('status', listFilters.status);
+  if (listFilters.promotion_type) params.set('promotion_type', listFilters.promotion_type);
+  if (sort_by && sort_order) {
+    params.set('sort_by', sort_by);
+    params.set('sort_order', sort_order);
+  }
+  return get(`/promotions?${params.toString()}`);
 }
-function searchList() { listPage.value = 1; loadList(); }
+function loadList() { tableRef.value?.reload(); }
+function searchList() { loadList(); }
+async function loadPromotionOptions() {
+  try {
+    const data = await get('/promotions?page=1&page_size=200&sort_by=priority&sort_order=desc');
+    reportPromotions.value = data.items || [];
+  } catch {
+    reportPromotions.value = [];
+  }
+}
 
 // ---------------- 新建 / 编辑 ----------------
 const dialog = ref(false);
@@ -167,7 +165,8 @@ async function savePromotion() {
     else await post('/promotions', payload);
     ElMessage.success(t('已保存'));
     dialog.value = false;
-    await loadList();
+    loadList();
+    await loadPromotionOptions();
     if (activeTab.value === 'reports') await loadReport();
   } catch (error) {
     ElMessage.error(error.message || t('保存失败'));
@@ -184,7 +183,8 @@ async function changeStatus(row, action) {
   try {
     await post(`/promotions/${row.id}/status`, { action });
     ElMessage.success(t('操作成功'));
-    await loadList();
+    loadList();
+    await loadPromotionOptions();
   } catch (error) { ElMessage.error(error.message || t('操作失败')); }
 }
 async function removePromotion(row) {
@@ -196,7 +196,8 @@ async function removePromotion(row) {
   try {
     await del(`/promotions/${row.id}`);
     ElMessage.success(t('已删除'));
-    await loadList();
+    loadList();
+    await loadPromotionOptions();
   } catch (error) { ElMessage.error(error.message || t('操作失败')); }
 }
 
@@ -269,7 +270,10 @@ watch(reportType, () => loadReport());
 watch(activeTab, (tab) => {
   if (tab === 'list') loadList();
   if (tab === 'simulate' && !customerOptions.value.length) searchCustomers('');
-  if (tab === 'reports') loadReport();
+  if (tab === 'reports') {
+    loadPromotionOptions();
+    loadReport();
+  }
 });
 
 onMounted(async () => {
@@ -278,7 +282,7 @@ onMounted(async () => {
   } catch (error) {
     ElMessage.error(error.message || t('加载选项失败'));
   }
-  await loadList();
+  loadPromotionOptions();
 });
 </script>
 
@@ -286,14 +290,16 @@ onMounted(async () => {
   <div class="page promotions-page">
     <div class="page-header">
       <div class="page-title">{{ $t('促销管理') }}</div>
-      <el-button type="primary" @click="openCreate">+ {{ $t('新建促销') }}</el-button>
+      <div class="page-actions">
+        <el-button type="primary" @click="openCreate">+ {{ $t('新建促销') }}</el-button>
+      </div>
     </div>
 
     <el-tabs v-model="activeTab" class="promotion-tabs">
       <!-- 促销列表 -->
       <el-tab-pane :label="$t('促销列表')" name="list">
         <div class="filters">
-          <el-input v-model="listFilters.keyword" :placeholder="$t('编码 / 名称')" clearable style="width:220px"
+          <el-input v-model="listFilters.keyword" :placeholder="$t('编码 / 名称')" clearable style="width:250px"
             @keyup.enter="searchList" />
           <el-select v-model="listFilters.promotion_type" :placeholder="$t('促销类型')" clearable style="width:150px"
             @change="searchList">
@@ -304,61 +310,61 @@ onMounted(async () => {
           </el-select>
           <el-button @click="searchList">{{ $t('查询') }}</el-button>
         </div>
-        <el-table v-loading="listLoading" :data="listRows" border stripe size="small">
-          <el-table-column prop="code" :label="$t('促销编码')" width="110" />
-          <el-table-column prop="name" :label="$t('促销名称')" min-width="150" />
-          <el-table-column :label="$t('促销类型')" width="120">
+        <ScrollTable ref="tableRef" :loader="fetchPromotionPage" height="calc(100vh - 320px)">
+          <el-table-column prop="code" :label="$t('促销编码')" width="130" sortable="custom" />
+          <el-table-column prop="name" :label="$t('促销名称')" min-width="170" sortable="custom" />
+          <el-table-column prop="promotion_type" :label="$t('促销类型')" width="130" sortable="custom">
             <template #default="{ row }">
               <el-tag size="small" :type="typeTag(row.promotion_type)">{{ typeLabel(row.promotion_type) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column :label="$t('促销范围')" min-width="160">
+          <el-table-column :label="$t('促销范围')" min-width="180">
             <template #default="{ row }">
               <el-tag v-for="scope in row.scope_types" :key="scope" size="small" effect="plain" class="scope-tag">
                 {{ scopeLabel(scope) }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column :label="$t('规则')" min-width="150">
+          <el-table-column :label="$t('规则')" min-width="160">
             <template #default="{ row }">{{ ruleSummary(row) }}</template>
           </el-table-column>
-          <el-table-column prop="priority" :label="$t('优先级')" width="80" align="right" />
-          <el-table-column :label="$t('叠加')" width="80" align="center">
+          <el-table-column prop="priority" :label="$t('优先级')" width="90" align="right" sortable="custom" />
+          <el-table-column prop="stackable" :label="$t('叠加')" width="90" align="center" sortable="custom">
             <template #default="{ row }">{{ Number(row.stackable) ? $t('允许') : $t('不允许') }}</template>
           </el-table-column>
-          <el-table-column :label="$t('有效期')" min-width="180">
-            <template #default="{ row }">
-              <span>{{ row.start_at || '-' }} ~ {{ row.end_at || '-' }}</span>
-            </template>
+          <el-table-column prop="start_at" :label="$t('开始时间')" width="170" sortable="custom">
+            <template #default="{ row }">{{ row.start_at || '-' }}</template>
           </el-table-column>
-          <el-table-column :label="$t('优惠额度')" min-width="130" align="right">
+          <el-table-column prop="end_at" :label="$t('结束时间')" width="170" sortable="custom">
+            <template #default="{ row }">{{ row.end_at || '-' }}</template>
+          </el-table-column>
+          <el-table-column prop="used_discount_amount" :label="$t('优惠额度')" width="140" align="right" sortable="custom">
             <template #default="{ row }">
               {{ money(row.used_discount_amount) }}<span v-if="row.max_discount_amount !== null"> / {{ money(row.max_discount_amount) }}</span>
             </template>
           </el-table-column>
-          <el-table-column :label="$t('状态')" width="90" align="center">
+          <el-table-column prop="status" :label="$t('状态')" width="100" align="center" sortable="custom">
             <template #default="{ row }">
               <el-tag size="small" :type="statusTag(row.status)">{{ statusLabel(row.status) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column :label="$t('操作')" width="200" fixed="right">
+          <el-table-column prop="created_at" :label="$t('创建时间')" min-width="170" sortable="custom" />
+          <el-table-column :label="$t('操作')" width="220" class-name="col-actions" fixed="right">
             <template #default="{ row }">
-              <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
-              <el-button v-if="['draft', 'paused'].includes(row.status)" size="small" text type="success"
-                @click="changeStatus(row, 'activate')">{{ $t('启用') }}</el-button>
-              <el-button v-if="row.status === 'active'" size="small" text type="warning"
-                @click="changeStatus(row, 'pause')">{{ $t('暂停') }}</el-button>
-              <el-button v-if="row.status !== 'ended'" size="small" text type="danger"
-                @click="changeStatus(row, 'end')">{{ $t('结束') }}</el-button>
-              <el-button v-if="row.status !== 'active' && !Number(row.used_order_count)" size="small" text type="danger"
-                @click="removePromotion(row)">{{ $t('删除') }}</el-button>
+              <div class="row-actions">
+                <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
+                <el-button v-if="['draft', 'paused'].includes(row.status)" size="small" text type="success"
+                  @click="changeStatus(row, 'activate')">{{ $t('启用') }}</el-button>
+                <el-button v-if="row.status === 'active'" size="small" text type="warning"
+                  @click="changeStatus(row, 'pause')">{{ $t('暂停') }}</el-button>
+                <el-button v-if="row.status !== 'ended'" size="small" text type="danger"
+                  @click="changeStatus(row, 'end')">{{ $t('结束') }}</el-button>
+                <el-button v-if="row.status !== 'active' && !Number(row.used_order_count)" size="small" text type="danger"
+                  @click="removePromotion(row)">{{ $t('删除') }}</el-button>
+              </div>
             </template>
           </el-table-column>
-        </el-table>
-        <div class="pager">
-          <el-pagination v-model:current-page="listPage" v-model:page-size="listPageSize" :total="listTotal"
-            layout="total, prev, pager, next" @current-change="loadList" @size-change="searchList" />
-        </div>
+        </ScrollTable>
       </el-tab-pane>
 
       <!-- 模拟预览 -->
@@ -462,7 +468,7 @@ onMounted(async () => {
           <el-date-picker v-model="reportRange" type="daterange" value-format="YYYY-MM-DD"
             :start-placeholder="$t('开始日期')" :end-placeholder="$t('结束日期')" style="width:250px" />
           <el-select v-model="reportPromotionId" :placeholder="$t('全部促销')" clearable filterable style="width:200px">
-            <el-option v-for="row in listRows" :key="row.id" :label="`${row.code} ${row.name}`" :value="row.id" />
+            <el-option v-for="row in reportPromotions" :key="row.id" :label="`${row.code} ${row.name}`" :value="row.id" />
           </el-select>
           <el-button type="primary" @click="loadReport">{{ $t('查询') }}</el-button>
         </div>
@@ -726,11 +732,48 @@ onMounted(async () => {
 
 <style scoped>
 .promotions-page :deep(.el-tabs__header) { margin-bottom: 12px; }
-.pager { display: flex; justify-content: flex-end; margin-top: 12px; }
 .scope-tag { margin: 2px 4px 2px 0; }
 .sim-section { display: flex; flex-direction: column; gap: 12px; }
 .sim-form { max-width: 1100px; }
 .sim-item-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
 .sim-result { border: 1px solid #ebeef5; border-radius: 6px; padding: 12px; background: #fafafa; }
 .report-summary { margin-bottom: 12px; }
+
+@media (max-width: 768px) {
+  .page-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+  .page-actions .el-button {
+    width: 100%;
+    margin: 0 !important;
+    min-height: 46px;
+    height: auto;
+    padding: 8px 10px;
+    font-size: 14px;
+    white-space: normal;
+  }
+  .page-actions .el-button:last-child { grid-column: 1 / -1; }
+  .promotions-page .filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .promotions-page .filters > .el-input,
+  .promotions-page .filters > .el-radio-group,
+  .promotions-page .filters > .el-date-editor { grid-column: 1 / -1; width: 100% !important; }
+  .promotions-page .filters > .el-select,
+  .promotions-page .filters > .el-input-number { width: 100% !important; }
+  .promotions-page .filters > .el-button {
+    grid-column: 1 / -1;
+    width: 100%;
+    margin-left: 0;
+    min-height: 44px;
+  }
+  .promotions-page .sim-item-row { flex-wrap: wrap; }
+  .promotions-page .sim-item-row > .el-select { flex: 1 1 100%; min-width: 0 !important; }
+  .promotions-page .sim-item-row > .el-input-number { flex: 1; width: auto !important; }
+}
 </style>

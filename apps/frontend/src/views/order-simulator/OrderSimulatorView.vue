@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, del } from '@/api/client';
 import { t } from '@/i18n';
@@ -60,15 +60,19 @@ async function searchCustomers(keyword = '') {
   } finally { customerLoading.value = false; }
 }
 
+const round2 = (value) => Math.round((Number(value) || 0) * 100) / 100;
+
 // 产品选择器返回的主数据行 -> 订单模拟器商品行格式
 function adaptProductRow(row, qty = 1) {
   const productId = Number(row?.id ?? row?.product_id);
   if (!Number.isInteger(productId) || productId <= 0) return null;
+  const meta = productOf(productId);
   const productType = row.product_type || row.item_type || 'material';
   const code = row.code ?? row.product_code ?? '';
   const name = row.name ?? row.product_name ?? '';
   const unit = row.unit || '';
   const label = `${code} ${name}`.trim();
+  const pricingMode = row.service_pricing_mode ?? meta?.service_pricing_mode ?? 'fixed';
   return {
     product_id: productId,
     product_type: productType,
@@ -76,8 +80,12 @@ function adaptProductRow(row, qty = 1) {
     product_name: name,
     product_label: productType === 'service' || !unit ? label : `${label}（${unit}）`,
     unit,
-    category: row.category || '',
+    category: row.category || meta?.category || '',
     sale_price: Number(row.sale_price ?? row.unit_price ?? 0),
+    service_pricing_mode: pricingMode === 'ratio' ? 'ratio' : 'fixed',
+    service_ratio_module: Number(row.service_ratio_module ?? meta?.service_ratio_module ?? 0),
+    service_ratio_inverter: Number(row.service_ratio_inverter ?? meta?.service_ratio_inverter ?? 0),
+    service_ratio_battery: Number(row.service_ratio_battery ?? meta?.service_ratio_battery ?? 0),
     qty: Math.max(1, Number(qty) || 1),
   };
 }
@@ -87,9 +95,46 @@ function itemLabel(item) {
   if (product) return adaptProductRow(product)?.product_label || '';
   return `${item.product_code || ''} ${item.product_name || ''}`.trim();
 }
+function isRatioService(item) {
+  const product = productOf(item.product_id);
+  const productType = product?.product_type || item.product_type;
+  const pricingMode = product?.service_pricing_mode || item.service_pricing_mode;
+  return productType === 'service' && pricingMode === 'ratio';
+}
+// 比例服务计价基数：当前模拟单内光伏板/逆变器/电池金额
+const ratioBases = computed(() => {
+  const bases = { module: 0, inverter: 0, battery: 0 };
+  for (const item of form.items) {
+    const product = productOf(item.product_id);
+    const productType = product?.product_type || item.product_type;
+    const category = product?.category || item.category;
+    if (productType !== 'material' || !['module', 'inverter', 'battery'].includes(category)) continue;
+    const price = Number(product ? product.sale_price : (item.sale_price || 0));
+    bases[category] += price * Number(item.qty || 0);
+  }
+  return bases;
+});
+function ratioUnitPrice(item) {
+  const meta = productOf(item.product_id) || item;
+  const bases = ratioBases.value;
+  const ratio = (key) => Number(meta[`service_ratio_${key}`] ?? item[`service_ratio_${key}`] ?? 0);
+  return round2(
+    bases.module * ratio('module') / 100
+    + bases.inverter * ratio('inverter') / 100
+    + bases.battery * ratio('battery') / 100
+  );
+}
 function itemPrice(item) {
+  if (isRatioService(item)) return ratioUnitPrice(item);
   const product = productOf(item.product_id);
   return Number(product ? product.sale_price : (item.sale_price || 0));
+}
+function itemPriceText(item) {
+  if (isRatioService(item)) {
+    const price = ratioUnitPrice(item);
+    return price > 0 ? `${t('按比例单价')}：${money(price)}` : t('按比例计算');
+  }
+  return `${t('主数据单价')}：${money(itemPrice(item))}`;
 }
 
 function openProductPicker(index = -1) {
@@ -355,9 +400,7 @@ onMounted(async () => {
                   </el-tag>
                   <SelectPopupButton class="sim-product-picker" :model-value="itemLabel(item)"
                     :placeholder="$t('选择商品')" @click="openProductPicker(index)" />
-                  <span class="sim-price">
-                    {{ $t('主数据单价') }}：{{ money(itemPrice(item)) }}
-                  </span>
+                  <span class="sim-price" :title="itemPriceText(item)">{{ itemPriceText(item) }}</span>
                   <el-input-number v-model="item.qty" :min="1" :precision="0" style="width:120px" />
                   <el-button text type="danger" @click="removeItem(index)">{{ $t('删除') }}</el-button>
                 </div>
@@ -545,12 +588,45 @@ onMounted(async () => {
 .sim-form { max-width: 1200px; }
 .sim-items { width: 100%; }
 .sim-empty { font-size: 13px; padding: 4px 0 8px; }
-.sim-item-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
-.sim-type-tag { flex: none; }
-.sim-product-picker { flex: 1; min-width: 260px; }
-.sim-price { color: var(--el-text-color-secondary); font-size: 13px; white-space: nowrap; }
+.sim-item-row {
+  display: grid;
+  grid-template-columns: 72px minmax(240px, 1fr) 190px 120px 52px;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.sim-type-tag { justify-self: start; margin: 0; }
+.sim-product-picker { width: 100%; min-width: 0; }
+.sim-product-picker :deep(.select-popup-button__field) { height: 32px; min-height: 32px; }
+.sim-price {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.sim-item-row :deep(.el-input-number) { width: 120px; height: 32px; }
+.sim-item-row > .el-button { height: 32px; padding: 0 4px; justify-self: center; }
 .sim-tip { margin-left: 10px; font-size: 13px; }
 .sim-summary { margin-top: 4px; }
+
+@media (max-width: 1024px) {
+  .sim-item-row {
+    grid-template-columns: 72px minmax(0, 1fr) 120px 52px;
+    grid-template-areas:
+      'picker picker picker picker'
+      'tag price qty actions';
+    row-gap: 6px;
+  }
+  .sim-type-tag { grid-area: tag; justify-self: start; }
+  .sim-product-picker { grid-area: picker; grid-column: 1 / -1; }
+  .sim-product-picker :deep(.select-popup-button__field) { height: auto; min-height: 40px; }
+  .sim-price { grid-area: price; text-align: left; white-space: normal; }
+  .sim-item-row :deep(.el-input-number) { grid-area: qty; width: 120px !important; }
+  .sim-item-row > .el-button { grid-area: actions; }
+}
 
 @media (max-width: 768px) {
   .page-actions {
@@ -589,9 +665,7 @@ onMounted(async () => {
     width: auto !important;
     min-width: 84px;
   }
-  .sim-type-tag { align-self: center; }
-  .sim-product-picker { flex: 1 1 100%; min-width: 0 !important; }
-  .sim-price { flex: 1; white-space: normal; }
+  .sim-product-picker :deep(.select-popup-button__field) { min-height: 42px; }
   .sim-tip { display: block; margin: 8px 0 0; }
   .order-simulator-page .el-button + .el-button { margin-left: 8px; }
 }

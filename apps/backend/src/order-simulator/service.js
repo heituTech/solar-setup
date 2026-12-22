@@ -17,23 +17,28 @@ const round3 = (value) => Math.round((Number(value) || 0) * 1000) / 1000;
 
 async function options(db) {
   const base = await promotionService.options(db);
+  const [products] = await db.query(
+    `SELECT id, code, name, product_type, category, unit, sale_price,
+            min_sale_price, min_service_price, status, package_status,
+            service_pricing_mode, service_ratio_module, service_ratio_inverter, service_ratio_battery
+     FROM products
+     WHERE status = 'active' OR (product_type = 'package' AND package_status = 'on_sale')
+     ORDER BY product_type, category, id`
+  );
   return {
     ...base,
-    // 订单模拟器仅需要可售产品主数据价格与促销范围选项
-    products: (base.products || []).map((product) => ({
-      id: product.id,
-      code: product.code,
-      name: product.name,
-      product_type: product.product_type,
-      category: product.category,
-      unit: product.unit,
+    // 订单模拟器仅需要可售产品主数据价格、比例服务参数与促销范围选项
+    products: products.map((product) => ({
+      ...product,
       sale_price: Number(product.sale_price || 0),
       min_sale_price: product.min_sale_price === null || product.min_sale_price === undefined
         ? null : Number(product.min_sale_price),
       min_service_price: product.min_service_price === null || product.min_service_price === undefined
         ? null : Number(product.min_service_price),
-      status: product.status,
-      package_status: product.package_status,
+      service_pricing_mode: product.service_pricing_mode === 'ratio' ? 'ratio' : 'fixed',
+      service_ratio_module: Number(product.service_ratio_module || 0),
+      service_ratio_inverter: Number(product.service_ratio_inverter || 0),
+      service_ratio_battery: Number(product.service_ratio_battery || 0),
     })),
   };
 }
@@ -51,6 +56,59 @@ function normalizeItems(rawItems) {
   return items;
 }
 
+const RATIO_BASE_CATEGORIES = ['module', 'inverter', 'battery'];
+
+/** 汇总当前模拟单内光伏板/逆变器/电池金额，作为比例服务计价基数（与套餐比例服务口径一致）。 */
+async function computeRatioBases(db, items, productMap) {
+  const bases = { module: 0, inverter: 0, battery: 0 };
+  const add = (category, amount) => {
+    if (RATIO_BASE_CATEGORIES.includes(category)) bases[category] += Number(amount) || 0;
+  };
+  const comboIds = [...new Set(items
+    .map((item) => productMap.get(item.product_id))
+    .filter((product) => product && product.product_type === 'combination')
+    .map((product) => Number(product.id)))];
+  const comboMembers = new Map();
+  if (comboIds.length) {
+    const [members] = await db.query(
+      `SELECT b.parent_product_id, b.qty AS member_qty, c.category, c.sale_price
+       FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
+       WHERE b.bom_type = 'combination' AND b.parent_product_id IN (${comboIds.map(() => '?').join(',')})`,
+      comboIds
+    );
+    for (const member of members) {
+      const key = Number(member.parent_product_id);
+      if (!comboMembers.has(key)) comboMembers.set(key, []);
+      comboMembers.get(key).push(member);
+    }
+  }
+  for (const item of items) {
+    const product = productMap.get(item.product_id);
+    if (!product) continue;
+    const qty = Number(item.qty) || 0;
+    if (product.product_type === 'material') {
+      add(product.category, Number(product.sale_price || 0) * qty);
+    } else if (product.product_type === 'combination') {
+      for (const member of comboMembers.get(Number(product.id)) || []) {
+        add(member.category, Number(member.sale_price || 0) * qty * Number(member.member_qty || 1));
+      }
+    }
+  }
+  return bases;
+}
+
+/** 计算产品实际单价：比例服务按预设比例参数计算，其余取主数据售价。 */
+function effectiveUnitPrice(product, bases) {
+  if (product.product_type === 'service' && product.service_pricing_mode === 'ratio') {
+    return round2(
+      bases.module * Number(product.service_ratio_module || 0) / 100
+      + bases.inverter * Number(product.service_ratio_inverter || 0) / 100
+      + bases.battery * Number(product.service_ratio_battery || 0) / 100
+    );
+  }
+  return round2(product.sale_price || 0);
+}
+
 /**
  * 试算订单：产品单价完全取主数据 sale_price，促销匹配走促销引擎，只读不落库。
  */
@@ -62,12 +120,14 @@ async function calculate(db, payload, user) {
   // 先确认产品存在且取主数据名称/价格，防止前端覆盖单价
   const productIds = [...new Set(items.map((item) => item.product_id))];
   const [products] = await db.query(
-    `SELECT id, code, name, product_type, unit, sale_price
+    `SELECT id, code, name, product_type, category, unit, sale_price,
+            service_pricing_mode, service_ratio_module, service_ratio_inverter, service_ratio_battery
      FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`,
     productIds
   );
   if (products.length !== productIds.length) badRequest('product_not_found');
   const productMap = new Map(products.map((product) => [Number(product.id), product]));
+  const ratioBases = await computeRatioBases(db, items, productMap);
 
   const previewPayload = {
     store_id: storeId,
@@ -79,7 +139,7 @@ async function calculate(db, payload, user) {
         product_id: item.product_id,
         item_type: product.product_type,
         qty: item.qty,
-        unit_price: Number(product.sale_price || 0),
+        unit_price: effectiveUnitPrice(product, ratioBases),
       };
     }),
   };

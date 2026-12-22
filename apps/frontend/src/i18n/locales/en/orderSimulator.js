@@ -19,6 +19,7 @@ export default {
   '该商品已在商品明细中，请直接调整数量': 'This product is already in the item list. Please adjust its quantity directly.',
   添加商品: 'Add Product',
   主数据单价: 'Master Price',
+  按比例单价: 'Ratio Price',
   添加一行: 'Add Line',
   试算: 'Calculate',
   生成订单模拟单: 'Generate Simulation Order',

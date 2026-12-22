@@ -4,6 +4,8 @@ const { roles } = require('../common/auth');
 const service = require('./service');
 
 const adminOnly = roles('admin');
+// 促销查看：管理员、店长、门店销售（店员）；新增/编辑/作废/删除仅管理员
+const viewerRoles = roles('admin', 'store_manager', 'store_clerk');
 
 async function list(ctx) {
   ctx.body = await service.listPromotions(ctx.app.db, ctx.query, ctx.state.user);
@@ -48,12 +50,12 @@ async function grossMarginReport(ctx) {
 }
 
 function mount(router, app) {
-  router.get('/pv/api/erp/promotions', app.auth, adminOnly, list);
-  router.get('/pv/api/erp/promotions/options', app.auth, adminOnly, options);
-  router.post('/pv/api/erp/promotions/preview', app.auth, adminOnly, preview);
-  router.get('/pv/api/erp/promotions/reports/consumption', app.auth, adminOnly, consumptionReport);
-  router.get('/pv/api/erp/promotions/reports/gross-margin', app.auth, adminOnly, grossMarginReport);
-  router.get('/pv/api/erp/promotions/:id', app.auth, adminOnly, detail);
+  router.get('/pv/api/erp/promotions', app.auth, viewerRoles, list);
+  router.get('/pv/api/erp/promotions/options', app.auth, viewerRoles, options);
+  router.post('/pv/api/erp/promotions/preview', app.auth, viewerRoles, preview);
+  router.get('/pv/api/erp/promotions/reports/consumption', app.auth, viewerRoles, consumptionReport);
+  router.get('/pv/api/erp/promotions/reports/gross-margin', app.auth, viewerRoles, grossMarginReport);
+  router.get('/pv/api/erp/promotions/:id', app.auth, viewerRoles, detail);
   router.post('/pv/api/erp/promotions', app.auth, adminOnly, create);
   router.patch('/pv/api/erp/promotions/:id', app.auth, adminOnly, update);
   router.post('/pv/api/erp/promotions/:id/status', app.auth, adminOnly, setStatus);

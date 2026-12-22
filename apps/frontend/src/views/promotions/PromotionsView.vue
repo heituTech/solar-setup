@@ -5,6 +5,11 @@ import { get, post, patch, del } from '@/api/client';
 import { t } from '@/i18n';
 import { money } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
+import { useAuthStore } from '@/stores/auth';
+
+const auth = useAuthStore();
+// 仅系统管理员可新增/编辑/作废/硬删除；店长与销售只读查看
+const canManage = computed(() => auth.isAdmin);
 
 const activeTab = ref('list');
 const options = ref({
@@ -292,7 +297,7 @@ onMounted(async () => {
     <div class="page-header">
       <div class="page-title">{{ $t('促销管理') }}</div>
       <div class="page-actions">
-        <el-button type="primary" @click="openCreate">+ {{ $t('新建促销') }}</el-button>
+        <el-button v-if="canManage" type="primary" @click="openCreate">+ {{ $t('新建促销') }}</el-button>
       </div>
     </div>
 
@@ -350,7 +355,7 @@ onMounted(async () => {
             </template>
           </el-table-column>
           <el-table-column prop="created_at" :label="$t('创建时间')" min-width="170" sortable="custom" />
-          <el-table-column :label="$t('操作')" width="220" class-name="col-actions" fixed="right">
+          <el-table-column v-if="canManage" :label="$t('操作')" width="220" class-name="col-actions" fixed="right">
             <template #default="{ row }">
               <div class="row-actions">
                 <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>

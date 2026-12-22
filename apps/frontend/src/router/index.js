@@ -11,7 +11,7 @@ const routes = [
     children: [
       { path: 'dashboard', component: () => import('@/views/DashboardView.vue'), meta: { title: '概览', perm: 'page:dashboard' } },
       { path: 'sales', component: () => import('@/views/sales/SalesOrdersView.vue'), meta: { title: '门店销售', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' } },
-      { path: 'promotions', name: 'promotions', component: () => import('@/views/promotions/PromotionsView.vue'), meta: { title: '促销管理', roles: ['admin'], perm: 'page:promotions' } },
+      { path: 'promotions', name: 'promotions', component: () => import('@/views/promotions/PromotionsView.vue'), meta: { title: '促销管理', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:promotions' } },
       { path: 'order-simulator', name: 'order-simulator', component: () => import('@/views/order-simulator/OrderSimulatorView.vue'), meta: { title: '订单模拟器', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:order-simulator' } },
       { path: 'commissions', component: () => import('@/views/sales/CommissionsView.vue'), meta: { title: '提成与成交量', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:commissions' } },
       { path: 'customers', name: 'customers', component: () => import('@/views/customers/CustomersView.vue'), meta: { title: '客户档案', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customers' } },

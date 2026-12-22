@@ -66,7 +66,7 @@ const MENUS = [
     icon: Shop,
     children: [
       { path: '/sales', label: '门店销售', icon: Shop, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
-      { path: '/promotions', label: '促销管理', icon: PriceTag, roles: ['admin'], perm: 'page:promotions' },
+      { path: '/promotions', label: '促销管理', icon: PriceTag, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:promotions' },
       { path: '/order-simulator', label: '订单模拟器', icon: Tickets, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:order-simulator' },
       { path: '/projects', label: '项目工单', icon: Tickets, roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance'], perm: 'page:projects' },
       { path: '/commissions', label: '提成与成交量', icon: Money, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:commissions' },
@@ -118,13 +118,15 @@ const activeGroupKey = computed(() => {
 function openActiveGroup() {
   const key = activeGroupKey.value;
   if (!key) return;
-  if (!openedGroups.value.includes(key)) openedGroups.value = [...openedGroups.value, key];
+  // 手风琴模式：只保留当前一级菜单展开
+  openedGroups.value = [key];
   nextTick(() => {
     if (!collapsed.value && menuRef.value?.open) menuRef.value.open(key);
   });
 }
 function onGroupOpen(key) {
-  if (!openedGroups.value.includes(key)) openedGroups.value = [...openedGroups.value, key];
+  // 展开一个一级菜单时折叠其他一级菜单
+  openedGroups.value = [key];
 }
 function onGroupClose(key) {
   openedGroups.value = openedGroups.value.filter((item) => item !== key);
@@ -247,7 +249,7 @@ onBeforeUnmount(() => {
       </div>
       <el-scrollbar ref="sidebarScrollbarRef" class="sidebar-scrollbar">
         <el-menu ref="menuRef" :default-active="activeMenu" :default-openeds="openedGroups"
-          :collapse="collapsed" :collapse-transition="false" router
+          unique-opened :collapse="collapsed" :collapse-transition="false" router
           @open="onGroupOpen" @close="onGroupClose" @select="onMenuSelect">
           <el-sub-menu v-for="group in menus" :key="group.key" :index="group.key"
             popper-class="sidebar-submenu-popper">

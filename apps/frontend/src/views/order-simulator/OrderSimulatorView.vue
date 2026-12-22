@@ -1,10 +1,12 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, del } from '@/api/client';
 import { t } from '@/i18n';
 import { money } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
+import ProductPicker from '@/components/ProductPicker.vue';
+import SelectPopupButton from '@/components/SelectPopupButton.vue';
 import { downloadOrderSimulationPdf } from '@/utils/orderSimulatorPdf';
 
 const activeTab = ref('builder');
@@ -15,6 +17,12 @@ const typeLabel = (value) => {
   return item ? t(item.label) : value;
 };
 const productOf = (id) => (options.value.products || []).find((row) => Number(row.id) === Number(id));
+const PRODUCT_TYPE_LABELS = {
+  material: '产品', service: '服务', package: '套餐', combination: '产品组合',
+  service_package: '服务组合', project_package: '项目套餐',
+};
+const productTypeLabel = (value) => t(PRODUCT_TYPE_LABELS[value] || '产品');
+const PICKER_TYPES = ['material', 'combination', 'service', 'service_package', 'package'];
 const localDateTime = () => {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');
@@ -30,13 +38,15 @@ const form = reactive({
   customer_phone: '',
   at: null,
   remark: '',
-  items: [{ product_id: null, qty: 1 }],
+  items: [],
 });
 const calcResult = ref(null);
 const calculating = ref(false);
 const saving = ref(false);
 const customerOptions = ref([]);
 const customerLoading = ref(false);
+const pickerVisible = ref(false);
+const pickerIndex = ref(-1);
 
 async function searchCustomers(keyword = '') {
   customerLoading.value = true;
@@ -50,7 +60,61 @@ async function searchCustomers(keyword = '') {
   } finally { customerLoading.value = false; }
 }
 
-function addItem() { form.items.push({ product_id: null, qty: 1 }); }
+// 产品选择器返回的主数据行 -> 订单模拟器商品行格式
+function adaptProductRow(row, qty = 1) {
+  const productId = Number(row?.id ?? row?.product_id);
+  if (!Number.isInteger(productId) || productId <= 0) return null;
+  const productType = row.product_type || row.item_type || 'material';
+  const code = row.code ?? row.product_code ?? '';
+  const name = row.name ?? row.product_name ?? '';
+  const unit = row.unit || '';
+  const label = `${code} ${name}`.trim();
+  return {
+    product_id: productId,
+    product_type: productType,
+    product_code: code,
+    product_name: name,
+    product_label: productType === 'service' || !unit ? label : `${label}（${unit}）`,
+    unit,
+    category: row.category || '',
+    sale_price: Number(row.sale_price ?? row.unit_price ?? 0),
+    qty: Math.max(1, Number(qty) || 1),
+  };
+}
+function itemLabel(item) {
+  if (item.product_label) return item.product_label;
+  const product = productOf(item.product_id);
+  if (product) return adaptProductRow(product)?.product_label || '';
+  return `${item.product_code || ''} ${item.product_name || ''}`.trim();
+}
+function itemPrice(item) {
+  const product = productOf(item.product_id);
+  return Number(product ? product.sale_price : (item.sale_price || 0));
+}
+
+function openProductPicker(index = -1) {
+  pickerIndex.value = index;
+  pickerVisible.value = true;
+}
+function onProductPicked(row) {
+  const adapted = adaptProductRow(row);
+  if (!adapted) {
+    ElMessage.warning(t('请选择商品'));
+    return;
+  }
+  const duplicate = form.items.some((item, index) => Number(item.product_id) === adapted.product_id
+    && index !== pickerIndex.value);
+  if (duplicate) {
+    ElMessage.warning(t('该商品已在商品明细中，请直接调整数量'));
+    return;
+  }
+  if (pickerIndex.value >= 0 && form.items[pickerIndex.value]) {
+    const current = form.items[pickerIndex.value];
+    form.items.splice(pickerIndex.value, 1, { ...adapted, qty: Number(current.qty) || 1 });
+  } else {
+    form.items.push(adapted);
+  }
+}
 function removeItem(index) { form.items.splice(index, 1); }
 
 function buildPayload() {
@@ -103,9 +167,11 @@ function resetBuilder() {
   Object.assign(form, {
     name: '', store_id: options.value.stores[0]?.id || null,
     customer_id: null, customer_name: '', customer_phone: '',
-    at: null, remark: '', items: [{ product_id: null, qty: 1 }],
+    at: null, remark: '', items: [],
   });
   calcResult.value = null;
+  pickerVisible.value = false;
+  pickerIndex.value = -1;
 }
 
 async function exportPdf(row) {
@@ -163,7 +229,7 @@ async function reuseSimulation(row) {
       customer_phone: data.customer_phone || '',
       at: data.simulated_at || null,
       remark: data.remark || '',
-      items: (data.items || []).map((item) => ({ product_id: item.product_id, qty: Number(item.qty) || 1 })),
+      items: (data.items || []).map((item) => adaptProductRow(item, item.qty)).filter(Boolean),
     });
     calcResult.value = null;
     activeTab.value = 'builder';
@@ -281,19 +347,21 @@ onMounted(async () => {
 
             <el-form-item :label="$t('商品明细')" required>
               <div class="sim-items">
-                <div v-for="(item, index) in form.items" :key="index" class="sim-item-row">
-                  <el-select v-model="item.product_id" filterable style="flex:1;min-width:260px" :placeholder="$t('选择商品（价格取主数据）')">
-                    <el-option v-for="product in options.products" :key="product.id"
-                      :label="`${product.code} ${product.name} ｜ ${money(product.sale_price)}`"
-                      :value="product.id" />
-                  </el-select>
+                <div v-if="!form.items.length" class="muted sim-empty">{{ $t('暂未添加商品') }}</div>
+                <div v-for="(item, index) in form.items" :key="item.product_id || index" class="sim-item-row">
+                  <el-tag v-if="item.product_type" class="sim-type-tag" size="small"
+                    :type="item.product_type === 'package' ? 'warning' : (item.product_type === 'service' ? 'success' : 'info')">
+                    {{ productTypeLabel(item.product_type) }}
+                  </el-tag>
+                  <SelectPopupButton class="sim-product-picker" :model-value="itemLabel(item)"
+                    :placeholder="$t('选择商品')" @click="openProductPicker(index)" />
                   <span class="sim-price">
-                    {{ $t('主数据单价') }}：{{ productOf(item.product_id) ? money(productOf(item.product_id).sale_price) : '-' }}
+                    {{ $t('主数据单价') }}：{{ money(itemPrice(item)) }}
                   </span>
                   <el-input-number v-model="item.qty" :min="1" :precision="0" style="width:120px" />
-                  <el-button text type="danger" :disabled="form.items.length <= 1" @click="removeItem(index)">{{ $t('删除') }}</el-button>
+                  <el-button text type="danger" @click="removeItem(index)">{{ $t('删除') }}</el-button>
                 </div>
-                <el-button text type="primary" @click="addItem">+ {{ $t('添加一行') }}</el-button>
+                <el-button text type="primary" @click="openProductPicker(-1)">+ {{ $t('添加商品') }}</el-button>
               </div>
             </el-form-item>
             <el-form-item>
@@ -408,6 +476,9 @@ onMounted(async () => {
       </el-tab-pane>
     </el-tabs>
 
+    <ProductPicker v-model="pickerVisible" :title="$t('选择商品')" :types="PICKER_TYPES"
+      :selected-items="form.items" @select="onProductPicked" />
+
     <el-dialog v-model="detailDialog" :title="$t('订单模拟单详情')" width="860px" top="5vh">
       <div v-loading="detailLoading">
         <template v-if="detail">
@@ -473,7 +544,10 @@ onMounted(async () => {
 .sim-result-title { font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .sim-form { max-width: 1200px; }
 .sim-items { width: 100%; }
+.sim-empty { font-size: 13px; padding: 4px 0 8px; }
 .sim-item-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+.sim-type-tag { flex: none; }
+.sim-product-picker { flex: 1; min-width: 260px; }
 .sim-price { color: var(--el-text-color-secondary); font-size: 13px; white-space: nowrap; }
 .sim-tip { margin-left: 10px; font-size: 13px; }
 .sim-summary { margin-top: 4px; }
@@ -515,7 +589,8 @@ onMounted(async () => {
     width: auto !important;
     min-width: 84px;
   }
-  .sim-item-row > .el-select { flex: 1 1 100%; min-width: 0 !important; }
+  .sim-type-tag { align-self: center; }
+  .sim-product-picker { flex: 1 1 100%; min-width: 0 !important; }
   .sim-price { flex: 1; white-space: normal; }
   .sim-tip { display: block; margin: 8px 0 0; }
   .order-simulator-page .el-button + .el-button { margin-left: 8px; }

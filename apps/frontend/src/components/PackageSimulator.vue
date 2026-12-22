@@ -8,6 +8,7 @@ import { t } from '@/i18n';
 import ProductPicker from '@/components/ProductPicker.vue';
 import SelectPopupButton from '@/components/SelectPopupButton.vue';
 import ProductSelectionPanel from '@/components/ProductSelectionPanel.vue';
+import ProductSelectionGroups from '@/components/ProductSelectionGroups.vue';
 import {
   formatProductSelectionLabel, productSelectionTypeLabel, productSelectionTypeTagType,
 } from '@/utils/productSelection';
@@ -48,15 +49,11 @@ function groupOfProduct(product) {
   return 'product';
 }
 
-function groupLines(group) {
-  return lines.value
-    .map((line, index) => ({ line, index }))
-    .filter(({ line }) => (line.group || 'product') === group);
-}
-const activeGroups = computed(() => PACKAGE_GROUPS.filter((group) => groupLines(group.key).length));
-
 function componentOf(id) {
   return componentMap.value.get(Number(id));
+}
+function lineProductType(line) {
+  return componentOf(line.component_product_id)?.product_type || line.group || 'material';
 }
 function componentLabel(id) {
   return formatProductSelectionLabel(componentOf(id));
@@ -252,26 +249,24 @@ defineExpose({ applyTemplate });
         </el-select>
       </el-form-item>
       <el-form-item :label="$t('组件清单')">
-        <ProductSelectionPanel :empty="!lines.length" @add="openPicker()">
+        <ProductSelectionPanel @add="openPicker()">
           <div class="component-lines" style="width:100%">
-            <div v-for="group in activeGroups" :key="group.key" class="pkg-group">
-              <div class="pkg-group-head">
-                <span class="pkg-group-title">{{ $t(group.label) }}</span>
-              </div>
-              <div v-for="{ line, index } in groupLines(group.key)" :key="index"
-                class="line-row product-selection-row">
-                <el-tag v-if="componentOf(line.component_product_id)" class="product-selection-type-tag" size="small"
-                  :type="productSelectionTypeTagType(componentOf(line.component_product_id).product_type)">
-                  {{ productSelectionTypeLabel(componentOf(line.component_product_id).product_type) }}
-                </el-tag>
-                <SelectPopupButton class="picker-field" :model-value="componentLabel(line.component_product_id)"
-                  :placeholder="$t('选择产品 / 服务')" @click="openPicker(index)" />
-                <el-input-number v-model="line.qty" class="line-qty" :min="1" :precision="0" :step="1" />
-                <span class="muted line-price">{{ money(lineAmount(index)) }}</span>
-                <el-button class="line-delete" type="danger" circle plain :icon="Close"
-                  :title="$t('删除')" :aria-label="$t('删除')" @click="removeLine(index)" />
-              </div>
-            </div>
+            <ProductSelectionGroups :items="lines" :get-type="lineProductType">
+              <template #item="{ item: line, index }">
+                <div class="line-row product-selection-row">
+                  <el-tag v-if="componentOf(line.component_product_id)" class="product-selection-type-tag" size="small"
+                    :type="productSelectionTypeTagType(lineProductType(line))">
+                    {{ productSelectionTypeLabel(lineProductType(line)) }}
+                  </el-tag>
+                  <SelectPopupButton class="picker-field" :model-value="componentLabel(line.component_product_id)"
+                    :placeholder="$t('选择产品 / 服务')" @click="openPicker(index)" />
+                  <el-input-number v-model="line.qty" class="line-qty" :min="1" :precision="0" :step="1" />
+                  <span class="muted line-price">{{ money(lineAmount(index)) }}</span>
+                  <el-button class="line-delete" type="danger" circle plain :icon="Close"
+                    :title="$t('删除')" :aria-label="$t('删除')" @click="removeLine(index)" />
+                </div>
+              </template>
+            </ProductSelectionGroups>
           </div>
         </ProductSelectionPanel>
       </el-form-item>
@@ -302,10 +297,6 @@ defineExpose({ applyTemplate });
 </template>
 
 <style scoped>
-.pkg-group { margin-bottom: 10px; }
-.pkg-group:last-child { margin-bottom: 0; }
-.pkg-group-head { display: flex; align-items: center; margin-bottom: 6px; }
-.pkg-group-title { font-weight: 600; font-size: 13px; color: #606266; }
 .component-lines .line-row {
   display: grid;
   grid-template-columns: 72px minmax(0, 1fr) 130px 110px 30px;

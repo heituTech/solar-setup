@@ -8,6 +8,7 @@ import ScrollTable from '@/components/ScrollTable.vue';
 import ProductPicker from '@/components/ProductPicker.vue';
 import SelectPopupButton from '@/components/SelectPopupButton.vue';
 import ProductSelectionPanel from '@/components/ProductSelectionPanel.vue';
+import ProductSelectionGroups from '@/components/ProductSelectionGroups.vue';
 import {
   formatProductSelectionLabel, productSelectionTypeLabel, productSelectionTypeTagType,
 } from '@/utils/productSelection';
@@ -391,19 +392,22 @@ onMounted(async () => {
             </el-row>
 
             <el-form-item :label="$t('商品明细')" required>
-              <ProductSelectionPanel :empty="!form.items.length" @add="openProductPicker(-1)">
-                <div v-for="(item, index) in form.items" :key="item.product_id || index"
-                  class="sim-item-row product-selection-row">
-                  <el-tag v-if="item.product_type" class="sim-type-tag product-selection-type-tag" size="small"
-                    :type="productSelectionTypeTagType(item.product_type)">
-                    {{ productSelectionTypeLabel(item.product_type) }}
-                  </el-tag>
-                  <SelectPopupButton class="sim-product-picker" :model-value="itemLabel(item)"
-                    :placeholder="$t('选择产品 / 服务')" @click="openProductPicker(index)" />
-                  <span class="sim-price" :title="itemPriceText(item)">{{ itemPriceText(item) }}</span>
-                  <el-input-number v-model="item.qty" :min="1" :precision="0" style="width:120px" />
-                  <el-button text type="danger" @click="removeItem(index)">{{ $t('删除') }}</el-button>
-                </div>
+              <ProductSelectionPanel @add="openProductPicker(-1)">
+                <ProductSelectionGroups :items="form.items">
+                  <template #item="{ item, index }">
+                    <div class="sim-item-row product-selection-row">
+                      <el-tag v-if="item.product_type" class="sim-type-tag product-selection-type-tag" size="small"
+                        :type="productSelectionTypeTagType(item.product_type)">
+                        {{ productSelectionTypeLabel(item.product_type) }}
+                      </el-tag>
+                      <SelectPopupButton class="sim-product-picker" :model-value="itemLabel(item)"
+                        :placeholder="$t('选择产品 / 服务')" @click="openProductPicker(index)" />
+                      <span class="sim-price" :title="itemPriceText(item)">{{ itemPriceText(item) }}</span>
+                      <el-input-number v-model="item.qty" :min="1" :precision="0" style="width:120px" />
+                      <el-button text type="danger" @click="removeItem(index)">{{ $t('删除') }}</el-button>
+                    </div>
+                  </template>
+                </ProductSelectionGroups>
               </ProductSelectionPanel>
             </el-form-item>
             <el-form-item>

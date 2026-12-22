@@ -31,7 +31,7 @@ const PAGE_CATALOG = [
   { code: 'page:prospects', module: 'project', name: '商机管理', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:sales', module: 'sales', name: '门店销售', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:promotions', module: 'promotions', name: '促销管理', roles: [] },
-  { code: 'page:order-simulator', module: 'order-simulator', name: '订单模拟器', roles: ['store_manager'] },
+  { code: 'page:order-simulator', module: 'order-simulator', name: '订单模拟器', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:commissions', module: 'sales', name: '提成与成交当量', roles: ['store_manager', 'store_clerk'] },
   // 项目工单与售后服务不对公司仓库开放（仓库只关心库存与发料）
   { code: 'page:projects', module: 'projects', name: '项目工单', roles: ['store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance'] },

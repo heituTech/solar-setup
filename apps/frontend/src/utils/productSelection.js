@@ -6,9 +6,26 @@ export const PRODUCT_SELECTION_TYPE_LABELS = {
   service: '服务',
   package: '套餐',
   combination: '产品组合',
-  service_package: '服务组合',
+  service_package: '服务包',
   project_package: '项目套餐',
 };
+
+// 统一分类展示顺序：产品、产品组合、服务、服务包、套餐
+export const PRODUCT_SELECTION_GROUPS = [
+  { key: 'material', label: '产品' },
+  { key: 'combination', label: '产品组合' },
+  { key: 'service', label: '服务' },
+  { key: 'service_package', label: '服务包' },
+  { key: 'package', label: '套餐' },
+];
+
+export function normalizeProductSelectionType(type) {
+  if (type === 'package' || type === 'project_package') return 'package';
+  if (type === 'service_package') return 'service_package';
+  if (type === 'combination') return 'combination';
+  if (type === 'service') return 'service';
+  return 'material';
+}
 
 export function productSelectionTypeLabel(type) {
   return t(PRODUCT_SELECTION_TYPE_LABELS[type] || '产品');

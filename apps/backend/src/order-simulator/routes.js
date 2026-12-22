@@ -5,7 +5,7 @@ const { roles } = require('../common/auth');
 const { buildOrderSimulationPdfFile } = require('./pdf');
 const service = require('./service');
 
-const allowed = roles('admin', 'store_manager');
+const allowed = roles('admin', 'store_manager', 'store_clerk');
 
 async function options(ctx) {
   ctx.body = await service.options(ctx.app.db);

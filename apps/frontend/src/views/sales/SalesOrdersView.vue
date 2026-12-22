@@ -10,6 +10,7 @@ import PhoneInput from '@/components/PhoneInput.vue';
 import ProductPicker from '@/components/ProductPicker.vue';
 import SelectPopupButton from '@/components/SelectPopupButton.vue';
 import ProductSelectionPanel from '@/components/ProductSelectionPanel.vue';
+import ProductSelectionGroups from '@/components/ProductSelectionGroups.vue';
 import {
   formatProductSelectionLabel, productSelectionTypeLabel, productSelectionTypeTagType,
 } from '@/utils/productSelection';
@@ -408,24 +409,28 @@ onMounted(async () => { await loadOptions(); });
           <span class="muted" style="margin-left:8px">{{ $t('支架、线缆、配电箱等默认不计入折算成交') }}</span>
         </el-form-item>
         <el-form-item :label="$t('产品明细')">
-          <ProductSelectionPanel :empty="!form.items.length" @add="openItemPicker(-1)">
-            <div v-for="(line, index) in form.items" :key="index">
-              <div class="line-row order-line-row product-selection-row">
-                <el-tag v-if="line.product_type" class="line-type-tag product-selection-type-tag" size="small"
-                  :type="productSelectionTypeTagType(line.product_type)">
-                  {{ lineTypeLabel(line.product_type) }}
-                </el-tag>
-                <SelectPopupButton class="line-picker" :model-value="line.product_label || ''"
-                  :placeholder="$t('选择产品 / 服务')" @click="openItemPicker(index)" />
-                <el-input-number class="line-qty" v-model="line.qty" :min="1" :precision="0" :step="1" />
-                <span class="line-unit-price">{{ money(line.unit_price) }}</span>
-                <span class="line-amount">{{ money(Number(line.qty) * Number(line.unit_price)) }}</span>
-                <el-button class="line-delete" text type="danger" @click="removeLine(index)">{{ $t('删除') }}</el-button>
-              </div>
-              <div v-if="line.show_components" class="muted order-line-components">
-                {{ $t('包含组件') }}：{{ (line.components || []).map((c) => `${c.product_name}×${Math.round(Number(c.qty) * Number(line.qty))}`).join(' / ') }}
-              </div>
-            </div>
+          <ProductSelectionPanel @add="openItemPicker(-1)">
+            <ProductSelectionGroups :items="form.items">
+              <template #item="{ item: line, index }">
+                <div>
+                  <div class="line-row order-line-row product-selection-row">
+                    <el-tag v-if="line.product_type" class="line-type-tag product-selection-type-tag" size="small"
+                      :type="productSelectionTypeTagType(line.product_type)">
+                      {{ lineTypeLabel(line.product_type) }}
+                    </el-tag>
+                    <SelectPopupButton class="line-picker" :model-value="line.product_label || ''"
+                      :placeholder="$t('选择产品 / 服务')" @click="openItemPicker(index)" />
+                    <el-input-number class="line-qty" v-model="line.qty" :min="1" :precision="0" :step="1" />
+                    <span class="line-unit-price">{{ money(line.unit_price) }}</span>
+                    <span class="line-amount">{{ money(Number(line.qty) * Number(line.unit_price)) }}</span>
+                    <el-button class="line-delete" text type="danger" @click="removeLine(index)">{{ $t('删除') }}</el-button>
+                  </div>
+                  <div v-if="line.show_components" class="muted order-line-components">
+                    {{ $t('包含组件') }}：{{ (line.components || []).map((c) => `${c.product_name}×${Math.round(Number(c.qty) * Number(line.qty))}`).join(' / ') }}
+                  </div>
+                </div>
+              </template>
+            </ProductSelectionGroups>
           </ProductSelectionPanel>
         </el-form-item>
         <el-row :gutter="12">

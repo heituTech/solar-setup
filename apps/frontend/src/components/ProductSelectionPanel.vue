@@ -113,7 +113,6 @@ const emit = defineEmits(['add']);
 :deep(.product-selection-row) {
   box-sizing: border-box;
   padding: 8px 10px;
-  margin-bottom: 8px;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 6px;
   background: #fff;

@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del } from '@/api/client';
 import { t } from '@/i18n';
 import { money } from '@/utils/format';
+import ScrollTable from '@/components/ScrollTable.vue';
 
 const activeTab = ref('list');
 const options = ref({

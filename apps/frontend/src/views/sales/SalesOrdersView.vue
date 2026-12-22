@@ -9,6 +9,10 @@ import ScrollTable from '@/components/ScrollTable.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
 import ProductPicker from '@/components/ProductPicker.vue';
 import SelectPopupButton from '@/components/SelectPopupButton.vue';
+import ProductSelectionPanel from '@/components/ProductSelectionPanel.vue';
+import {
+  formatProductSelectionLabel, productSelectionTypeLabel, productSelectionTypeTagType,
+} from '@/utils/productSelection';
 
 const auth = useAuthStore();
 const tableRef = ref(null);
@@ -131,11 +135,7 @@ function onStoreChange() {
 
 const orderTotal = computed(() => form.items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unit_price || 0), 0));
 
-const LINE_TYPE_LABELS = {
-  material: '产品', service: '服务', package: '套餐', combination: '产品组合',
-  service_package: '服务组合', project_package: '项目套餐',
-};
-function lineTypeLabel(type) { return t(LINE_TYPE_LABELS[type] || '产品'); }
+function lineTypeLabel(type) { return productSelectionTypeLabel(type); }
 
 function parseComponents(value) {
   if (!value) return [];
@@ -160,7 +160,7 @@ async function openCreate() {
   Object.assign(form, {
     prospect_id: null, customer_id: null, store_id: options.value.stores[0]?.id || null,
     customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
-    items: [{ product_id: null, qty: 1, unit_price: 0, product_label: '', product_type: '' }],
+    items: [],
     deposit_method: 'bank', remark: '', include_minor_items: false,
   });
   selectedCustomer.value = null;
@@ -168,25 +168,28 @@ async function openCreate() {
   await loadProspects();
 }
 
-function addLine() { form.items.push({ product_id: null, qty: 1, unit_price: 0, product_label: '', product_type: '' }); }
 function removeLine(index) { form.items.splice(index, 1); }
 
-function openItemPicker(index) {
+function openItemPicker(index = -1) {
   itemPickerIndex.value = index;
   itemPickerVisible.value = true;
 }
 
 // 选中产品/服务/产品组合/套餐：组合与套餐展开组件用于明细展示，价格与后端一致取产品售价
 async function chooseProduct(row) {
-  const line = form.items[itemPickerIndex.value];
-  if (!line) return;
+  let index = itemPickerIndex.value;
+  if (index < 0 || !form.items[index]) {
+    form.items.push({ product_id: null, qty: 1, unit_price: 0, product_label: '', product_type: '' });
+    index = form.items.length - 1;
+  }
+  const line = form.items[index];
   line.product_id = row.id;
   line.product_type = row.product_type || 'material';
   line.category = row.category || '';
   line.unit_price = Number(row.sale_price || 0);
-  line.product_label = line.product_type === 'service'
-    ? `${row.code || ''} ${row.name || ''}`.trim()
-    : `${row.code || ''} ${row.name || ''}（${row.unit || ''}）`.trim();
+  line.product_label = formatProductSelectionLabel({
+    code: row.code, name: row.name, unit: row.unit, product_type: line.product_type,
+  });
   line.show_components = ['package', 'combination'].includes(line.product_type);
   line.components = [];
   if (!line.show_components) return;
@@ -194,7 +197,9 @@ async function chooseProduct(row) {
     if (line.product_type === 'package') {
       const expanded = await get(`/pdm/packages/${row.id}/expand?qty=1`);
       line.components = expanded.components || [];
-      line.product_label = `${row.code || ''} ${expanded.name || row.name}（${row.unit || ''}）`.trim();
+      line.product_label = formatProductSelectionLabel({
+        code: row.code, name: expanded.name || row.name, unit: row.unit, product_type: line.product_type,
+      });
     } else {
       const detail = await get(`/pdm/products/${row.id}`);
       line.components = (detail.components || []).map((item) => ({
@@ -403,26 +408,25 @@ onMounted(async () => { await loadOptions(); });
           <span class="muted" style="margin-left:8px">{{ $t('支架、线缆、配电箱等默认不计入折算成交') }}</span>
         </el-form-item>
         <el-form-item :label="$t('产品明细')">
-          <div style="width:100%">
-            <div v-for="(line, index) in form.items" :key="index" style="margin-bottom:8px">
-              <div class="line-row order-line-row">
-                <el-tag v-if="line.product_type" class="line-type-tag" size="small"
-                  :type="line.product_type === 'package' ? 'warning' : (line.product_type === 'service' ? 'success' : 'info')">
+          <ProductSelectionPanel :empty="!form.items.length" @add="openItemPicker(-1)">
+            <div v-for="(line, index) in form.items" :key="index">
+              <div class="line-row order-line-row product-selection-row">
+                <el-tag v-if="line.product_type" class="line-type-tag product-selection-type-tag" size="small"
+                  :type="productSelectionTypeTagType(line.product_type)">
                   {{ lineTypeLabel(line.product_type) }}
                 </el-tag>
                 <SelectPopupButton class="line-picker" :model-value="line.product_label || ''"
-                  :placeholder="$t('选择产品 / 产品组合')" @click="openItemPicker(index)" />
+                  :placeholder="$t('选择产品 / 服务')" @click="openItemPicker(index)" />
                 <el-input-number class="line-qty" v-model="line.qty" :min="1" :precision="0" :step="1" />
                 <span class="line-unit-price">{{ money(line.unit_price) }}</span>
                 <span class="line-amount">{{ money(Number(line.qty) * Number(line.unit_price)) }}</span>
                 <el-button class="line-delete" text type="danger" @click="removeLine(index)">{{ $t('删除') }}</el-button>
               </div>
-              <div v-if="line.show_components" class="muted" style="margin-top:4px">
+              <div v-if="line.show_components" class="muted order-line-components">
                 {{ $t('包含组件') }}：{{ (line.components || []).map((c) => `${c.product_name}×${Math.round(Number(c.qty) * Number(line.qty))}`).join(' / ') }}
               </div>
             </div>
-            <el-button text type="primary" @click="addLine">+ {{ $t('添加一行') }}</el-button>
-          </div>
+          </ProductSelectionPanel>
         </el-form-item>
         <el-row :gutter="12">
           <el-col :xs="24" :sm="12" :lg="8">
@@ -464,7 +468,7 @@ onMounted(async () => { await loadOptions(); });
       </ScrollTable>
     </el-dialog>
 
-    <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品 / 产品组合')"
+    <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品和服务')"
       :types="['material', 'combination', 'service']" service-usage="retail"
       :selected-items="form.items" @select="chooseProduct" />
 
@@ -517,6 +521,7 @@ onMounted(async () => { await loadOptions(); });
 .order-line-row { display: flex; gap: 8px; align-items: center; }
 .order-line-row .line-type-tag { flex: none; }
 .order-line-row .line-picker { flex: 1; min-width: 0; }
+.order-line-components { margin: 4px 0 8px; }
 .order-line-row .line-qty { width: 120px; flex: none; }
 .order-line-row .line-unit-price { width: 140px; text-align: right; flex: none; white-space: nowrap; }
 .order-line-row .line-amount { width: 110px; text-align: right; flex: none; white-space: nowrap; }

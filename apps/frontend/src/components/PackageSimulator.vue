@@ -7,6 +7,10 @@ import { money } from '@/utils/format';
 import { t } from '@/i18n';
 import ProductPicker from '@/components/ProductPicker.vue';
 import SelectPopupButton from '@/components/SelectPopupButton.vue';
+import ProductSelectionPanel from '@/components/ProductSelectionPanel.vue';
+import {
+  formatProductSelectionLabel, productSelectionTypeLabel, productSelectionTypeTagType,
+} from '@/utils/productSelection';
 
 // 套餐模拟器：产品主数据与项目订单共用，支持产品、产品组合、服务、服务组合
 const PACKAGE_GROUPS = [
@@ -15,12 +19,7 @@ const PACKAGE_GROUPS = [
   { key: 'service', label: '服务' },
   { key: 'service_package', label: '服务组合' },
 ];
-const GROUP_TYPES = {
-  product: ['material'],
-  combination: ['combination'],
-  service: ['service'],
-  service_package: ['service_package'],
-};
+const PICKER_TYPES = ['material', 'combination', 'service', 'service_package'];
 
 const props = defineProps({
   options: { type: Object, default: () => ({ products: [], product_categories: [] }) },
@@ -54,15 +53,13 @@ function groupLines(group) {
     .map((line, index) => ({ line, index }))
     .filter(({ line }) => (line.group || 'product') === group);
 }
+const activeGroups = computed(() => PACKAGE_GROUPS.filter((group) => groupLines(group.key).length));
 
+function componentOf(id) {
+  return componentMap.value.get(Number(id));
+}
 function componentLabel(id) {
-  const product = componentMap.value.get(Number(id));
-  if (!product) return '';
-  let prefix = '';
-  if (product.product_type === 'combination') prefix = `【${t('产品组合')}】`;
-  else if (product.product_type === 'service_package') prefix = `【${t('服务组合')}】`;
-  if (product.product_type === 'service') return `${prefix}${product.code} ${product.name}`;
-  return `${prefix}${product.code} ${product.name}（${product.unit}）`;
+  return formatProductSelectionLabel(componentOf(id));
 }
 
 // 套餐模拟器实时预览：比例服务项按当前套餐内光伏板/逆变器/电池金额动态计算
@@ -136,19 +133,13 @@ const margin = computed(() => {
 
 // 组件选择
 const pickerVisible = ref(false);
-const pickerGroup = ref('product');
 const pickerIndex = ref(-1);
-const pickerTypes = computed(() => GROUP_TYPES[pickerGroup.value] || ['material']);
-const pickerTitle = computed(() => {
-  const group = PACKAGE_GROUPS.find((item) => item.key === pickerGroup.value);
-  return t(`选择${group?.label || '组件'}`);
-});
+const pickerTitle = computed(() => t('选择产品和服务'));
 const pickerSelectedItems = computed(() => lines.value
-  .map((line) => componentMap.value.get(Number(line.component_product_id)))
+  .map((line) => componentOf(line.component_product_id))
   .filter(Boolean));
 
-function openPicker(group, index = -1) {
-  pickerGroup.value = group;
+function openPicker(index = -1) {
   pickerIndex.value = index;
   pickerVisible.value = true;
 }
@@ -261,22 +252,28 @@ defineExpose({ applyTemplate });
         </el-select>
       </el-form-item>
       <el-form-item :label="$t('组件清单')">
-        <div class="component-lines" style="width:100%">
-          <div v-for="group in PACKAGE_GROUPS" :key="group.key" class="pkg-group">
-            <div class="pkg-group-head">
-              <span class="pkg-group-title">{{ $t(group.label) }}</span>
-              <el-button text type="primary" size="small" @click="openPicker(group.key)">+ {{ $t(group.label) }}</el-button>
-            </div>
-            <div v-for="{ line, index } in groupLines(group.key)" :key="index" class="line-row">
-              <SelectPopupButton class="picker-field" :model-value="componentLabel(line.component_product_id)"
-                :placeholder="$t('选择组件')" @click="openPicker(line.group || group.key, index)" />
-              <el-input-number v-model="line.qty" class="line-qty" :min="1" :precision="0" :step="1" />
-              <span class="muted line-price">{{ money(lineAmount(index)) }}</span>
-              <el-button class="line-delete" type="danger" circle plain :icon="Close"
-                :title="$t('删除')" :aria-label="$t('删除')" @click="removeLine(index)" />
+        <ProductSelectionPanel :empty="!lines.length" @add="openPicker()">
+          <div class="component-lines" style="width:100%">
+            <div v-for="group in activeGroups" :key="group.key" class="pkg-group">
+              <div class="pkg-group-head">
+                <span class="pkg-group-title">{{ $t(group.label) }}</span>
+              </div>
+              <div v-for="{ line, index } in groupLines(group.key)" :key="index"
+                class="line-row product-selection-row">
+                <el-tag v-if="componentOf(line.component_product_id)" class="product-selection-type-tag" size="small"
+                  :type="productSelectionTypeTagType(componentOf(line.component_product_id).product_type)">
+                  {{ productSelectionTypeLabel(componentOf(line.component_product_id).product_type) }}
+                </el-tag>
+                <SelectPopupButton class="picker-field" :model-value="componentLabel(line.component_product_id)"
+                  :placeholder="$t('选择产品 / 服务')" @click="openPicker(index)" />
+                <el-input-number v-model="line.qty" class="line-qty" :min="1" :precision="0" :step="1" />
+                <span class="muted line-price">{{ money(lineAmount(index)) }}</span>
+                <el-button class="line-delete" type="danger" circle plain :icon="Close"
+                  :title="$t('删除')" :aria-label="$t('删除')" @click="removeLine(index)" />
+              </div>
             </div>
           </div>
-        </div>
+        </ProductSelectionPanel>
       </el-form-item>
       <el-row :gutter="12">
         <el-col :xs="24" :sm="12" :lg="showCost ? 8 : 24">
@@ -299,31 +296,42 @@ defineExpose({ applyTemplate });
         {{ $t('套餐售价与成本由组件价格自动汇总；比例服务项按套餐内光伏板、逆变器、电池金额计算') }}
       </div>
     </el-form>
-    <ProductPicker v-model="pickerVisible" :title="pickerTitle" :types="pickerTypes"
+    <ProductPicker v-model="pickerVisible" :title="pickerTitle" :types="PICKER_TYPES"
       service-usage="package" :selected-items="pickerSelectedItems" @select="onPickerSelect" />
   </div>
 </template>
 
 <style scoped>
 .pkg-group { margin-bottom: 10px; }
-.pkg-group-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.pkg-group:last-child { margin-bottom: 0; }
+.pkg-group-head { display: flex; align-items: center; margin-bottom: 6px; }
 .pkg-group-title { font-weight: 600; font-size: 13px; color: #606266; }
-.component-lines .line-row { display: grid; grid-template-columns: minmax(0, 1fr) 130px 110px 30px; gap: 8px; margin-bottom: 8px; align-items: center; }
+.component-lines .line-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) 130px 110px 30px;
+  gap: 8px;
+  align-items: center;
+}
 .picker-field { width: 100%; min-width: 0; cursor: pointer; }
-.picker-field :deep(.el-input__wrapper),
-.picker-field :deep(.el-input__inner) { cursor: pointer; }
 .component-lines .line-qty { width: 130px; }
 .component-lines .line-price { width: 110px; text-align: right; }
 .component-lines .line-delete { width: 30px; height: 30px; min-height: 30px; padding: 0; margin: 0; justify-self: end; }
 .package-pricing-note { margin-left: 110px; }
 
 @media (max-width: 768px) {
-  /* 手机端：选择弹出框按钮占满第一行，第二行展示数量、金额、删除 */
-  .component-lines .line-row { grid-template-columns: 96px minmax(0, 1fr) 36px; }
-  .component-lines .picker-field { grid-column: 1 / -1; }
-  .component-lines .line-qty { grid-column: 1; grid-row: 2; width: 96px !important; }
-  .component-lines .line-price { grid-column: 2; grid-row: 2; width: auto !important; text-align: right !important; }
-  .component-lines .line-delete { grid-column: 3; grid-row: 2; }
+  /* 手机端：选择弹出框按钮占满第一行，第二行展示类型、数量、金额、删除 */
+  .component-lines .line-row {
+    grid-template-columns: 72px 96px minmax(0, 1fr) 36px;
+    grid-template-areas:
+      'picker picker picker picker'
+      'tag qty price delete';
+    row-gap: 6px;
+  }
+  .component-lines .picker-field { grid-area: picker; grid-column: 1 / -1; }
+  .component-lines .product-selection-type-tag { grid-area: tag; justify-self: start; }
+  .component-lines .line-qty { grid-area: qty; width: 96px !important; }
+  .component-lines .line-price { grid-area: price; width: auto !important; text-align: right !important; }
+  .component-lines .line-delete { grid-area: delete; }
   .package-pricing-note { margin-left: 0; }
 }
 </style>

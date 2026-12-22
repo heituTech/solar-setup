@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { ArrowDown, Close } from '@element-plus/icons-vue';
+import { Close } from '@element-plus/icons-vue';
 import { get, post, patch, put, del } from '@/api/client';
 import { money } from '@/utils/format';
 import { salePriceByMargin, DEFAULT_GROSS_MARGIN } from '@/utils/pricing';
@@ -13,6 +13,7 @@ import { useAuthStore } from '@/stores/auth';
 import ScrollTable from '@/components/ScrollTable.vue';
 import PackageSimulator from '@/components/PackageSimulator.vue';
 import ProductPicker from '@/components/ProductPicker.vue';
+import SelectPopupButton from '@/components/SelectPopupButton.vue';
 
 const auth = useAuthStore();
 // 产品主数据维护仅系统管理员；店长/店员只读查看，且接口层已对非管理员隐藏成本
@@ -1291,8 +1292,9 @@ onMounted(loadOptions);
         <el-form-item :label="$t('组合成员')">
           <div class="component-lines" style="width:100%">
             <div v-for="(line, index) in comboLines" :key="index" class="line-row">
-              <el-input class="picker-field" :model-value="line.component_product_id ? componentLabel(line.component_product_id) : ''"
-                :placeholder="$t('选择组件')" :suffix-icon="ArrowDown" readonly @click="openPicker('combo', index)" />
+              <SelectPopupButton class="picker-field"
+                :model-value="line.component_product_id ? componentLabel(line.component_product_id) : ''"
+                :placeholder="$t('选择组件')" @click="openPicker('combo', index)" />
               <el-input-number v-model="line.qty" class="line-qty" :min="1" :precision="0" :step="1" />
               <span class="muted line-price">
                 {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
@@ -1738,11 +1740,11 @@ onMounted(loadOptions);
   .picker-footer { flex-direction: column; align-items: stretch; }
   .picker-actions { width: 100%; margin-left: 0; }
   .picker-actions .el-button { flex: 1; min-height: 40px; margin: 0; }
-  .component-lines .line-row { grid-template-columns: 110px minmax(0, 1fr) 30px; }
+  .component-lines .line-row { grid-template-columns: 96px minmax(0, 1fr) 36px; }
   .component-lines .picker-field { grid-column: 1 / -1; }
-  .component-lines .line-qty { width: 110px !important; }
-  .component-lines .line-price { width: auto !important; text-align: right !important; }
-  .component-lines .line-delete { grid-column: 3; }
+  .component-lines .line-qty { grid-column: 1; grid-row: 2; width: 96px !important; }
+  .component-lines .line-price { grid-column: 2; grid-row: 2; width: auto !important; text-align: right !important; }
+  .component-lines .line-delete { grid-column: 3; grid-row: 2; }
   .package-pricing-note { margin-left: 0; }
   .service-pkg-preview { margin-left: 0; }
   .service-pkg-price-title { margin-left: 0; }

@@ -8,6 +8,7 @@ import { money, ORDER_STATUS } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
 import ProductPicker from '@/components/ProductPicker.vue';
+import SelectPopupButton from '@/components/SelectPopupButton.vue';
 
 const auth = useAuthStore();
 const tableRef = ref(null);
@@ -50,14 +51,32 @@ function openCustomerPicker() {
 
 function searchCustomers() { customerTableRef.value?.reload(); }
 
+function bindExistingCustomer(customer) {
+  selectedCustomer.value = {
+    id: customer.id,
+    code: customer.code || '',
+    name: customer.name || '',
+    phone: customer.phone || '',
+    address: customer.address || '',
+  };
+  form.customer_id = customer.id;
+  form.customer_name = customer.name || '';
+  form.customer_phone = customer.phone || '';
+  if (customer.address) form.customer_address = customer.address;
+}
+
 function pickCustomer(row) {
   if (form.prospect_id) return;
-  selectedCustomer.value = row;
-  form.customer_id = row.id;
-  form.customer_name = row.name || '';
-  form.customer_phone = row.phone || '';
-  form.customer_address = row.address || '';
+  bindExistingCustomer(row);
   customerDialog.value = false;
+}
+
+async function checkCustomerDuplicate() {
+  const params = new URLSearchParams();
+  if (String(form.customer_name || '').trim()) params.set('name', String(form.customer_name).trim());
+  if (String(form.customer_phone || '').trim()) params.set('phone', String(form.customer_phone).trim());
+  if (form.store_id) params.set('store_id', form.store_id);
+  return get(`/project/customers/check-duplicate?${params.toString()}`);
 }
 
 function clearCustomer() {
@@ -195,27 +214,52 @@ async function submit() {
   const items = form.items.filter((item) => item.product_id && Number(item.qty) > 0)
     .map((item) => ({ product_id: item.product_id, qty: item.qty, unit_price: item.unit_price }));
   if (!items.length) return ElMessage.warning(t('请至少选择一项产品或产品组合'));
-  // 零售单必须关联客户档案：未选择时强制提醒，并询问是否新建客户（已绑定商机时由商机客户档案兜底）
+  // 零售单必须关联客户档案：未选择时先做客户档案查重，重复则绑定已有客户，未重复再确认是否新建客户（已绑定商机时由商机客户档案兜底）
   if (!form.customer_id && !form.prospect_id) {
     const customerName = String(form.customer_name || '').trim();
     if (!customerName) {
       ElMessage.warning(t('请先关联客户档案，或填写客户姓名以便新建客户'));
       return;
     }
+    let duplicate = null;
     try {
-      await ElMessageBox.confirm(
-        t('该零售订单尚未关联客户档案。是否用「{name}」新建客户并关联到订单？', { name: customerName }),
-        t('请关联客户'),
-        {
-          confirmButtonText: t('新建客户并关联'),
-          cancelButtonText: t('返回选择已有客户'),
-          distinguishCancelAndClose: true,
-          type: 'warning',
-        },
-      );
-    } catch (action) {
-      if (action === 'cancel') ElMessage.info(t('请从客户下拉中选择已有客户'));
-      return;
+      const result = await checkCustomerDuplicate();
+      duplicate = result?.matched ? result.customer : null;
+    } catch {
+      duplicate = null;
+    }
+    if (duplicate) {
+      const duplicateLabel = `${duplicate.code || ''} ${duplicate.name || ''}${duplicate.phone ? `（${duplicate.phone}）` : ''}`.trim();
+      try {
+        await ElMessageBox.confirm(
+          t('发现已存在客户档案「{customer}」，是否将该订单直接绑定到已有客户？', { customer: duplicateLabel }),
+          t('客户档案重复'),
+          {
+            confirmButtonText: t('绑定已有客户'),
+            cancelButtonText: t('返回修改'),
+            distinguishCancelAndClose: true,
+            type: 'warning',
+          },
+        );
+      } catch {
+        return;
+      }
+      bindExistingCustomer(duplicate);
+    } else {
+      try {
+        await ElMessageBox.confirm(
+          t('该零售订单尚未关联客户档案，且未查到重复客户。是否用「{name}」新建客户档案并关联到订单？', { name: customerName }),
+          t('请关联客户'),
+          {
+            confirmButtonText: t('新建客户并关联'),
+            cancelButtonText: t('返回修改'),
+            distinguishCancelAndClose: true,
+            type: 'warning',
+          },
+        );
+      } catch {
+        return;
+      }
     }
   }
   saving.value = true;
@@ -333,12 +377,9 @@ onMounted(async () => { await loadOptions(); });
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('客户档案')">
-          <div style="display:flex;gap:8px;width:100%">
-            <el-input :model-value="selectedCustomerLabel" readonly
-              :placeholder="form.prospect_id ? $t('客户档案随商机自动关联') : $t('选择已有客户档案（也可留空手动填写）')" />
-            <el-button :disabled="!!form.prospect_id" @click="openCustomerPicker">{{ $t('选择客户') }}</el-button>
-            <el-button v-if="form.customer_id && !form.prospect_id" @click="clearCustomer">{{ $t('清除') }}</el-button>
-          </div>
+          <SelectPopupButton :model-value="selectedCustomerLabel"
+            :placeholder="form.prospect_id ? $t('客户档案随商机自动关联') : $t('选择已有客户档案（也可留空手动填写）')"
+            :disabled="!!form.prospect_id" clearable @click="openCustomerPicker" @clear="clearCustomer" />
         </el-form-item>
         <el-row :gutter="12">
           <el-col :xs="24" :sm="12" :lg="8">
@@ -364,16 +405,17 @@ onMounted(async () => { await loadOptions(); });
         <el-form-item :label="$t('产品明细')">
           <div style="width:100%">
             <div v-for="(line, index) in form.items" :key="index" style="margin-bottom:8px">
-              <div class="line-row" style="display:flex;gap:8px;align-items:center">
-                <el-tag v-if="line.product_type" size="small"
-                  :type="line.product_type === 'package' ? 'warning' : (line.product_type === 'service' ? 'success' : 'info')"
-                  style="flex:none">{{ lineTypeLabel(line.product_type) }}</el-tag>
-                <el-input :model-value="line.product_label || ''" readonly :placeholder="$t('选择产品 / 产品组合')"
-                  style="flex:1;cursor:pointer" @click="openItemPicker(index)" />
-                <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:120px" />
-                <span style="width:140px;text-align:right">{{ money(line.unit_price) }}</span>
-                <span style="width:110px;text-align:right">{{ money(Number(line.qty) * Number(line.unit_price)) }}</span>
-                <el-button text type="danger" @click="removeLine(index)">{{ $t('删除') }}</el-button>
+              <div class="line-row order-line-row">
+                <el-tag v-if="line.product_type" class="line-type-tag" size="small"
+                  :type="line.product_type === 'package' ? 'warning' : (line.product_type === 'service' ? 'success' : 'info')">
+                  {{ lineTypeLabel(line.product_type) }}
+                </el-tag>
+                <SelectPopupButton class="line-picker" :model-value="line.product_label || ''"
+                  :placeholder="$t('选择产品 / 产品组合')" @click="openItemPicker(index)" />
+                <el-input-number class="line-qty" v-model="line.qty" :min="1" :precision="0" :step="1" />
+                <span class="line-unit-price">{{ money(line.unit_price) }}</span>
+                <span class="line-amount">{{ money(Number(line.qty) * Number(line.unit_price)) }}</span>
+                <el-button class="line-delete" text type="danger" @click="removeLine(index)">{{ $t('删除') }}</el-button>
               </div>
               <div v-if="line.show_components" class="muted" style="margin-top:4px">
                 {{ $t('包含组件') }}：{{ (line.components || []).map((c) => `${c.product_name}×${Math.round(Number(c.qty) * Number(line.qty))}`).join(' / ') }}
@@ -461,3 +503,24 @@ onMounted(async () => { await loadOptions(); });
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.order-line-row { display: flex; gap: 8px; align-items: center; }
+.order-line-row .line-type-tag { flex: none; }
+.order-line-row .line-picker { flex: 1; min-width: 0; }
+.order-line-row .line-qty { width: 120px; flex: none; }
+.order-line-row .line-unit-price { width: 140px; text-align: right; flex: none; white-space: nowrap; }
+.order-line-row .line-amount { width: 110px; text-align: right; flex: none; white-space: nowrap; }
+.order-line-row .line-delete { flex: none; }
+
+@media (max-width: 768px) {
+  /* 手机端：选择弹出框按钮独占第一行，第二行放类型标签、数量、金额、删除，避免价格重复与挤压 */
+  .order-line-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .order-line-row .line-picker { order: 1; flex: 0 0 100%; width: 100%; }
+  .order-line-row .line-type-tag { order: 2; flex: none; }
+  .order-line-row .line-qty { order: 3; width: 96px !important; flex: none; }
+  .order-line-row .line-unit-price { display: none; }
+  .order-line-row .line-amount { order: 4; flex: 1; min-width: 0; width: auto; text-align: right !important; }
+  .order-line-row .line-delete { order: 5; flex: none; margin-left: 0; }
+}
+</style>

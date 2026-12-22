@@ -1654,16 +1654,15 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
               <span style="width:120px;text-align:right">{{ $t('金额') }}</span>
               <span style="width:44px"></span>
             </div>
-            <div v-for="(pkg, index) in quoteForm.packages" :key="pkg.project_package_id" class="line-row"
-              style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
-              <div style="flex:1;min-width:0">
+            <div v-for="(pkg, index) in quoteForm.packages" :key="pkg.project_package_id" class="line-row quote-line-row">
+              <div class="quote-line-info">
                 <div>{{ pkg.package_no ? `${pkg.package_no} ` : '' }}{{ pkg.name }}</div>
                 <div class="muted">{{ pkg.spec || '-' }}</div>
               </div>
-              <el-input-number v-model="pkg.qty" :min="1" :precision="0" :step="1" style="width:130px" />
-              <span style="width:110px;text-align:right">{{ money(pkg.unit_price) }}</span>
-              <span style="width:120px;text-align:right">{{ money(packageAmount(pkg)) }}</span>
-              <el-button text type="danger" style="width:44px" @click="quoteForm.packages.splice(index, 1)">{{ $t('删除') }}</el-button>
+              <el-input-number class="quote-line-qty" v-model="pkg.qty" :min="1" :precision="0" :step="1" />
+              <span class="quote-line-unit-price">{{ money(pkg.unit_price) }}</span>
+              <span class="quote-line-amount">{{ money(packageAmount(pkg)) }}</span>
+              <el-button class="quote-line-delete" text type="danger" @click="quoteForm.packages.splice(index, 1)">{{ $t('删除') }}</el-button>
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
               <el-button text type="primary" @click="openProjectPackageCreate">+ {{ $t('增加套餐') }}</el-button>
@@ -1746,12 +1745,12 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
     </el-dialog>
 
     <el-dialog v-model="issueDialog" :title="$t('新建领料单')" width="680px">
-      <div v-for="(line, index) in issueForm.items" :key="index" class="line-row" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
-        <el-select v-model="line.product_id" :placeholder="$t('选择产品')" style="flex:1">
+      <div v-for="(line, index) in issueForm.items" :key="index" class="line-row issue-line-row">
+        <el-select class="issue-line-product" v-model="line.product_id" :placeholder="$t('选择产品')">
           <el-option v-for="product in materialProducts" :key="product.id" :value="product.id" :label="`${product.code} ${product.name}（${product.unit}）`" />
         </el-select>
-        <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:130px" />
-        <el-button text type="danger" @click="issueForm.items.splice(index, 1)">{{ $t('删除') }}</el-button>
+        <el-input-number class="issue-line-qty" v-model="line.qty" :min="1" :precision="0" :step="1" />
+        <el-button class="issue-line-delete" text type="danger" @click="issueForm.items.splice(index, 1)">{{ $t('删除') }}</el-button>
       </div>
       <el-button text type="primary" @click="issueForm.items.push({ product_id: null, qty: 1 })">+ {{ $t('添加产品') }}</el-button>
       <el-form label-width="70px" class="mt12">
@@ -1764,10 +1763,10 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
     </el-dialog>
 
     <el-dialog v-model="returnDialog" :title="$t('余料退回')" width="560px">
-      <div v-for="line in returnForm.items" :key="line.product_id" class="line-row" style="display:flex;gap:10px;align-items:center;margin-bottom:8px">
-        <span style="flex:1">{{ line.product_name }}</span>
-        <span class="muted">{{ $t('已领') }} {{ line.max }}</span>
-        <el-input-number v-model="line.qty" :min="0" :max="Math.floor(Number(line.max) || 0)" :precision="0" :step="1" style="width:130px" />
+      <div v-for="line in returnForm.items" :key="line.product_id" class="line-row return-line-row">
+        <span class="return-line-name">{{ line.product_name }}</span>
+        <span class="muted return-line-issued">{{ $t('已领') }} {{ line.max }}</span>
+        <el-input-number class="return-line-qty" v-model="line.qty" :min="0" :max="Math.floor(Number(line.max) || 0)" :precision="0" :step="1" />
       </div>
       <el-form label-width="70px"><el-form-item :label="$t('备注')"><el-input v-model="returnForm.remark" /></el-form-item></el-form>
       <template #footer>
@@ -1794,4 +1793,36 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
 .stage-blockers { font-size: 12px; line-height: 1.4; }
 .stage-meta { font-size: 11px; }
 .stage-arrow { padding: 0 8px; color: var(--el-text-color-placeholder); }
+
+/* 报价套餐行与领料/退料行：PC 单行展示，手机端重排为两行避免挤压 */
+.quote-line-row { display: flex; gap: 8px; margin-bottom: 8px; align-items: center; }
+.quote-line-info { flex: 1; min-width: 0; }
+.quote-line-qty { width: 130px; flex: none; }
+.quote-line-unit-price { width: 110px; text-align: right; flex: none; white-space: nowrap; }
+.quote-line-amount { width: 120px; text-align: right; flex: none; white-space: nowrap; }
+.quote-line-delete { width: 44px; flex: none; margin-left: 0; padding: 0; }
+.issue-line-row { display: flex; gap: 8px; margin-bottom: 8px; align-items: center; }
+.issue-line-product { flex: 1; min-width: 0; }
+.issue-line-qty { width: 130px; flex: none; }
+.issue-line-delete { flex: none; margin-left: 0; }
+.return-line-row { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+.return-line-name { flex: 1; min-width: 0; }
+.return-line-qty { width: 130px; flex: none; }
+
+@media (max-width: 768px) {
+  .quote-line-row { flex-wrap: wrap; }
+  .quote-line-info { flex: 0 0 100%; order: 1; }
+  .quote-line-qty { order: 2; width: 96px !important; }
+  .quote-line-unit-price { display: none; }
+  .quote-line-amount { order: 3; flex: 1; min-width: 0; width: auto; text-align: right !important; }
+  .quote-line-delete { order: 4; width: auto; }
+  .issue-line-row { flex-wrap: wrap; }
+  .issue-line-product { flex: 0 0 100%; order: 1; width: 100%; }
+  .issue-line-qty { order: 2; width: 96px !important; }
+  .issue-line-delete { order: 3; margin-left: auto; }
+  .return-line-row { flex-wrap: wrap; }
+  .return-line-name { flex: 0 0 100%; order: 1; }
+  .return-line-issued { order: 2; }
+  .return-line-qty { order: 3; width: 96px !important; margin-left: auto; }
+}
 </style>

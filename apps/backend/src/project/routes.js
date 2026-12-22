@@ -152,6 +152,10 @@ async function listCustomers(ctx) {
   ctx.body = await projectService.listCustomers(ctx.app.db, ctx.query, ctx.state.user);
 }
 
+async function checkCustomerDuplicates(ctx) {
+  ctx.body = await projectService.checkCustomerDuplicates(ctx.app.db, ctx.query, ctx.state.user);
+}
+
 async function listProspectLevels(ctx) {
   ctx.body = await projectService.listProspectLevels(ctx.app.db, ctx.query);
 }
@@ -1013,6 +1017,7 @@ async function dashboard(ctx) {
 
 function mount(router, app) {
   router.get('/pv/api/erp/project/customers', app.auth, storeTeam, listCustomers);
+  router.get('/pv/api/erp/project/customers/check-duplicate', app.auth, storeTeam, checkCustomerDuplicates);
   router.get('/pv/api/erp/project/customers/:id/orders', app.auth, storeTeam, customerOrders);
   router.post('/pv/api/erp/project/customers', app.auth, storeTeam, createCustomer);
   router.patch('/pv/api/erp/project/customers/:id', app.auth, storeTeam, updateCustomer);

@@ -1,11 +1,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { ArrowDown, Close } from '@element-plus/icons-vue';
+import { Close } from '@element-plus/icons-vue';
 import { get, post } from '@/api/client';
 import { money } from '@/utils/format';
 import { t } from '@/i18n';
 import ProductPicker from '@/components/ProductPicker.vue';
+import SelectPopupButton from '@/components/SelectPopupButton.vue';
 
 // 套餐模拟器：产品主数据与项目订单共用，支持产品、产品组合、服务、服务组合
 const PACKAGE_GROUPS = [
@@ -266,9 +267,8 @@ defineExpose({ applyTemplate });
               <el-button text type="primary" size="small" @click="openPicker(group.key)">+ {{ $t(group.label) }}</el-button>
             </div>
             <div v-for="{ line, index } in groupLines(group.key)" :key="index" class="line-row">
-              <el-input class="picker-field" :model-value="componentLabel(line.component_product_id)"
-                :placeholder="$t('选择组件')" :suffix-icon="ArrowDown" readonly
-                @click="openPicker(line.group || group.key, index)" />
+              <SelectPopupButton class="picker-field" :model-value="componentLabel(line.component_product_id)"
+                :placeholder="$t('选择组件')" @click="openPicker(line.group || group.key, index)" />
               <el-input-number v-model="line.qty" class="line-qty" :min="1" :precision="0" :step="1" />
               <span class="muted line-price">{{ money(lineAmount(index)) }}</span>
               <el-button class="line-delete" type="danger" circle plain :icon="Close"
@@ -313,11 +313,12 @@ defineExpose({ applyTemplate });
 .package-pricing-note { margin-left: 110px; }
 
 @media (max-width: 768px) {
-  .component-lines .line-row { grid-template-columns: 110px minmax(0, 1fr) 30px; }
+  /* 手机端：选择弹出框按钮占满第一行，第二行展示数量、金额、删除 */
+  .component-lines .line-row { grid-template-columns: 96px minmax(0, 1fr) 36px; }
   .component-lines .picker-field { grid-column: 1 / -1; }
-  .component-lines .line-qty { width: 110px !important; }
-  .component-lines .line-price { width: auto !important; text-align: right !important; }
-  .component-lines .line-delete { grid-column: 3; }
+  .component-lines .line-qty { grid-column: 1; grid-row: 2; width: 96px !important; }
+  .component-lines .line-price { grid-column: 2; grid-row: 2; width: auto !important; text-align: right !important; }
+  .component-lines .line-delete { grid-column: 3; grid-row: 2; }
   .package-pricing-note { margin-left: 0; }
 }
 </style>

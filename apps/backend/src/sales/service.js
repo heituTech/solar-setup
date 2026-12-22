@@ -229,9 +229,17 @@ async function createOrder(db, payload, user) {
       if (!customers.length) badRequest('customer_not_found');
       customerSnapshot = customers[0];
     } else {
-      // 零售订单可不选客户档案：填写姓名则自动建档，姓名/电话均可留空
+      // 未选择客户档案时先按手机号/姓名查重：命中已有档案直接绑定，未命中再为手动填写的姓名新建档案
       const manualName = str(payload.customer_name, { max: 120 });
-      if (manualName) {
+      const existingCustomer = await projectService.findCustomerDuplicate(conn, {
+        store_id: storeId,
+        name: manualName,
+        phone: payload.customer_phone,
+      });
+      if (existingCustomer) {
+        customerSnapshot = existingCustomer;
+        customerId = existingCustomer.id;
+      } else if (manualName) {
         customerSnapshot = await projectService.createCustomer(conn, {
           store_id: storeId,
           name: manualName,

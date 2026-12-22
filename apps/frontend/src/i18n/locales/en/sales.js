@@ -107,6 +107,13 @@ export default {
   新建客户并关联: 'Create & Link',
   返回选择已有客户: 'Choose Existing',
   请从客户下拉中选择已有客户: 'Please select an existing customer from the list',
+  '发现已存在客户档案「{customer}」，是否将该订单直接绑定到已有客户？':
+    'Existing customer profile "{customer}" was found. Bind this order to the existing customer?',
+  客户档案重复: 'Duplicate Customer Profile',
+  绑定已有客户: 'Bind Existing Customer',
+  返回修改: 'Back to Edit',
+  '该零售订单尚未关联客户档案，且未查到重复客户。是否用「{name}」新建客户档案并关联到订单？':
+    'This retail order is not linked to a customer profile and no duplicate was found. Create a customer profile "{name}" and link it?',
   线索转化: 'Converted from Lead',
   '分级名称 / 描述 / 编码': 'Level name / description / code',
   新增分级: 'New Level',

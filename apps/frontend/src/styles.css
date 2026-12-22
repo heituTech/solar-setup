@@ -124,6 +124,23 @@ td.col-actions .el-button { flex-shrink: 0; white-space: nowrap; vertical-align:
 .detail-head { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 12px; }
 .flow-steps { margin-top: 12px; }
 
+/* PC 端弹窗统一限制在视口内：内容超高时弹窗主体内部滚动，避免底部按钮/字段被视口裁掉 */
+.el-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 48px);
+  margin-top: 4vh !important;
+  margin-bottom: 4vh !important;
+}
+.el-dialog__header,
+.el-dialog__footer { flex: none; }
+.el-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
 /* 手机端（Element Plus xs 断点以下）自适应 */
 @media (max-width: 768px) {
   .page { padding: 12px; }
@@ -254,7 +271,7 @@ td.col-actions .el-button { flex-shrink: 0; white-space: nowrap; vertical-align:
     min-height: 0;
     padding: 12px 14px;
     overflow-y: auto;
-    overflow-x: auto;
+    overflow-x: hidden;
     -webkit-overflow-scrolling: touch;
   }
   .el-dialog__footer { padding: 8px 14px 12px; }

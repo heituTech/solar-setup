@@ -318,13 +318,13 @@ onMounted(async () => {
         </el-form-item>
         <el-form-item :label="$t('领料明细')">
           <div style="width:100%">
-            <div v-for="(line, index) in issueForm.items" :key="index" class="line-row" style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
-              <el-select v-model="line.product_id" filterable :placeholder="$t('选择产品')" style="flex:1">
+            <div v-for="(line, index) in issueForm.items" :key="index" class="line-row issue-line-row">
+              <el-select class="issue-line-product" v-model="line.product_id" filterable :placeholder="$t('选择产品')">
                 <el-option v-for="product in issueProducts" :key="product.id" :value="product.id"
                   :label="`${product.code} ${product.name}（${product.unit}）`" />
               </el-select>
-              <el-input-number v-model="line.qty" :min="1" :precision="0" :step="1" style="width:120px" />
-              <el-button text type="danger" @click="removeIssueLine(index)">{{ $t('删除') }}</el-button>
+              <el-input-number class="issue-line-qty" v-model="line.qty" :min="1" :precision="0" :step="1" />
+              <el-button class="issue-line-delete" text type="danger" @click="removeIssueLine(index)">{{ $t('删除') }}</el-button>
             </div>
             <el-button text type="primary" @click="addIssueLine">+ {{ $t('添加一行') }}</el-button>
           </div>
@@ -338,3 +338,17 @@ onMounted(async () => {
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.issue-line-row { display: flex; gap: 8px; margin-bottom: 8px; align-items: center; }
+.issue-line-product { flex: 1; min-width: 0; }
+.issue-line-qty { width: 120px; flex: none; }
+.issue-line-delete { flex: none; margin-left: 0; }
+
+@media (max-width: 768px) {
+  .issue-line-row { flex-wrap: wrap; }
+  .issue-line-product { flex: 0 0 100%; order: 1; width: 100%; }
+  .issue-line-qty { order: 2; width: 96px !important; }
+  .issue-line-delete { order: 3; margin-left: auto; }
+}
+</style>

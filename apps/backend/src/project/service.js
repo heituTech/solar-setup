@@ -1800,6 +1800,45 @@ async function resolveLeadCustomer(db, customerId, user) {
  * 按规范化手机号查重客户档案（电话号码唯一）：兼容本地 0 开头与国际 +855 写法。
  * storeId 仅作为多门店命中时的优先排序，不限制跨门店查重。
  */
+/**
+ * 客户档案查重：优先按规范化手机号全局匹配；未填写手机号时按姓名精确匹配（同门店优先）。
+ * 用于门店开单手动填写客户信息时判断是否已有客户档案，避免重复建档。
+ */
+async function findCustomerDuplicate(db, data = {}) {
+  const phone = normalizePhone(data.phone);
+  const storeId = Number(data.store_id || 0) || null;
+  if (phone) return findCustomerByPhone(db, phone, storeId);
+  const name = str(data.name, { max: 120 });
+  if (!name) return null;
+  const params = [name];
+  let order = 'ORDER BY id';
+  if (storeId) {
+    order = 'ORDER BY (store_id = ?) DESC, id';
+    params.push(storeId);
+  }
+  const [rows] = await db.query(
+    `SELECT id, code, name, phone, email, address, store_id, owner_user_id, created_by
+     FROM customers WHERE LOWER(TRIM(name)) = LOWER(?) ${order} LIMIT 1`,
+    params
+  );
+  return rows[0] || null;
+}
+
+async function checkCustomerDuplicates(db, query = {}, user = {}) {
+  const storeId = Number(query.store_id || user.store_id || 0) || null;
+  const customer = await findCustomerDuplicate(db, {
+    name: query.name,
+    phone: query.phone,
+    store_id: storeId,
+  });
+  if (!customer) return { matched: false, customer: null };
+  const [stores] = await db.query('SELECT name FROM stores WHERE id = ? LIMIT 1', [customer.store_id]);
+  return {
+    matched: true,
+    customer: { ...customer, store_name: stores[0]?.name || '' },
+  };
+}
+
 async function findCustomerByPhone(db, phone, storeId = null, excludeId = null) {
   const condition = phoneMatchCondition('phone', phone);
   if (!condition) return null;
@@ -5764,6 +5803,7 @@ async function openProjectStage(db, projectId, stageKey, payload, user) {
 module.exports = {
   STATUS,
   openProjectStage,  listCustomers, createCustomer, updateCustomer, deleteCustomer, getCustomerOrders,
+  findCustomerDuplicate, checkCustomerDuplicates,
   syncLeadCustomerProfile, syncLeadToCustomerProfile, createCustomerProfile, updateCustomerProfile,
   requestCustomerDelete, listCustomerDeleteRequests, reviewCustomerDeleteRequest,
   listCustomerOwners,

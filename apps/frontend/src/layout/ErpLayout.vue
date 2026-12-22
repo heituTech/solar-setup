@@ -44,6 +44,7 @@ const MENUS = [
   { path: '/prospects', label: '商机管理', icon: Opportunity, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:prospects' },
   { path: '/sales', label: '门店销售', icon: Shop, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
   { path: '/promotions', label: '促销管理', icon: PriceTag, roles: ['admin'], perm: 'page:promotions' },
+  { path: '/order-simulator', label: '订单模拟器', icon: Tickets, roles: ['admin', 'store_manager'], perm: 'page:order-simulator' },
   { path: '/projects', label: '项目工单', icon: Tickets, roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance'], perm: 'page:projects' },
   { path: '/prospect-levels', label: '商机等级', icon: PriceTag, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customer-levels' },
   { path: '/commissions', label: '提成与成交量', icon: Money, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:commissions' },

@@ -1,0 +1,317 @@
+'use strict';
+
+/**
+ * 订单模拟器：读取产品主数据价格，结合生效促销政策计算生成订单模拟结果。
+ * 说明：模拟仅做试算与快照保存，不写入销售订单、不扣减库存、不消耗促销额度与日志。
+ */
+
+const { withTransaction, parseJson } = require('../common/db');
+const { nextCode, dayPeriod } = require('../common/codes');
+const { record } = require('../common/audit');
+const { badRequest, notFound, pageParams, paged, sortClause, str } = require('../common/http');
+const { storeFilter, assertStore, isAdmin } = require('../common/scope');
+const promotionService = require('../promotions/service');
+
+const round2 = (value) => Math.round((Number(value) || 0) * 100) / 100;
+const round3 = (value) => Math.round((Number(value) || 0) * 1000) / 1000;
+
+async function options(db) {
+  const base = await promotionService.options(db);
+  return {
+    ...base,
+    // 订单模拟器仅需要可售产品主数据价格与促销范围选项
+    products: (base.products || []).map((product) => ({
+      id: product.id,
+      code: product.code,
+      name: product.name,
+      product_type: product.product_type,
+      category: product.category,
+      unit: product.unit,
+      sale_price: Number(product.sale_price || 0),
+      min_sale_price: product.min_sale_price === null || product.min_sale_price === undefined
+        ? null : Number(product.min_sale_price),
+      min_service_price: product.min_service_price === null || product.min_service_price === undefined
+        ? null : Number(product.min_service_price),
+      status: product.status,
+      package_status: product.package_status,
+    })),
+  };
+}
+
+function normalizeItems(rawItems) {
+  const items = (Array.isArray(rawItems) ? rawItems : []).map((item) => ({
+    product_id: Number(item.product_id),
+    qty: Number(item.qty),
+  }));
+  if (!items.length) badRequest('order_items_required');
+  for (const item of items) {
+    if (!Number.isInteger(item.product_id) || item.product_id <= 0) badRequest('product_not_found');
+    if (!Number.isFinite(item.qty) || item.qty <= 0) badRequest('invalid_quantity');
+  }
+  return items;
+}
+
+/**
+ * 试算订单：产品单价完全取主数据 sale_price，促销匹配走促销引擎，只读不落库。
+ */
+async function calculate(db, payload, user) {
+  const storeId = isAdmin(user) ? Number(payload.store_id) : Number(user.store_id || payload.store_id);
+  if (!storeId) badRequest('store_required');
+  const items = normalizeItems(payload.items);
+
+  // 先确认产品存在且取主数据名称/价格，防止前端覆盖单价
+  const productIds = [...new Set(items.map((item) => item.product_id))];
+  const [products] = await db.query(
+    `SELECT id, code, name, product_type, unit, sale_price
+     FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`,
+    productIds
+  );
+  if (products.length !== productIds.length) badRequest('product_not_found');
+  const productMap = new Map(products.map((product) => [Number(product.id), product]));
+
+  const previewPayload = {
+    store_id: storeId,
+    customer_id: payload.customer_id ? Number(payload.customer_id) : null,
+    at: payload.at || null,
+    items: items.map((item) => {
+      const product = productMap.get(item.product_id);
+      return {
+        product_id: item.product_id,
+        item_type: product.product_type,
+        qty: item.qty,
+        unit_price: Number(product.sale_price || 0),
+      };
+    }),
+  };
+
+  const preview = await promotionService.preview(db, previewPayload, user);
+  let customerPhone = null;
+  let customerName = preview.customer ? preview.customer.name : null;
+  let customerType = preview.customer ? preview.customer.customer_type : null;
+  let customerTier = preview.customer ? preview.customer.tier : null;
+  if (payload.customer_id) {
+    const [customers] = await db.query(
+      'SELECT id, name, phone, customer_type, tier FROM customers WHERE id = ? LIMIT 1',
+      [Number(payload.customer_id)]
+    );
+    if (customers.length) {
+      customerName = customers[0].name || customerName;
+      customerPhone = customers[0].phone || null;
+      customerType = customers[0].customer_type || customerType;
+      customerTier = customers[0].tier || customerTier;
+    }
+  } else {
+    customerName = str(payload.customer_name, { max: 120 }) || customerName || null;
+    customerPhone = str(payload.customer_phone, { max: 40 }) || null;
+  }
+
+  const lines = (preview.lines || []).map((line, index) => ({
+    product_id: Number(line.product_id) || 0,
+    product_type: line.item_type || null,
+    product_code: line.product_code || null,
+    product_name: line.product_name || '',
+    unit: line.unit || null,
+    qty: round3(line.qty),
+    unit_price: round2(line.unit_price),
+    original_amount: round2(line.original_amount !== undefined ? line.original_amount : line.amount),
+    discount_amount: round2(line.discount_amount),
+    final_amount: round2(line.amount),
+    cost_amount: round2(line.cost_amount),
+    promotion_names: line.promotion_names || null,
+    sort_order: index,
+  }));
+  const totalCost = round2(lines.reduce((sum, line) => sum + Number(line.cost_amount || 0), 0));
+  const totalAfter = round2(preview.total_after);
+  const grossProfit = round2(totalAfter - totalCost);
+  return {
+    store_id: storeId,
+    simulated_at: payload.at || null,
+    customer: {
+      id: payload.customer_id ? Number(payload.customer_id) : null,
+      name: customerName,
+      phone: customerPhone,
+      customer_type: customerType,
+      tier: customerTier,
+    },
+    items: lines,
+    promotions: preview.applications || [],
+    total_before: round2(preview.total_before),
+    total_discount: round2(preview.total_discount),
+    total_after: totalAfter,
+    total_cost: totalCost,
+    gross_profit: grossProfit,
+    gross_margin_rate: totalAfter > 0 ? round2(grossProfit / totalAfter * 100) : 0,
+  };
+}
+
+function presentRow(row, user) {
+  if (!row) return row;
+  const output = {
+    ...row,
+    total_before: Number(row.total_before || 0),
+    total_discount: Number(row.total_discount || 0),
+    total_after: Number(row.total_after || 0),
+    promotion_count: Number(row.promotion_count || 0),
+  };
+  if (isAdmin(user)) {
+    output.total_cost = Number(row.total_cost || 0);
+    output.gross_profit = Number(row.gross_profit || 0);
+    output.gross_margin_rate = Number(row.gross_margin_rate || 0);
+  } else {
+    delete output.total_cost;
+    delete output.gross_profit;
+    delete output.gross_margin_rate;
+  }
+  return output;
+}
+
+async function fetchSimulation(conn, id, user) {
+  const [rows] = await conn.query(
+    `SELECT s.*, st.name AS store_name
+     FROM order_simulations s
+     LEFT JOIN stores st ON st.id = s.store_id
+     WHERE s.id = ? LIMIT 1`,
+    [id]
+  );
+  if (!rows.length) notFound('order_simulation_not_found');
+  assertStore(user, rows[0].store_id);
+  const [items] = await conn.query(
+    'SELECT * FROM order_simulation_items WHERE simulation_id = ? ORDER BY sort_order, id',
+    [id]
+  );
+  const simulation = presentRow(rows[0], user);
+  simulation.promotions = parseJson(rows[0].promotions_json, []) || [];
+  delete simulation.promotions_json;
+  simulation.items = items.map((item) => {
+    const line = {
+      ...item,
+      qty: Number(item.qty || 0),
+      unit_price: Number(item.unit_price || 0),
+      original_amount: Number(item.original_amount || 0),
+      discount_amount: Number(item.discount_amount || 0),
+      final_amount: Number(item.final_amount || 0),
+    };
+    if (isAdmin(user)) line.cost_amount = Number(item.cost_amount || 0);
+    else delete line.cost_amount;
+    return line;
+  });
+  return simulation;
+}
+
+async function getSimulation(db, id, user) {
+  return fetchSimulation(db, id, user);
+}
+
+async function createSimulation(db, payload, user) {
+  const calc = await calculate(db, payload, user);
+  const defaultName = `订单模拟-${new Date().toISOString().slice(0, 10)}`;
+  const name = str(payload.name, { max: 160 }) || defaultName;
+  const remark = str(payload.remark, { max: 500 }) || null;
+  const simulatedAt = calc.simulated_at
+    ? String(calc.simulated_at).replace('T', ' ').slice(0, 19)
+    : new Date();
+  return withTransaction(db, async (conn) => {
+    const simNo = await nextCode(conn, 'order_simulation', 'OS', {
+      period: dayPeriod(), separator: '-', width: 4,
+    });
+    const [inserted] = await conn.query(
+      `INSERT INTO order_simulations
+       (sim_no, name, store_id, customer_id, customer_name, customer_phone, customer_type, customer_tier,
+        simulated_at, total_before, total_discount, total_after, total_cost, gross_profit, gross_margin_rate,
+        promotion_count, promotions_json, remark, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?, ?, ?,?,?,?,?,?, ?,?,?,?,?)`,
+      [simNo, name, calc.store_id, calc.customer.id, calc.customer.name, calc.customer.phone,
+        calc.customer.customer_type, calc.customer.tier, simulatedAt,
+        calc.total_before, calc.total_discount, calc.total_after, calc.total_cost,
+        calc.gross_profit, calc.gross_margin_rate, calc.promotions.length,
+        JSON.stringify(calc.promotions), remark, user.id, user.name || null]
+    );
+    for (const item of calc.items) {
+      await conn.query(
+        `INSERT INTO order_simulation_items
+         (simulation_id, product_id, product_type, product_code, product_name, unit, qty, unit_price,
+          original_amount, discount_amount, final_amount, cost_amount, promotion_names, sort_order)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [inserted.insertId, item.product_id, item.product_type, item.product_code, item.product_name,
+          item.unit, item.qty, item.unit_price, item.original_amount, item.discount_amount,
+          item.final_amount, item.cost_amount, item.promotion_names, item.sort_order]
+      );
+    }
+    await record(conn, {
+      module: 'order_simulator', entity: 'order_simulation', entityId: inserted.insertId,
+      action: 'create', actor: { id: user.id, name: user.name },
+      after: {
+        sim_no: simNo, name, store_id: calc.store_id, total_before: calc.total_before,
+        total_discount: calc.total_discount, total_after: calc.total_after,
+      },
+    });
+    return fetchSimulation(conn, inserted.insertId, user);
+  });
+}
+
+async function listSimulations(db, query = {}, user) {
+  const { page, pageSize, offset } = pageParams(query);
+  const where = [];
+  const params = [];
+  const filter = storeFilter(user, 's.store_id');
+  if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
+  if (query.store_id && isAdmin(user)) { where.push('s.store_id = ?'); params.push(Number(query.store_id)); }
+  if (query.keyword) {
+    const like = `%${String(query.keyword).trim()}%`;
+    where.push('(s.sim_no LIKE ? OR s.name LIKE ? OR s.customer_name LIKE ? OR s.customer_phone LIKE ?)');
+    params.push(like, like, like, like);
+  }
+  if (query.start_date) {
+    where.push('s.created_at >= ?');
+    params.push(`${String(query.start_date).slice(0, 10)} 00:00:00`);
+  }
+  if (query.end_date) {
+    where.push('s.created_at <= ?');
+    params.push(`${String(query.end_date).slice(0, 10)} 23:59:59`);
+  }
+  const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const order = sortClause(query, {
+    id: 's.id', sim_no: 's.sim_no', name: 's.name', store_id: 's.store_id',
+    customer_name: 's.customer_name', total_before: 's.total_before',
+    total_discount: 's.total_discount', total_after: 's.total_after',
+    promotion_count: 's.promotion_count', created_at: 's.created_at',
+    created_by_name: 's.created_by_name',
+  }, 's.id DESC');
+  const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM order_simulations s ${clause}`, params);
+  const [rows] = await db.query(
+    `SELECT s.*, st.name AS store_name
+     FROM order_simulations s
+     LEFT JOIN stores st ON st.id = s.store_id
+     ${clause} ${order} LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+  const items = rows.map((row) => {
+    const output = presentRow(row, user);
+    delete output.promotions_json;
+    return output;
+  });
+  return paged(items, total, page, pageSize);
+}
+
+async function deleteSimulation(db, id, user) {
+  const existing = await getSimulation(db, id, user);
+  return withTransaction(db, async (conn) => {
+    await conn.query('DELETE FROM order_simulation_items WHERE simulation_id = ?', [id]);
+    await conn.query('DELETE FROM order_simulations WHERE id = ?', [id]);
+    await record(conn, {
+      module: 'order_simulator', entity: 'order_simulation', entityId: Number(id),
+      action: 'delete', actor: { id: user.id, name: user.name },
+      before: { sim_no: existing.sim_no, name: existing.name, total_after: existing.total_after },
+    });
+    return { ok: true, id: Number(id) };
+  });
+}
+
+module.exports = {
+  options,
+  calculate,
+  createSimulation,
+  listSimulations,
+  getSimulation,
+  deleteSimulation,
+};

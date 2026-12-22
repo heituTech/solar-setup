@@ -37,38 +37,98 @@ const ROLE_LABEL = {
   supplier: '供应商',
 };
 
+// 全部菜单统一为二级结构：一级菜单仅作为分类容器，不绑定路由
 const MENUS = [
-  { path: '/dashboard', label: '概览', icon: Odometer, perm: 'page:dashboard' },
-  { path: '/customers', label: '客户档案', icon: User, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customers' },
-  { path: '/leads', label: '线索管理', icon: Aim, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:leads' },
-  { path: '/prospects', label: '商机管理', icon: Opportunity, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:prospects' },
-  { path: '/sales', label: '门店销售', icon: Shop, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
-  { path: '/promotions', label: '促销管理', icon: PriceTag, roles: ['admin'], perm: 'page:promotions' },
-  { path: '/order-simulator', label: '订单模拟器', icon: Tickets, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:order-simulator' },
-  { path: '/projects', label: '项目工单', icon: Tickets, roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance'], perm: 'page:projects' },
-  { path: '/prospect-levels', label: '商机等级', icon: PriceTag, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customer-levels' },
-  { path: '/commissions', label: '提成与成交量', icon: Money, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:commissions' },
-  { path: '/inventory', label: '库存领料', icon: Box, perm: 'page:inventory' },
-  { path: '/finance', label: '财务应收', icon: Wallet, roles: ['admin', 'store_manager', 'finance'], perm: 'page:finance' },
-  { path: '/aftersales', label: '售后服务', icon: Tools, roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance'], perm: 'page:aftersales' },
-  { path: '/targets', label: '门店目标', icon: TrendCharts, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:targets' },
-  { path: '/approvals', label: '审批管理', icon: Checked, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:approvals' },
-  { path: '/master', label: '主数据', icon: Grid, roles: ['admin'], perm: 'page:master' },
-  { path: '/pdm', label: '产品主数据', icon: Goods, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:pdm' },
-  { path: '/supplier-approvals', label: '供货价审批', icon: Checked, roles: ['admin'], perm: 'page:supplier-approvals' },
-  { path: '/supplier', label: '供应商产品', icon: Goods, roles: ['supplier'], perm: 'page:supplier' },
-  { path: '/users', label: '账号管理', icon: UserFilled, roles: ['admin'], perm: 'page:users' },
-  { path: '/roles', label: '权限管理', icon: Lock, roles: ['admin'], perm: 'page:roles' },
-  { path: '/agent', label: 'AI 助手', icon: MagicStick, perm: 'page:agent' },
-  { path: '/notifications', label: '消息中心', icon: Bell, perm: 'page:notifications' },
+  {
+    key: 'workspace',
+    label: '工作台',
+    icon: Odometer,
+    children: [
+      { path: '/dashboard', label: '概览', icon: Odometer, perm: 'page:dashboard' },
+      { path: '/agent', label: 'AI 助手', icon: MagicStick, perm: 'page:agent' },
+      { path: '/notifications', label: '消息中心', icon: Bell, perm: 'page:notifications' },
+    ],
+  },
+  {
+    key: 'customer',
+    label: '客户管理',
+    icon: User,
+    children: [
+      { path: '/customers', label: '客户档案', icon: User, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customers' },
+      { path: '/leads', label: '线索管理', icon: Aim, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:leads' },
+      { path: '/prospects', label: '商机管理', icon: Opportunity, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:prospects' },
+      { path: '/prospect-levels', label: '商机等级', icon: PriceTag, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customer-levels' },
+    ],
+  },
+  {
+    key: 'sales',
+    label: '销售管理',
+    icon: Shop,
+    children: [
+      { path: '/sales', label: '门店销售', icon: Shop, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
+      { path: '/promotions', label: '促销管理', icon: PriceTag, roles: ['admin'], perm: 'page:promotions' },
+      { path: '/order-simulator', label: '订单模拟器', icon: Tickets, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:order-simulator' },
+      { path: '/projects', label: '项目工单', icon: Tickets, roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance'], perm: 'page:projects' },
+      { path: '/commissions', label: '提成与成交量', icon: Money, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:commissions' },
+      { path: '/targets', label: '门店目标', icon: TrendCharts, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:targets' },
+    ],
+  },
+  {
+    key: 'operations',
+    label: '运营管理',
+    icon: Tools,
+    children: [
+      { path: '/inventory', label: '库存领料', icon: Box, perm: 'page:inventory' },
+      { path: '/finance', label: '财务应收', icon: Wallet, roles: ['admin', 'store_manager', 'finance'], perm: 'page:finance' },
+      { path: '/aftersales', label: '售后服务', icon: Tools, roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance'], perm: 'page:aftersales' },
+      { path: '/approvals', label: '审批管理', icon: Checked, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:approvals' },
+    ],
+  },
+  {
+    key: 'system',
+    label: '系统管理',
+    icon: Grid,
+    children: [
+      { path: '/master', label: '主数据', icon: Grid, roles: ['admin'], perm: 'page:master' },
+      { path: '/pdm', label: '产品主数据', icon: Goods, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:pdm' },
+      { path: '/supplier-approvals', label: '供货价审批', icon: Checked, roles: ['admin'], perm: 'page:supplier-approvals' },
+      { path: '/supplier', label: '供应商产品', icon: Goods, roles: ['supplier'], perm: 'page:supplier' },
+      { path: '/users', label: '账号管理', icon: UserFilled, roles: ['admin'], perm: 'page:users' },
+      { path: '/roles', label: '权限管理', icon: Lock, roles: ['admin'], perm: 'page:roles' },
+    ],
+  },
 ];
 
-const menus = computed(() => MENUS.filter((menu) => (!menu.roles || menu.roles.includes(auth.role))
-  && (!menu.perm || auth.hasPage(menu.perm))));
+const menus = computed(() => MENUS.map((group) => ({
+  ...group,
+  children: group.children.filter((item) => (!item.roles || item.roles.includes(auth.role))
+    && (!item.perm || auth.hasPage(item.perm))),
+})).filter((group) => group.children.length > 0));
 const activeMenu = computed(() => {
   if (route.path.startsWith('/projects')) return '/projects';
   return route.path;
 });
+const menuRef = ref(null);
+const openedGroups = ref([]);
+const activeGroupKey = computed(() => {
+  const group = menus.value.find((item) => item.children.some((child) => child.path === activeMenu.value));
+  return group?.key || '';
+});
+
+function openActiveGroup() {
+  const key = activeGroupKey.value;
+  if (!key) return;
+  if (!openedGroups.value.includes(key)) openedGroups.value = [...openedGroups.value, key];
+  nextTick(() => {
+    if (!collapsed.value && menuRef.value?.open) menuRef.value.open(key);
+  });
+}
+function onGroupOpen(key) {
+  if (!openedGroups.value.includes(key)) openedGroups.value = [...openedGroups.value, key];
+}
+function onGroupClose(key) {
+  openedGroups.value = openedGroups.value.filter((item) => item !== key);
+}
 
 const sidebarScrollbarRef = ref(null);
 let labelFitTimer = null;
@@ -97,9 +157,17 @@ function scheduleFitMenuLabels(delay = 0) {
 }
 
 // 语言切换 / 菜单变化 / 路由切换后立即重测
-watch([menus, () => state.locale, () => route.path], () => scheduleFitMenuLabels());
-// 折叠↔展开有宽度过渡，等过渡结束后再测
-watch(collapsed, () => scheduleFitMenuLabels(320));
+watch([menus, () => state.locale, () => route.path], () => {
+  scheduleFitMenuLabels();
+  openActiveGroup();
+});
+watch(activeGroupKey, () => openActiveGroup());
+// 折叠↔展开有宽度过渡，等过渡结束后再测；展开时同步打开当前页面所属分组
+watch(collapsed, (value) => {
+  scheduleFitMenuLabels(320);
+  if (!value) openActiveGroup();
+});
+watch(menus, () => openActiveGroup(), { immediate: true });
 
 let unreadTimer = null;
 async function loadUnread() {
@@ -178,12 +246,20 @@ onBeforeUnmount(() => {
         <span v-else class="sidebar-logo-mark">S</span>
       </div>
       <el-scrollbar ref="sidebarScrollbarRef" class="sidebar-scrollbar">
-        <el-menu :default-active="activeMenu" :collapse="collapsed" :collapse-transition="false" router
-          @select="onMenuSelect">
-          <el-menu-item v-for="menu in menus" :key="menu.path" :index="menu.path">
-            <el-icon><component :is="menu.icon" /></el-icon>
-            <template #title><span class="menu-label"><span class="menu-label-inner">{{ $t(menu.label) }}</span></span></template>
-          </el-menu-item>
+        <el-menu ref="menuRef" :default-active="activeMenu" :default-openeds="openedGroups"
+          :collapse="collapsed" :collapse-transition="false" router
+          @open="onGroupOpen" @close="onGroupClose" @select="onMenuSelect">
+          <el-sub-menu v-for="group in menus" :key="group.key" :index="group.key"
+            popper-class="sidebar-submenu-popper">
+            <template #title>
+              <el-icon><component :is="group.icon" /></el-icon>
+              <span class="menu-label"><span class="menu-label-inner">{{ $t(group.label) }}</span></span>
+            </template>
+            <el-menu-item v-for="menu in group.children" :key="menu.path" :index="menu.path">
+              <el-icon><component :is="menu.icon" /></el-icon>
+              <template #title><span class="menu-label"><span class="menu-label-inner">{{ $t(menu.label) }}</span></span></template>
+            </el-menu-item>
+          </el-sub-menu>
         </el-menu>
       </el-scrollbar>
     </aside>
@@ -355,11 +431,35 @@ onBeforeUnmount(() => {
   border-right: none;
 }
 
-.sidebar-scrollbar :deep(.el-menu-item) {
+.sidebar-scrollbar :deep(.el-sub-menu__title) {
   height: 48px;
   line-height: 48px;
   margin: 4px 8px;
   border-radius: 6px;
+}
+
+.sidebar-scrollbar :deep(.el-sub-menu__title:hover),
+.sidebar-scrollbar :deep(.el-sub-menu.is-active > .el-sub-menu__title) {
+  color: #fff;
+}
+
+.sidebar-scrollbar :deep(.el-sub-menu.is-active > .el-sub-menu__title) {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.sidebar-scrollbar :deep(.el-sub-menu .el-menu) {
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.sidebar-scrollbar :deep(.el-menu-item) {
+  height: 42px;
+  line-height: 42px;
+  margin: 2px 8px;
+  border-radius: 6px;
+}
+
+.sidebar-scrollbar :deep(.el-sub-menu .el-menu-item) {
+  padding-left: 36px !important;
 }
 
 .sidebar-scrollbar :deep(.el-menu-item:hover) {
@@ -389,7 +489,8 @@ onBeforeUnmount(() => {
   mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 12px), transparent 100%);
 }
 
-.sidebar-scrollbar :deep(.el-menu-item:hover .menu-label.text-scroll .menu-label-inner) {
+.sidebar-scrollbar :deep(.el-menu-item:hover .menu-label.text-scroll .menu-label-inner),
+.sidebar-scrollbar :deep(.el-sub-menu__title:hover .menu-label.text-scroll .menu-label-inner) {
   animation: menu-label-scroll 5s ease-in-out infinite;
   will-change: transform;
 }
@@ -404,9 +505,15 @@ onBeforeUnmount(() => {
   width: 100%;
 }
 
-.sidebar-scrollbar :deep(.el-menu--collapse .el-menu-item) {
+.sidebar-scrollbar :deep(.el-menu--collapse .el-menu-item),
+.sidebar-scrollbar :deep(.el-menu--collapse .el-sub-menu__title) {
   padding: 0;
   justify-content: center;
+}
+
+.sidebar-scrollbar :deep(.el-menu--collapse .el-sub-menu__title .menu-label),
+.sidebar-scrollbar :deep(.el-menu--collapse .el-sub-menu__title .el-sub-menu__icon-arrow) {
+  display: none;
 }
 
 .main-container {
@@ -568,5 +675,33 @@ onBeforeUnmount(() => {
   .lang-label {
     display: none;
   }
+}
+</style>
+
+<style>
+/* 侧栏折叠后二级菜单弹层保持统一深色风格 */
+.sidebar-submenu-popper {
+  border: none !important;
+  background: #001529 !important;
+}
+.sidebar-submenu-popper .el-menu--popup {
+  min-width: 160px;
+  padding: 6px;
+  background: transparent;
+}
+.sidebar-submenu-popper .el-menu--popup .el-menu-item {
+  height: 42px;
+  line-height: 42px;
+  margin: 2px 0;
+  border-radius: 6px;
+  color: #bfcbd9;
+}
+.sidebar-submenu-popper .el-menu--popup .el-menu-item:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+.sidebar-submenu-popper .el-menu--popup .el-menu-item.is-active {
+  color: #fff;
+  background: var(--el-color-primary);
 }
 </style>

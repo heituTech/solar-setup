@@ -164,6 +164,10 @@ async function prospectLevelOptions(ctx) {
   ctx.body = await projectService.prospectLevelOptions(ctx.app.db);
 }
 
+async function prospectLevelPackageOptions(ctx) {
+  ctx.body = await projectService.prospectLevelPackageOptions(ctx.app.db);
+}
+
 async function createProspectLevel(ctx) {
   ctx.body = await projectService.createProspectLevel(ctx.app.db, ctx.request.body || {}, ctx.state.user);
   ctx.status = 201;
@@ -1052,6 +1056,7 @@ function mount(router, app) {
   // 商机等级：店员/店长只读，仅管理员可新增、修改、删除
   router.get('/pv/api/erp/project/prospect-levels', app.auth, storeTeam, listProspectLevels);
   router.get('/pv/api/erp/project/prospect-levels/options', app.auth, storeTeam, prospectLevelOptions);
+  router.get('/pv/api/erp/project/prospect-levels/package-options', app.auth, storeTeam, prospectLevelPackageOptions);
   router.post('/pv/api/erp/project/prospect-levels', app.auth, roles('admin'), createProspectLevel);
   router.patch('/pv/api/erp/project/prospect-levels/:id', app.auth, roles('admin'), updateProspectLevel);
   router.delete('/pv/api/erp/project/prospect-levels/:id', app.auth, roles('admin'), deleteProspectLevel);

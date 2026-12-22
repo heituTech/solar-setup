@@ -1055,6 +1055,30 @@ async function prospectLevelOptions(db) {
   return { items };
 }
 
+/** 商机等级推荐套餐可选列表：仅返回产品主数据中当前启用且在售的套餐 */
+async function prospectLevelPackageOptions(db) {
+  const [items] = await db.query(
+    `SELECT id, code, name, name_en, name_km, spec, sale_price
+     FROM products
+     WHERE product_type = 'package' AND status = 'active' AND package_status = 'on_sale'
+     ORDER BY code ASC, id ASC`
+  );
+  return { items };
+}
+
+async function normalizeRecommendedPackage(executor, value) {
+  const code = str(value, { max: 80, field: 'recommended_package' });
+  if (!code) return null;
+  const [rows] = await executor.query(
+    `SELECT code FROM products
+     WHERE code = ? AND product_type = 'package' AND status = 'active' AND package_status = 'on_sale'
+     LIMIT 1`,
+    [code]
+  );
+  if (!rows.length) badRequest('invalid_recommended_package');
+  return rows[0].code;
+}
+
 async function createProspectLevel(db, payload, user) {
   const name = str(payload.name, { required: true, max: 80, field: 'name' });
   const nameEn = str(payload.name_en, { max: 120, field: 'name_en' });
@@ -1068,13 +1092,14 @@ async function createProspectLevel(db, payload, user) {
   const minScore = optionalInt(payload.min_score, 0, 100, 'invalid_score_range');
   const maxScore = optionalInt(payload.max_score, 0, 100, 'invalid_score_range');
   if (minScore !== null && maxScore !== null && minScore > maxScore) badRequest('invalid_score_range');
-  const recommendedPackage = str(payload.recommended_package, { max: 80, field: 'recommended_package' });
+  const recommendedPackageInput = str(payload.recommended_package, { max: 80, field: 'recommended_package' });
   const responseHours = optionalInt(payload.response_hours, 0, 720, 'invalid_response_hours');
   const schedulePolicy = str(payload.schedule_policy, { max: 255, field: 'schedule_policy' });
 
   return withTransaction(db, async (conn) => {
     const [dup] = await conn.query('SELECT id FROM prospect_levels WHERE name = ? LIMIT 1', [name]);
     if (dup.length) conflict('prospect_level_exists');
+    const recommendedPackage = await normalizeRecommendedPackage(conn, recommendedPackageInput);
     const code = await nextCode(conn, 'prospect_level', 'LV', { width: 4 });
     const [inserted] = await conn.query(
       `INSERT INTO prospect_levels
@@ -1147,7 +1172,7 @@ async function updateProspectLevel(db, id, payload, user) {
   }
   if (payload.recommended_package !== undefined) {
     sets.push('recommended_package = ?');
-    params.push(str(payload.recommended_package, { max: 80, field: 'recommended_package' }));
+    params.push(await normalizeRecommendedPackage(db, payload.recommended_package));
   }
   if (payload.response_hours !== undefined) {
     sets.push('response_hours = ?');
@@ -5809,7 +5834,8 @@ module.exports = {
   listCustomerOwners,
   listCustomerLevelChangeRequests, reviewCustomerLevelChangeRequest,
   listCustomerOwnerChangeRequests, reviewCustomerOwnerChangeRequest,
-  listProspectLevels, prospectLevelOptions, createProspectLevel, updateProspectLevel, deleteProspectLevel,
+  listProspectLevels, prospectLevelOptions, prospectLevelPackageOptions,
+  createProspectLevel, updateProspectLevel, deleteProspectLevel,
   recomputeCustomerTier, leadCompleteness,
   listLeads, listLeadOwners, leadQuizStats, checkDuplicateLeads, matchCustomerByPhone,
   createLead, claimLead, getLeadDetail, updateLead, deleteLead, addLeadFollowup, convertLeadToCustomer,

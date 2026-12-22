@@ -1,5 +1,5 @@
 <script setup>
-import { reactive, ref } from 'vue';
+import { onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
@@ -13,6 +13,33 @@ const dialog = ref(false);
 const editingId = ref(null);
 const saving = ref(false);
 const form = ref({});
+const availablePackages = ref([]);
+const packagesLoading = ref(false);
+
+async function loadAvailablePackages() {
+  packagesLoading.value = true;
+  try {
+    const data = await get('/project/prospect-levels/package-options');
+    availablePackages.value = data.items || [];
+  } catch (error) {
+    ElMessage.error(error.message || t('操作失败'));
+  } finally {
+    packagesLoading.value = false;
+  }
+}
+
+function localizedPackageName(pkg) {
+  if (!pkg) return '';
+  if (String(state.locale).startsWith('km')) return pkg.name_km || pkg.name_en || pkg.name;
+  if (String(state.locale).startsWith('en')) return pkg.name_en || pkg.name;
+  return pkg.name;
+}
+
+function packageLabel(code) {
+  if (!code) return '';
+  const pkg = availablePackages.value.find((item) => item.code === code);
+  return pkg ? `${pkg.code} ${localizedPackageName(pkg)}` : code;
+}
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
@@ -58,12 +85,14 @@ function resetForm(row) {
 function openCreate() {
   editingId.value = null;
   resetForm(null);
+  loadAvailablePackages();
   dialog.value = true;
 }
 
 function openEdit(row) {
   editingId.value = row.id;
   resetForm(row);
+  loadAvailablePackages();
   dialog.value = true;
 }
 
@@ -74,19 +103,31 @@ async function save() {
     && Number(form.value.min_score) > Number(form.value.max_score)) {
     return ElMessage.warning(t('最低分不能高于最高分'));
   }
+  if (form.value.recommended_package
+    && !availablePackages.value.some((pkg) => pkg.code === form.value.recommended_package)) {
+    return ElMessage.warning(t('推荐套餐不存在或已下架，请重新选择'));
+  }
+  const payload = {
+    ...form.value,
+    recommended_package: form.value.recommended_package || null,
+  };
   saving.value = true;
   try {
-    if (editingId.value) await patch(`/project/prospect-levels/${editingId.value}`, form.value);
-    else await post('/project/prospect-levels', form.value);
+    if (editingId.value) await patch(`/project/prospect-levels/${editingId.value}`, payload);
+    else await post('/project/prospect-levels', payload);
     ElMessage.success(t('已保存'));
     dialog.value = false;
     await load();
   } catch (error) {
-    ElMessage.error(error.code === 'prospect_level_exists' ? t('等级名称已存在') : (error.message || t('保存失败')));
+    if (error.code === 'prospect_level_exists') ElMessage.error(t('等级名称已存在'));
+    else if (error.code === 'invalid_recommended_package') ElMessage.error(t('推荐套餐不存在或已下架，请重新选择'));
+    else ElMessage.error(error.message || t('保存失败'));
   } finally {
     saving.value = false;
   }
 }
+
+onMounted(loadAvailablePackages);
 
 async function remove(row) {
   try {
@@ -139,8 +180,8 @@ async function remove(row) {
           {{ row.min_score !== null && row.min_score !== undefined ? `${row.min_score} - ${row.max_score}` : '-' }}
         </template>
       </el-table-column>
-      <el-table-column prop="recommended_package" :label="$t('推荐套餐')" width="110">
-        <template #default="{ row }">{{ row.recommended_package || '-' }}</template>
+      <el-table-column prop="recommended_package" :label="$t('推荐套餐')" min-width="220" show-overflow-tooltip>
+        <template #default="{ row }">{{ packageLabel(row.recommended_package) || '-' }}</template>
       </el-table-column>
       <el-table-column :label="$t('响应时长')" width="100" align="center">
         <template #default="{ row }">{{ row.response_hours ? `${row.response_hours}h` : '-' }}</template>
@@ -190,7 +231,11 @@ async function remove(row) {
         </div>
         <div class="score-hint">{{ $t('分数区间对应线索问卷总分（0-100），保存后自动重算所有商机等级') }}</div>
         <el-form-item :label="$t('推荐套餐')">
-          <el-input v-model="form.recommended_package" placeholder="Pro / Smart / Economic" maxlength="80" />
+          <el-select v-model="form.recommended_package" clearable filterable style="width:100%"
+            :loading="packagesLoading" :placeholder="$t('请选择当前在售套餐')"
+            :no-data-text="$t('暂无可用套餐')">
+            <el-option v-for="pkg in availablePackages" :key="pkg.code" :label="packageLabel(pkg.code)" :value="pkg.code" />
+          </el-select>
         </el-form-item>
         <el-form-item :label="$t('排期策略')">
           <el-input v-model="form.schedule_policy" maxlength="255" />
@@ -202,7 +247,7 @@ async function remove(row) {
           <el-input
             v-model="form.description"
             type="textarea" :rows="2" maxlength="500" show-word-limit
-            placeholder="Priority survey and installation; Pro package recommended; 24-hour response; priority after-sales service."
+            placeholder="Priority survey and installation; 24-hour response; priority after-sales service."
           />
         </el-form-item>
         <el-form-item :label="$t('高棉语描述')">

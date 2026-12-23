@@ -83,6 +83,7 @@ const MENUS = [
       { path: '/procurement/compare', label: '报价对比', icon: TrendCharts, roles: ['admin', 'procurement_specialist'], perm: 'page:procurement' },
       { path: '/procurement/approvals', label: '报价审批', icon: Checked, roles: ['admin', 'procurement_specialist'], perm: 'page:procurement' },
       { path: '/procurement/cost-prices', label: '成本价管理', icon: Money, roles: ['admin', 'procurement_specialist'], perm: 'page:procurement-costs' },
+      { path: '/procurement/product-attributes', label: '采购业务属性', icon: Checked, roles: ['admin', 'procurement_specialist'], perm: 'page:procurement-product-attributes' },
       { path: '/supplier-approvals', label: '供货价审批', icon: Checked, roles: ['admin'], perm: 'page:supplier-approvals' },
       { path: '/procurement/suppliers', label: '供应商主数据', icon: Goods, roles: ['admin'], perm: 'page:procurement-suppliers' },
     ],

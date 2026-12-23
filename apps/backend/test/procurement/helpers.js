@@ -105,6 +105,7 @@ async function truncateProcurementTables(db) {
   await db.query('SET FOREIGN_KEY_CHECKS = 0');
   await db.query('TRUNCATE TABLE procurement_change_logs');
   await db.query('TRUNCATE TABLE procurement_idempotency');
+  await db.query('TRUNCATE TABLE procurement_product_attributes');
   await db.query('TRUNCATE TABLE quote_approvals');
   await db.query('TRUNCATE TABLE dealer_quotes');
   await db.query('TRUNCATE TABLE notifications');

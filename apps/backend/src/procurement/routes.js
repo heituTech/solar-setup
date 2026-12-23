@@ -3,6 +3,7 @@
 const { roles } = require('../common/auth');
 const { notFound } = require('../common/http');
 const service = require('./service');
+const productAttributes = require('./product-attributes');
 
 const BASE = '/pv/api/erp/procurement';
 const guard = roles('admin', 'procurement_specialist');
@@ -106,6 +107,20 @@ function mount(router, app) {
   });
   router.get(`${BASE}/change-logs`, app.auth, guard, async (ctx) => {
     ctx.body = await service.listChangeLogs(ctx.app.db, queryOf(ctx));
+  });
+
+  // 采购业务属性（是否可采购 / 是否需要补货 / 供应商是否还供货）：仅采购管理模块维护
+  router.get(`${BASE}/product-attributes`, app.auth, guard, async (ctx) => {
+    ctx.body = await productAttributes.listProductAttributes(ctx.app.db, queryOf(ctx));
+  });
+  router.get(`${BASE}/product-attributes/:productId`, app.auth, guard, async (ctx) => {
+    ctx.body = await productAttributes.getProductAttributes(ctx.app.db, ctx.params.productId);
+  });
+  router.put(`${BASE}/product-attributes/:productId`, app.auth, guard, async (ctx) => {
+    const body = bodyOf(ctx);
+    ctx.body = await productAttributes.updateProductAttributes(
+      ctx.app.db, ctx.params.productId, body, ctx.state.user
+    );
   });
 }
 

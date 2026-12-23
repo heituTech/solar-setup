@@ -27,7 +27,7 @@ const options = ref({ suppliers: [], product_categories: [], products: [] });
 
 const productTableRef = ref(null);
 const packageTableRef = ref(null);
-const productState = reactive({ keyword: '', category: '', material_tag: '', status: '' });
+const productState = reactive({ keyword: '', category: '', material_tag: '', status: '', sale_status: '' });
 const packageState = reactive({ keyword: '', package_status: '' });
 
 const categoryLabel = (value) => (options.value.product_categories.find((item) => item.value === value) || {}).label || value;
@@ -47,6 +47,7 @@ function fetchProducts({ page, page_size, sort_by, sort_order }) {
   if (active.value === 'products' && productState.category) query.set('category', productState.category);
   if (active.value === 'products' && productState.material_tag) query.set('material_tag', productState.material_tag);
   if (productState.status) query.set('status', productState.status);
+  if (productState.sale_status) query.set('sale_status', productState.sale_status);
   if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
   return get(`/pdm/products?${query.toString()}`);
 }
@@ -186,6 +187,7 @@ function blankProduct(productType = 'material') {
     category: productType === 'service' ? 'other' : 'module',
     material_tag: productType === 'service' ? null : 'main_material',
     brand: '', model: '', spec: '', unit: productType === 'service' ? '' : 'pcs',
+    sale_status: 'on_sale',
     sale_price: 0, cost_price: 0, gross_margin: DEFAULT_GROSS_MARGIN, supplier_id: null,
     min_sale_price: null, min_service_price: null,
     service_description: '', service_pricing_mode: 'fixed',
@@ -211,6 +213,7 @@ async function openProductEdit(row) {
     category: detail.category || 'other', material_tag: detail.material_tag || 'main_material',
     brand: detail.brand || '', model: detail.model || '',
     spec: detail.spec || '', unit: detail.product_type === 'service' ? '' : (detail.unit || 'pcs'),
+    sale_status: detail.sale_status === 'off_sale' ? 'off_sale' : 'on_sale',
     sale_price: Number(detail.sale_price || 0), cost_price: Number(detail.cost_price || 0),
     gross_margin: Number(detail.gross_margin === null || detail.gross_margin === undefined
       ? DEFAULT_GROSS_MARGIN : detail.gross_margin),
@@ -442,6 +445,22 @@ async function toggleProduct(row) {
     }
     await post(`/pdm/products/${row.id}/status`, { status: next });
     ElMessage.success(next === 'active' ? t('启用') : t('已停用'));
+    await loadProducts();
+    await loadOptions();
+  } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
+}
+
+// 在售状态（商品上下架）：仅产品管理模块维护
+async function toggleSaleStatus(row) {
+  const next = row.sale_status === 'on_sale' ? 'off_sale' : 'on_sale';
+  try {
+    if (next === 'off_sale') {
+      await ElMessageBox.confirm(t('确认下架「{name}」？', { name: row.name }), t('提示'), {
+        confirmButtonText: t('确认下架'), cancelButtonText: t('取消'), type: 'warning',
+      });
+    }
+    await post(`/pdm/products/${row.id}/sale-status`, { sale_status: next });
+    ElMessage.success(next === 'on_sale' ? t('已上架') : t('已下架'));
     await loadProducts();
     await loadOptions();
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
@@ -1085,6 +1104,10 @@ onMounted(loadOptions);
           <el-option :label="$t('启用')" value="active" />
           <el-option :label="$t('停用')" value="inactive" />
         </el-select>
+        <el-select v-model="productState.sale_status" :placeholder="$t('在售状态')" clearable style="width:120px" @change="loadProducts">
+          <el-option :label="$t('上架在售')" value="on_sale" />
+          <el-option :label="$t('已下架')" value="off_sale" />
+        </el-select>
         <el-button @click="loadProducts">{{ $t('查询') }}</el-button>
       </div>
       <ScrollTable ref="productTableRef" :key="active" :loader="fetchProducts" height="calc(100vh - 360px)">
@@ -1137,11 +1160,21 @@ onMounted(loadOptions);
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="canMaintain" :label="$t('操作')" width="220" class-name="col-actions" fixed="right">
+        <el-table-column prop="sale_status" :label="$t('在售状态')" width="110" sortable="custom">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.sale_status === 'off_sale' ? 'info' : 'success'">
+              {{ row.sale_status === 'off_sale' ? $t('已下架') : $t('上架在售') }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="canMaintain" :label="$t('操作')" width="300" class-name="col-actions" fixed="right">
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="openProductEdit(row)">{{ $t('编辑') }}</el-button>
             <el-button size="small" text :type="row.status === 'active' ? 'danger' : 'success'" @click="toggleProduct(row)">
               {{ row.status === 'active' ? $t('停用') : $t('启用') }}
+            </el-button>
+            <el-button size="small" text :type="row.sale_status === 'on_sale' ? 'warning' : 'success'" @click="toggleSaleStatus(row)">
+              {{ row.sale_status === 'on_sale' ? $t('下架') : $t('上架') }}
             </el-button>
             <el-button size="small" text type="danger" @click="deleteMasterRow(row)">{{ $t('删除') }}</el-button>
           </template>
@@ -1389,6 +1422,12 @@ onMounted(loadOptions);
             <el-form-item :label="$t('单位')"><el-input v-model="productForm.unit" /></el-form-item>
           </el-col>
         </el-row>
+        <el-form-item :label="$t('在售状态')">
+          <el-radio-group v-model="productForm.sale_status">
+            <el-radio value="on_sale">{{ $t('上架在售') }}</el-radio>
+            <el-radio value="off_sale">{{ $t('已下架') }}</el-radio>
+          </el-radio-group>
+        </el-form-item>
 
         <template v-if="productForm.product_type === 'service'">
           <el-form-item :label="$t('服务简介')" required>

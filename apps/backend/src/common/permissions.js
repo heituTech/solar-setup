@@ -33,6 +33,7 @@ const PAGE_CATALOG = [
   { code: 'page:promotions', module: 'promotions', name: '促销管理', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:procurement', module: 'procurement', name: '采购管理', roles: ['procurement_specialist'] },
   { code: 'page:procurement-costs', module: 'procurement', name: '成本价管理', roles: ['procurement_specialist'] },
+  { code: 'page:procurement-product-attributes', module: 'procurement', name: '采购业务属性', roles: ['procurement_specialist'] },
   { code: 'page:procurement-suppliers', module: 'procurement', name: '供应商主数据', roles: [] },
   { code: 'page:sales-pricing', module: 'sales', name: '销售定价', roles: ['store_manager'] },
   { code: 'page:order-simulator', module: 'order-simulator', name: '订单模拟器', roles: ['store_manager', 'store_clerk'] },

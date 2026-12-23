@@ -12,11 +12,17 @@ const {
 
 const PRODUCT_TYPES = ['material', 'package', 'service', 'combination', 'service_package'];
 const STATUS_ENUM = ['active', 'inactive'];
+// 在售状态（商品上下架状态）：统一归属产品管理模块维护
+const SALE_STATUS_ENUM = ['on_sale', 'off_sale'];
 const CATEGORIES = ['module', 'inverter', 'battery', 'bracket', 'cable', 'distribution_box', 'package', 'combination', 'other'];
 // 物料分类标签：主材 / 电气辅材 / 结构材料
 const MATERIAL_TAGS = ['main_material', 'electrical_auxiliary', 'structural_material'];
 // 产品管理仅维护基础信息：物料产品价格统一由采购（成本）/销售（售价）模块维护
 const MATERIAL_PRICE_FIELDS = ['cost_price', 'sale_price', 'gross_margin', 'min_sale_price'];
+// 采购业务属性归属采购管理模块，产品管理接口禁止维护，避免跨模块重复配置
+const PROCUREMENT_ATTRIBUTE_FIELDS = [
+  'can_purchase', 'need_replenish', 'need_replenishment', 'supplier_supplying', 'procurement_attributes',
+];
 // 套餐生命周期：模拟（仅创建者可见）/ 在售（公司主数据）/ 作废（归档）
 const PACKAGE_STATUS = ['draft', 'on_sale', 'void'];
 // 服务项定价方式：固定价格 / 按光伏板、逆变器、电池价格比例
@@ -146,6 +152,13 @@ function buildPayload(body, { partial }) {
     payload.status = status;
   } else if (!partial) {
     payload.status = 'active';
+  }
+  if (has('sale_status')) {
+    const saleStatus = str(body.sale_status, { max: 20 }) || 'on_sale';
+    if (!SALE_STATUS_ENUM.includes(saleStatus)) badRequest('invalid_sale_status');
+    payload.sale_status = saleStatus;
+  } else if (!partial) {
+    payload.sale_status = 'on_sale';
   }
 
   if (!partial) {
@@ -604,6 +617,12 @@ async function listProducts(db, query = {}, user) {
     where.push("(p.product_type <> 'service' OR p.service_package_enabled = 1)");
   }
   if (query.status) { where.push('p.status = ?'); params.push(query.status); }
+  if (query.sale_status) {
+    const saleStatus = str(query.sale_status, { max: 20 });
+    if (!SALE_STATUS_ENUM.includes(saleStatus)) badRequest('invalid_sale_status');
+    where.push('p.sale_status = ?');
+    params.push(saleStatus);
+  }
   if (query.keyword) {
     where.push('(p.code LIKE ? OR p.name LIKE ? OR p.name_en LIKE ? OR p.brand LIKE ? OR p.model LIKE ?)');
     const like = `%${query.keyword}%`;
@@ -624,6 +643,7 @@ async function listProducts(db, query = {}, user) {
     cost_price: 'p.cost_price',
     gross_margin: 'p.gross_margin',
     status: 'p.status',
+    sale_status: 'p.sale_status',
     created_at: 'p.created_at',
     ...SPEC_SORT_SQL,
   }, 'p.id DESC');
@@ -706,9 +726,16 @@ function assertNoMaterialPriceInput(body, productType) {
   if (fields.length) fail('price_fields_not_allowed', 400, { fields });
 }
 
+function assertNoProcurementAttributeInput(body) {
+  const input = body || {};
+  const fields = PROCUREMENT_ATTRIBUTE_FIELDS.filter((field) => Object.prototype.hasOwnProperty.call(input, field));
+  if (fields.length) fail('procurement_fields_not_allowed', 400, { fields });
+}
+
 async function createProduct(db, body, user) {
   const requestedType = body && body.product_type ? String(body.product_type) : 'material';
   assertNoMaterialPriceInput(body, requestedType);
+  assertNoProcurementAttributeInput(body);
   const payload = buildPayload(body, { partial: false });
   const actor = { id: user && user.id, name: user && user.name };
   // 产品与服务仅管理员维护；门店角色只能在产品主数据里自建模拟套餐
@@ -731,6 +758,7 @@ async function createProduct(db, body, user) {
     payload.created_by_name = user.name || null;
     payload.store_id = user.store_id || null;
     payload.status = 'inactive';
+    payload.sale_status = 'off_sale';
   } else if (payload.product_type === 'service') {
     payload.unit = '';
     if (!payload.service_description) badRequest('service_description_required');
@@ -797,6 +825,7 @@ async function updateProduct(db, id, body, user) {
   const input = body || {};
   const nextType = input.product_type || before.product_type;
   assertNoMaterialPriceInput(input, nextType);
+  assertNoProcurementAttributeInput(input);
   const actor = { id: user && user.id, name: user && user.name };
   // 套餐仅在模拟态可编辑；在售/作废仅允许管理员维护最低售价，避免改动已上架内容
   if (isPackage(before) && before.package_status !== 'draft') {
@@ -816,8 +845,8 @@ async function updateProduct(db, id, body, user) {
   if (['service', 'service_package'].includes(before.product_type)) delete payload.min_sale_price;
   else delete payload.min_service_price;
   if (isPackage(before)) {
-    // 套餐的类型、分类、状态与价格均不允许人工维护
-    for (const field of ['product_type', 'category', 'status', 'sale_price', 'cost_price', 'gross_margin']) {
+    // 套餐的类型、分类、状态与价格均不允许人工维护；在售状态随套餐生命周期自动联动
+    for (const field of ['product_type', 'category', 'status', 'sale_status', 'sale_price', 'cost_price', 'gross_margin']) {
       delete payload[field];
     }
   } else if (before.product_type === 'service_package') {
@@ -1016,6 +1045,23 @@ async function setStatus(db, id, status, user) {
     });
   });
   return { id: Number(id), status: next };
+}
+
+async function setSaleStatus(db, id, saleStatus, user) {
+  const before = await rawProduct(db, id);
+  if (isPackage(before)) conflict('package_sale_status_managed_by_lifecycle');
+  const actor = { id: user && user.id, name: user && user.name };
+  const next = str(saleStatus, { max: 20 }) || '';
+  if (!SALE_STATUS_ENUM.includes(next)) badRequest('invalid_sale_status');
+  await withTransaction(db, async (conn) => {
+    await conn.query('UPDATE products SET sale_status = ? WHERE id = ?', [next, id]);
+    await record(conn, {
+      module: 'pdm', entity: 'product', entityId: id,
+      action: next === 'on_sale' ? 'sale_on' : 'sale_off', actor,
+      before: { sale_status: before.sale_status }, after: { sale_status: next },
+    });
+  });
+  return { id: Number(id), sale_status: next };
 }
 
 // 产品删除阻断：按引用来源归类，并补充可供管理员定位业务数据的摘要信息
@@ -1275,12 +1321,13 @@ async function deleteProduct(db, id, user) {
 // ---------------------------------------------------------------------------
 async function publishPackageDirect(conn, product, user, action = 'publish_direct') {
   await conn.query(
-    "UPDATE products SET package_status = 'on_sale', status = 'active' WHERE id = ?", [product.id]
+    "UPDATE products SET package_status = 'on_sale', status = 'active', sale_status = 'on_sale' WHERE id = ?", [product.id]
   );
   await record(conn, {
     module: 'pdm', entity: 'product', entityId: product.id, action,
     actor: { id: user.id, name: user.name },
-    before: { package_status: product.package_status }, after: { package_status: 'on_sale', status: 'active' },
+    before: { package_status: product.package_status },
+    after: { package_status: 'on_sale', status: 'active', sale_status: 'on_sale' },
   });
 }
 
@@ -1381,7 +1428,7 @@ async function setPackageStatus(db, id, action, user) {
     const next = { package_status: 'void', status: 'inactive' };
     await withTransaction(db, async (conn) => {
       await conn.query(
-        "UPDATE products SET package_status = 'void', status = 'inactive' WHERE id = ?", [id]
+        "UPDATE products SET package_status = 'void', status = 'inactive', sale_status = 'off_sale' WHERE id = ?", [id]
       );
       await record(conn, {
         module: 'pdm', entity: 'product', entityId: id, action: 'void', actor,
@@ -1394,7 +1441,7 @@ async function setPackageStatus(db, id, action, user) {
   const next = { package_status: 'draft', status: 'inactive' };
   await withTransaction(db, async (conn) => {
     await conn.query(
-      "UPDATE products SET package_status = 'draft', status = 'inactive' WHERE id = ?", [id]
+      "UPDATE products SET package_status = 'draft', status = 'inactive', sale_status = 'off_sale' WHERE id = ?", [id]
     );
     await record(conn, {
       module: 'pdm', entity: 'product', entityId: id, action: 'restore', actor,
@@ -2134,7 +2181,7 @@ async function deleteServicePackage(db, id, user) {
 
 module.exports = {
   listProducts, getProduct, createProduct, updateProduct,
-  saveBom, saveCombination, setStatus, deleteProduct,
+  saveBom, saveCombination, setStatus, setSaleStatus, deleteProduct,
   listPackages, listCombinations, expandPackage, packageSnapshot,
   requestPublish, reviewPublishRequest, setPackageStatus,
   listServicePackages, getServicePackage, createServicePackage,

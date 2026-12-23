@@ -100,6 +100,11 @@ async function setStatus(ctx) {
   ctx.body = await service.setStatus(ctx.app.db, ctx.params.id, body.status, ctx.state.user);
 }
 
+async function setSaleStatus(ctx) {
+  const body = ctx.request.body || {};
+  ctx.body = await service.setSaleStatus(ctx.app.db, ctx.params.id, body.sale_status, ctx.state.user);
+}
+
 async function deleteProduct(ctx) {
   ctx.body = await service.deleteProduct(ctx.app.db, ctx.params.id, ctx.state.user);
 }
@@ -225,6 +230,8 @@ function mount(router, app) {
   // 产品组合与启停仍仅管理员维护；物理删除：管理员可删任意产品，套餐创建者可删本人套餐
   router.put('/pv/api/erp/pdm/products/:id/combination', app.auth, roles('admin'), saveCombination);
   router.post('/pv/api/erp/pdm/products/:id/status', app.auth, roles('admin'), setStatus);
+  // 在售状态（商品上下架状态）统一由产品管理模块维护
+  router.post('/pv/api/erp/pdm/products/:id/sale-status', app.auth, roles('admin'), setSaleStatus);
   router.delete('/pv/api/erp/pdm/products/:id', app.auth,
     roles('admin', 'store_manager', 'store_clerk'), deleteProduct);
 }

@@ -4,12 +4,14 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const routes = require('../../src/procurement/routes');
 const service = require('../../src/procurement/service');
+const productAttributes = require('../../src/procurement/product-attributes');
 
 function captureRoutes() {
   const captured = [];
   const router = {
     get(path, ...stack) { captured.push({ method: 'GET', path, stack }); },
     post(path, ...stack) { captured.push({ method: 'POST', path, stack }); },
+    put(path, ...stack) { captured.push({ method: 'PUT', path, stack }); },
     patch(path, ...stack) { captured.push({ method: 'PATCH', path, stack }); },
     delete(path, ...stack) { captured.push({ method: 'DELETE', path, stack }); },
   };
@@ -51,7 +53,7 @@ test.afterEach(restoreService);
 
 test('mount registers all procurement routes with auth and admin/procurement_specialist guard', () => {
   const { captured, app } = captureRoutes();
-  assert.equal(captured.length, 15);
+  assert.equal(captured.length, 18);
   const keys = captured.map((route) => `${route.method} ${route.path}`);
   assert.ok(keys.includes(`GET ${BASE}/options`));
   assert.ok(keys.includes(`POST ${BASE}/quotes/compare`));
@@ -67,6 +69,9 @@ test('mount registers all procurement routes with auth and admin/procurement_spe
   assert.ok(keys.includes(`POST ${BASE}/quotes/:id/transfer`));
   assert.ok(keys.includes(`GET ${BASE}/approvals`));
   assert.ok(keys.includes(`GET ${BASE}/change-logs`));
+  assert.ok(keys.includes(`GET ${BASE}/product-attributes`));
+  assert.ok(keys.includes(`GET ${BASE}/product-attributes/:productId`));
+  assert.ok(keys.includes(`PUT ${BASE}/product-attributes/:productId`));
   const compareIndex = keys.indexOf(`POST ${BASE}/quotes/compare`);
   const exportIndex = keys.indexOf(`POST ${BASE}/quotes/compare/export`);
   const idIndex = keys.indexOf(`GET ${BASE}/quotes/:id`);
@@ -202,6 +207,30 @@ test('route handlers delegate to service and set responses', async () => {
   await getHandler(captured, 'GET', `${BASE}/change-logs`)(ctx);
   assert.equal(ctx.body.name, 'listChangeLogs');
   assert.deepEqual(calls.at(-1).args[1], { quote_id: '1' });
+
+  const attrOrig = { ...productAttributes };
+  const attrCalls = [];
+  productAttributes.listProductAttributes = async (db, query) => { attrCalls.push(['list', db, query]); return { items: [] }; };
+  productAttributes.getProductAttributes = async (db, id) => { attrCalls.push(['get', db, id]); return { product_id: Number(id) }; };
+  productAttributes.updateProductAttributes = async (db, id, body, user) => { attrCalls.push(['update', db, id, body, user]); return { product_id: Number(id), ...body }; };
+  try {
+    ctx = makeCtx({ query: { keyword: 'M10' } });
+    await getHandler(captured, 'GET', `${BASE}/product-attributes`)(ctx);
+    assert.deepEqual(ctx.body, { items: [] });
+    assert.deepEqual(attrCalls.at(-1), ['list', ctx.app.db, { keyword: 'M10' }]);
+
+    ctx = makeCtx({ params: { productId: '3' } });
+    await getHandler(captured, 'GET', `${BASE}/product-attributes/:productId`)(ctx);
+    assert.equal(ctx.body.product_id, 3);
+    assert.deepEqual(attrCalls.at(-1), ['get', ctx.app.db, '3']);
+
+    ctx = makeCtx({ params: { productId: '3' }, requestBody: { can_purchase: 0 } });
+    await getHandler(captured, 'PUT', `${BASE}/product-attributes/:productId`)(ctx);
+    assert.equal(ctx.body.can_purchase, 0);
+    assert.deepEqual(attrCalls.at(-1), ['update', ctx.app.db, '3', { can_purchase: 0 }, ctx.state.user]);
+  } finally {
+    Object.assign(productAttributes, attrOrig);
+  }
 });
 
 test('route helpers tolerate empty query/body and non-object ctx.body', async () => {

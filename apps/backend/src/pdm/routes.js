@@ -6,6 +6,7 @@ const { isAdmin } = require('../common/scope');
 const { notFound } = require('../common/http');
 const { buildPackagePdfFile } = require('./package-pdf');
 const service = require('./service');
+const parameters = require('./parameters');
 
 // 非管理员隐藏成本相关字段：cost_price / component_cost_price / bom_cost / margin / cost
 // margin 与 bom_cost 可反推出进价，随成本一并隐藏；components 与分页 items 递归处理
@@ -145,6 +146,46 @@ async function previewPackage(ctx) {
   ctx.body = await service.previewPackage(ctx.app.db, ctx.request.body || {});
 }
 
+// ---------------- 品类参数模板 & 参数定义（EAV） ----------------
+async function getCategoryTemplate(ctx) {
+  ctx.body = await parameters.getCategoryTemplate(ctx.app.db, ctx.params.code, {
+    includeInactive: ctx.query.include_inactive === '1',
+  });
+}
+
+async function listParameterDefinitions(ctx) {
+  ctx.body = await parameters.listDefinitions(ctx.app.db, ctx.query);
+}
+
+async function createParameterDefinition(ctx) {
+  ctx.body = await parameters.createDefinition(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+  ctx.status = 201;
+}
+
+async function updateParameterDefinition(ctx) {
+  ctx.body = await parameters.updateDefinition(ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user);
+}
+
+async function deleteParameterDefinition(ctx) {
+  ctx.body = await parameters.deleteDefinition(ctx.app.db, ctx.params.id, ctx.state.user);
+}
+
+async function saveCategoryTemplate(ctx) {
+  ctx.body = await parameters.saveCategoryTemplate(ctx.app.db, ctx.params.code, ctx.request.body || {}, ctx.state.user);
+}
+
+async function bindCategoryParameter(ctx) {
+  ctx.body = await parameters.bindCategoryParameter(
+    ctx.app.db, ctx.params.code, ctx.params.parameterId, ctx.state.user
+  );
+}
+
+async function unbindCategoryParameter(ctx) {
+  ctx.body = await parameters.unbindCategoryParameter(
+    ctx.app.db, ctx.params.code, ctx.params.parameterId, ctx.state.user
+  );
+}
+
 function mount(router, app) {
   // 查询类：所有登录用户可用（销售开单 / 报价需要选套餐）；成本相关字段仅管理员可见
   router.get('/pv/api/erp/pdm/products', app.auth, hideCost(listProducts));
@@ -161,6 +202,16 @@ function mount(router, app) {
   router.delete('/pv/api/erp/pdm/service-packages/:id', app.auth, roles('admin'), deleteServicePackage);
   // 套餐模拟器实时预览：按当前产品/组合/服务/服务包明细计算比例服务价
   router.post('/pv/api/erp/pdm/package-preview', app.auth, hideCost(previewPackage));
+
+  // 品类参数模板：登录用户读取当前品类允许参数（产品录入/编辑动态展示）；管理维护仅管理员
+  router.get('/pv/api/erp/pdm/categories/:code/parameters', app.auth, getCategoryTemplate);
+  router.put('/pv/api/erp/pdm/categories/:code/parameters', app.auth, roles('admin'), saveCategoryTemplate);
+  router.post('/pv/api/erp/pdm/categories/:code/parameters/:parameterId', app.auth, roles('admin'), bindCategoryParameter);
+  router.delete('/pv/api/erp/pdm/categories/:code/parameters/:parameterId', app.auth, roles('admin'), unbindCategoryParameter);
+  router.get('/pv/api/erp/pdm/parameter-definitions', app.auth, roles('admin'), listParameterDefinitions);
+  router.post('/pv/api/erp/pdm/parameter-definitions', app.auth, roles('admin'), createParameterDefinition);
+  router.patch('/pv/api/erp/pdm/parameter-definitions/:id', app.auth, roles('admin'), updateParameterDefinition);
+  router.delete('/pv/api/erp/pdm/parameter-definitions/:id', app.auth, roles('admin'), deleteParameterDefinition);
 
   // 套餐：门店角色可自建模拟套餐，默认仅创建者可见；上架需店长审批
   router.post('/pv/api/erp/pdm/products', app.auth, roles('admin', 'store_manager', 'store_clerk'), createProduct);

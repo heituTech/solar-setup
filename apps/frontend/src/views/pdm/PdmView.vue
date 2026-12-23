@@ -7,6 +7,7 @@ import { money } from '@/utils/format';
 import { salePriceByMargin, DEFAULT_GROSS_MARGIN } from '@/utils/pricing';
 import { defaultCategoryFor } from '@/utils/pickerCategory';
 import { MATERIAL_TAGS, materialTagLabel } from '@/utils/materialCategory';
+import { MATERIAL_SPEC_COLUMNS } from '@/utils/productSpecColumns';
 import { downloadPackagePdf } from '@/utils/packagePdf';
 import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
@@ -29,135 +30,10 @@ const packageTableRef = ref(null);
 const productState = reactive({ keyword: '', category: '', material_tag: '', status: '' });
 const packageState = reactive({ keyword: '', package_status: '' });
 
-// 按产品分类展示不同的结构化规格字段，落到 products.spec_json
-const SPEC_SCHEMA = {
-  module: [
-    { key: 'power_w', label: '功率(W)', type: 'number' },
-    { key: 'efficiency', label: '效率(%)', type: 'number' },
-    { key: 'width_mm', label: '宽度(mm)', type: 'number' },
-    { key: 'height_mm', label: '高度(mm)', type: 'number' },
-    { key: 'weight_kg', label: '重量(kg)', type: 'number' },
-    { key: 'thickness_mm', label: '厚度(mm)', type: 'number' },
-    { key: 'cell_type', label: '电池片类型', type: 'text' },
-    { key: 'cells', label: '电池片数', type: 'number' },
-    { key: 'vmp_v', label: '工作电压 Vmp(V)', type: 'number' },
-    { key: 'imp_a', label: '工作电流 Imp(A)', type: 'number' },
-    { key: 'voc_v', label: '开路电压 Voc(V)', type: 'number' },
-    { key: 'isc_a', label: '短路电流 Isc(A)', type: 'number' },
-    { key: 'noct_power_w', label: 'NOCT 最大功率(W)', type: 'number' },
-    { key: 'noct_vmp_v', label: 'NOCT 工作电压(V)', type: 'number' },
-    { key: 'noct_imp_a', label: 'NOCT 工作电流(A)', type: 'number' },
-    { key: 'noct_voc_v', label: 'NOCT 开路电压(V)', type: 'number' },
-    { key: 'noct_isc_a', label: 'NOCT 短路电流(A)', type: 'number' },
-    { key: 'max_system_voltage', label: '最大系统电压', type: 'text' },
-    { key: 'max_series_fuse', label: '最大串联熔丝', type: 'text' },
-    { key: 'operating_temp', label: '工作温度', type: 'text' },
-    { key: 'bifacial_power_w', label: '双面增益功率(W)', type: 'number' },
-    { key: 'bifacial_vmp_v', label: '双面工作电压(V)', type: 'number' },
-    { key: 'bifacial_imp_a', label: '双面工作电流(A)', type: 'number' },
-    { key: 'bifacial_voc_v', label: '双面开路电压(V)', type: 'number' },
-    { key: 'bifacial_isc_a', label: '双面短路电流(A)', type: 'number' },
-    { key: 'bifaciality', label: '双面率', type: 'text' },
-    { key: 'front_glass', label: '前板玻璃', type: 'text' },
-    { key: 'back_glass', label: '背板玻璃', type: 'text' },
-    { key: 'frame', label: '边框', type: 'text' },
-    { key: 'junction_box', label: '接线盒', type: 'text' },
-    { key: 'cable', label: '线缆', type: 'text' },
-    { key: 'bypass_diodes', label: '旁路二极管', type: 'number' },
-    { key: 'wind_snow_load', label: '风/雪载荷', type: 'text' },
-    { key: 'connector', label: '连接器', type: 'text' },
-    { key: 'packing', label: '包装', type: 'text' },
-    { key: 'warranty_years', label: '质保(年)', type: 'number' },
-  ],
-  inverter: [
-    { key: 'rated_kw', label: '额定功率(kW)', type: 'number' },
-    { key: 'phases', label: '相数', type: 'text' },
-    { key: 'mppt', label: 'MPPT 路数', type: 'number' },
-    { key: 'topology', label: '输入制式', type: 'text' },
-    { key: 'rated_input_voltage', label: '额定输入电压', type: 'text' },
-    { key: 'input_voltage_range', label: '输入电压范围', type: 'text' },
-    { key: 'input_freq_range', label: '输入频率范围', type: 'text' },
-    { key: 'rated_power_battery_w', label: '电池逆变功率(W)', type: 'number' },
-    { key: 'rated_power_pv_w', label: '光伏逆变功率(W)', type: 'number' },
-    { key: 'output_voltage', label: '输出电压', type: 'text' },
-    { key: 'output_freq', label: '输出频率', type: 'text' },
-    { key: 'waveform', label: '波形', type: 'text' },
-    { key: 'transfer_time', label: '切换时间', type: 'text' },
-    { key: 'peak_power_va', label: '峰值功率(VA)', type: 'number' },
-    { key: 'overload', label: '过载能力', type: 'text' },
-    { key: 'grid_output_voltage', label: '并网输出电压', type: 'text' },
-    { key: 'grid_voltage_range', label: '馈入电网电压范围', type: 'text' },
-    { key: 'grid_freq_range', label: '馈入电网频率范围', type: 'text' },
-    { key: 'rated_output_current', label: '标称输出电流', type: 'text' },
-    { key: 'power_factor', label: '功率因数', type: 'text' },
-    { key: 'max_efficiency', label: '最大转换效率(%)', type: 'number' },
-    { key: 'battery_voltage', label: '电池额定电压', type: 'text' },
-    { key: 'bulk_charge_voltage', label: '恒压充电电压', type: 'text' },
-    { key: 'float_charge_voltage', label: '浮充充电电压', type: 'text' },
-    { key: 'pv_charge_mode', label: 'PV 充电方式', type: 'text' },
-    { key: 'pv_max_input_power', label: 'PV 最大输入功率', type: 'text' },
-    { key: 'mppt_voltage_range', label: 'MPPT 输入电压范围', type: 'text' },
-    { key: 'mppt_best_voltage_range', label: '最佳 Vmp 工作范围', type: 'text' },
-    { key: 'pv_max_input_voltage', label: '最大 PV 输入电压', type: 'text' },
-    { key: 'pv_max_input_current', label: '最大 PV 输入电流', type: 'text' },
-    { key: 'pv_max_charge_current', label: '最大 PV 充电电流', type: 'text' },
-    { key: 'grid_max_charge_current', label: '最大市电充电电流', type: 'text' },
-    { key: 'max_charge_current', label: '最大充电电流', type: 'text' },
-    { key: 'lcd', label: 'LCD 显示', type: 'text' },
-    { key: 'rs232', label: 'RS232', type: 'text' },
-    { key: 'comm_slot', label: '扩展插槽通讯接口', type: 'text' },
-    { key: 'parallel', label: '并机接口', type: 'text' },
-    { key: 'operating_temp', label: '运行环境温度', type: 'text' },
-    { key: 'operating_humidity', label: '运行环境湿度', type: 'text' },
-    { key: 'storage_temp', label: '储存温度', type: 'text' },
-    { key: 'altitude', label: '海拔', type: 'text' },
-    { key: 'noise', label: '噪音', type: 'text' },
-    { key: 'certification', label: '标准认证', type: 'text' },
-  ],
-  battery: [
-    { key: 'capacity_kwh', label: '容量(kWh)', type: 'number' },
-    { key: 'voltage', label: '电压(V)', type: 'number' },
-    { key: 'cycles', label: '循环次数', type: 'number' },
-    { key: 'battery_type', label: '电池类型', type: 'text' },
-    { key: 'operating_voltage', label: '工作电压', type: 'text' },
-    { key: 'max_current_a', label: '最大充放电电流(A)', type: 'number' },
-    { key: 'peak_current_a', label: '峰值电流(15s)(A)', type: 'number' },
-    { key: 'max_power_w', label: '最大充放电功率(W)', type: 'number' },
-    { key: 'dod', label: '放电深度(DOD)', type: 'text' },
-    { key: 'scalability', label: '可扩展性', type: 'text' },
-    { key: 'communication', label: '通讯接口', type: 'text' },
-    { key: 'protection_level', label: '防护等级', type: 'text' },
-    { key: 'charge_temp', label: '充电温度', type: 'text' },
-    { key: 'discharge_temp', label: '放电温度', type: 'text' },
-    { key: 'display', label: '显示', type: 'text' },
-    { key: 'installation', label: '安装方式', type: 'text' },
-    { key: 'protection', label: '保护功能', type: 'text' },
-    { key: 'warranty_years', label: '质保(年)', type: 'number' },
-    { key: 'net_weight_kg', label: '净重(kg)', type: 'number' },
-    { key: 'gross_weight_kg', label: '毛重(kg)', type: 'number' },
-    { key: 'dimensions', label: '产品尺寸', type: 'text' },
-    { key: 'package_dimension', label: '包装尺寸', type: 'text' },
-    { key: 'charge_voltage', label: '最大充电电压', type: 'text' },
-    { key: 'float_voltage', label: '浮充电压', type: 'text' },
-    { key: 'cut_off_voltage', label: '截止电压', type: 'text' },
-  ],
-  bracket: [
-    { key: 'material', label: '材质', type: 'text' },
-    { key: 'thickness_mm', label: '厚度(mm)', type: 'number' },
-  ],
-  cable: [
-    { key: 'section_mm2', label: '截面积(mm²)', type: 'number' },
-    { key: 'voltage', label: '耐压(V)', type: 'number' },
-  ],
-  distribution_box: [
-    { key: 'rated_kw', label: '额定功率(kW)', type: 'number' },
-    { key: 'ip', label: '防护等级', type: 'text' },
-  ],
-  other: [],
-  package: [],
-};
-
 const categoryLabel = (value) => (options.value.product_categories.find((item) => item.value === value) || {}).label || value;
+// 产品主数据查询列表：按筛选分类展示与产品选择器一致的专属规格列
+const productSpecColumns = computed(() => (active.value === 'products'
+  ? (MATERIAL_SPEC_COLUMNS[productState.category] || []) : []));
 const componentProducts = computed(() => (options.value.products || []).filter((item) => item.product_type !== 'package'));
 const supplierName = (id) => (options.value.suppliers.find((item) => item.id === id) || {}).name || '-';
 
@@ -191,7 +67,119 @@ const productDialog = ref(false);
 const productEditingId = ref(null);
 const productForm = ref({});
 const specForm = ref({});
-const specFields = computed(() => SPEC_SCHEMA[productForm.value.category] || []);
+const parameterTemplate = ref([]);
+const parameterTemplateLoading = ref(false);
+let parameterTemplateRequestSeq = 0;
+// 规格参数完全由品类参数模板驱动：仅展示当前品类绑定的允许参数
+const specFields = computed(() => parameterTemplate.value.filter((field) => field.status === 'active'));
+
+function fieldRules(field) {
+  return field && field.validation_rules && typeof field.validation_rules === 'object'
+    ? field.validation_rules : {};
+}
+function fieldRule(field, key) {
+  const rules = fieldRules(field);
+  return rules[key] === undefined || rules[key] === null || rules[key] === '' ? undefined : rules[key];
+}
+function fieldOptions(field) {
+  const options = fieldRules(field).options;
+  if (!Array.isArray(options)) return [];
+  return options.map((item) => (item && typeof item === 'object'
+    ? { value: String(item.value), label: String(item.label === undefined ? item.value : item.label) }
+    : { value: String(item), label: String(item) }));
+}
+function coerceSpecValue(field, raw) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (field.data_type === 'number') {
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : undefined;
+  }
+  if (field.data_type === 'boolean') {
+    return raw === true || raw === 1 || raw === '1' || raw === 'true';
+  }
+  return String(raw);
+}
+function buildSpecForm(fields, detail) {
+  const result = {};
+  const eav = detail && detail.parameter_values ? detail.parameter_values : {};
+  const legacy = detail && detail.spec_json && typeof detail.spec_json === 'object' ? detail.spec_json : {};
+  for (const field of fields) {
+    let raw = eav[field.code];
+    if ((raw === undefined || raw === null || raw === '') && field.spec_key
+      && Object.prototype.hasOwnProperty.call(legacy, field.spec_key)) {
+      raw = legacy[field.spec_key];
+    }
+    const value = coerceSpecValue(field, raw);
+    if (value !== undefined) result[field.code] = value;
+  }
+  return result;
+}
+function validateSpecFields(fields, form) {
+  for (const field of fields) {
+    const raw = form[field.code];
+    const empty = raw === undefined || raw === null || raw === '';
+    if (field.is_required && empty) {
+      return t('请填写必填参数：{name}', { name: t(field.name) });
+    }
+    if (empty) continue;
+    const rules = fieldRules(field);
+    if (field.data_type === 'number') {
+      const num = Number(raw);
+      if (!Number.isFinite(num)) return t('参数「{name}」必须为数字', { name: t(field.name) });
+      if (rules.integer && !Number.isInteger(num)) return t('参数「{name}」必须为整数', { name: t(field.name) });
+      if (rules.min !== undefined && num < Number(rules.min)) {
+        return t('参数「{name}」不能小于 {min}', { name: t(field.name), min: rules.min });
+      }
+      if (rules.max !== undefined && num > Number(rules.max)) {
+        return t('参数「{name}」不能大于 {max}', { name: t(field.name), max: rules.max });
+      }
+    } else if (field.data_type === 'select') {
+      const options = fieldOptions(field);
+      const text = String(raw);
+      if (options.length && !options.some((item) => item.value === text)) {
+        return t('参数「{name}」不在可选范围内', { name: t(field.name) });
+      }
+    } else if (field.data_type === 'text') {
+      const text = String(raw);
+      if (rules.minLength !== undefined && text.length < Number(rules.minLength)) {
+        return t('参数「{name}」长度不能少于 {min} 位', { name: t(field.name), min: rules.minLength });
+      }
+      if (rules.maxLength !== undefined && text.length > Number(rules.maxLength)) {
+        return t('参数「{name}」长度不能超过 {max} 位', { name: t(field.name), max: rules.maxLength });
+      }
+      if (rules.pattern) {
+        let regexp = null;
+        try { regexp = new RegExp(rules.pattern); } catch { regexp = null; }
+        if (regexp && !regexp.test(text)) return t('参数「{name}」格式不符合校验规则', { name: t(field.name) });
+      }
+    }
+  }
+  return '';
+}
+async function loadCategoryTemplate(category) {
+  const seq = ++parameterTemplateRequestSeq;
+  parameterTemplateLoading.value = true;
+  try {
+    if (!category) {
+      if (seq === parameterTemplateRequestSeq) parameterTemplate.value = [];
+      return;
+    }
+    const data = await get(`/pdm/categories/${encodeURIComponent(category)}/parameters`);
+    if (seq !== parameterTemplateRequestSeq) return;
+    parameterTemplate.value = (data && data.parameters) || [];
+  } catch (error) {
+    if (seq === parameterTemplateRequestSeq) {
+      parameterTemplate.value = [];
+      ElMessage.error(error.message || t('加载品类参数模板失败'));
+    }
+  } finally {
+    if (seq === parameterTemplateRequestSeq) parameterTemplateLoading.value = false;
+  }
+}
+function onProductCategoryChange(category) {
+  specForm.value = {};
+  loadCategoryTemplate(category);
+}
 // 售价 = 成本价 ÷（1 - 毛利润率），售价不可直接编辑，由系统管理员维护的毛利润率与成本价联动计算
 const productSalePrice = computed(() => salePriceByMargin(productForm.value.cost_price, productForm.value.gross_margin));
 
@@ -212,8 +200,10 @@ function blankProduct(productType = 'material') {
 function openProductCreate(productType = 'material') {
   productForm.value = blankProduct(productType);
   specForm.value = {};
+  parameterTemplate.value = [];
   productEditingId.value = null;
   productDialog.value = true;
+  loadCategoryTemplate(productForm.value.category);
 }
 
 async function openProductEdit(row) {
@@ -240,9 +230,12 @@ async function openProductEdit(row) {
     service_ratio_inverter: Number(detail.service_ratio_inverter || 0),
     service_ratio_battery: Number(detail.service_ratio_battery || 0),
   };
-  specForm.value = detail.spec_json || {};
+  specForm.value = {};
+  parameterTemplate.value = [];
   productEditingId.value = row.id;
   productDialog.value = true;
+  await loadCategoryTemplate(productForm.value.category);
+  specForm.value = buildSpecForm(specFields.value, detail);
 }
 
 async function saveProduct() {
@@ -255,7 +248,15 @@ async function saveProduct() {
     if (description.length > 500) return ElMessage.warning(t('服务简介不能超过 500 字'));
     productForm.value.service_description = description;
   }
-  const payload = { ...productForm.value, spec_json: specForm.value };
+  const specError = validateSpecFields(specFields.value, specForm.value);
+  if (specError) return ElMessage.warning(specError);
+  const parameterValues = {};
+  for (const field of specFields.value) {
+    const value = specForm.value[field.code];
+    if (value === undefined || value === null || value === '') continue;
+    parameterValues[field.code] = value;
+  }
+  const payload = { ...productForm.value, parameter_values: parameterValues };
   if (productForm.value.product_type === 'service') {
     payload.sale_price = payload.service_pricing_mode === 'ratio' ? 0 : Number(payload.sale_price || 0);
     payload.cost_price = 0;
@@ -277,6 +278,16 @@ async function saveProduct() {
       ElMessage.error(code
         ? t('已存在相同供应商、品牌和型号的产品：{code}', { code })
         : t('已存在相同供应商、品牌和型号的产品'));
+    } else if (error.code === 'parameter_required') {
+      const name = (error.details && error.details.name) || '';
+      ElMessage.error(t('请填写必填参数：{name}', { name }));
+    } else if (error.code === 'parameter_not_allowed_for_category') {
+      ElMessage.error(t('当前品类参数模板不允许该参数'));
+    } else if (error.code === 'invalid_parameter_value') {
+      const detail = error.details || {};
+      ElMessage.error(detail.name
+        ? t('参数「{name}」值不合法', { name: detail.name })
+        : t('参数值不合法'));
     } else {
       ElMessage.error(error.message || t('保存失败'));
     }
@@ -1082,6 +1093,10 @@ onMounted(loadOptions);
           <el-table-column prop="category" :label="$t('分类')" min-width="110" sortable="custom">
             <template #default="{ row }">{{ $t(categoryLabel(row.category)) }}</template>
           </el-table-column>
+          <el-table-column v-for="col in productSpecColumns" :key="col.key" :prop="col.key"
+            :label="$t(col.label)" :min-width="col.minWidth || 105" sortable="custom">
+            <template #default="{ row }">{{ col.value(row) }}</template>
+          </el-table-column>
           <el-table-column prop="material_tag" :label="$t('分类标签')" min-width="110" sortable="custom">
             <template #default="{ row }">{{ $t(materialTagLabel(row.material_tag)) }}</template>
           </el-table-column>
@@ -1429,7 +1444,7 @@ onMounted(loadOptions);
           <el-row :gutter="12">
             <el-col :xs="24" :sm="12">
               <el-form-item :label="$t('分类')">
-                <el-select v-model="productForm.category" style="width:100%">
+                <el-select v-model="productForm.category" style="width:100%" @change="onProductCategoryChange">
                   <el-option v-for="item in options.product_categories.filter((c) => c.value !== 'package')" :key="item.value"
                     :label="$t(item.label)" :value="item.value" />
                 </el-select>
@@ -1471,12 +1486,25 @@ onMounted(loadOptions);
               <div class="muted" style="line-height:32px">{{ $t('促销后金额不得低于该价格，留空表示不限制') }}</div>
             </el-col>
           </el-row>
-          <el-form-item v-if="specFields.length" :label="$t('规格参数')">
+          <el-form-item v-if="parameterTemplateLoading" :label="$t('规格参数')">
+            <span class="muted">{{ $t('加载中...') }}</span>
+          </el-form-item>
+          <el-form-item v-else-if="specFields.length" :label="$t('规格参数')">
             <el-row :gutter="12" style="width:100%;max-height:320px;overflow:auto">
-              <el-col v-for="field in specFields" :key="field.key" :xs="24" :sm="12" :lg="8">
-                <div class="muted" style="margin-bottom:4px">{{ $t(field.label) }}</div>
-                <el-input v-if="field.type === 'text'" v-model="specForm[field.key]" />
-                <el-input-number v-else v-model="specForm[field.key]" :min="0" :precision="2" style="width:100%" />
+              <el-col v-for="field in specFields" :key="field.code" :xs="24" :sm="12" :lg="8">
+                <div class="muted" style="margin-bottom:4px">
+                  <span v-if="field.is_required" style="color:#f56c6c">* </span>{{ $t(field.name) }}<span v-if="field.unit"> ({{ field.unit }})</span>
+                </div>
+                <el-input v-if="field.data_type === 'text'" v-model="specForm[field.code]" clearable />
+                <el-input-number v-else-if="field.data_type === 'number'" v-model="specForm[field.code]"
+                  :min="fieldRule(field, 'min')" :max="fieldRule(field, 'max')"
+                  :precision="fieldRules(field).integer ? 0 : 2" :step="fieldRules(field).integer ? 1 : 0.01"
+                  :value-on-clear="null" style="width:100%" />
+                <el-select v-else-if="field.data_type === 'select'" v-model="specForm[field.code]" clearable style="width:100%">
+                  <el-option v-for="item in fieldOptions(field)" :key="item.value" :label="item.label" :value="item.value" />
+                </el-select>
+                <el-switch v-else-if="field.data_type === 'boolean'" v-model="specForm[field.code]" />
+                <el-input v-else v-model="specForm[field.code]" clearable />
               </el-col>
             </el-row>
           </el-form-item>

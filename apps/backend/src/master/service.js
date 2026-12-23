@@ -244,18 +244,26 @@ async function options(db, user) {
   const [captains] = await db.query(
     "SELECT id, name, username FROM users WHERE role = 'construction_captain' AND status = 'active' ORDER BY id"
   );
+  // 品类字典：从 product_categories 动态读取，便于后续扩展到千级品类而无需改代码
+  const [categoryRows] = await db.query(
+    `SELECT code AS value, name AS label, name_en, name_km
+     FROM product_categories
+     WHERE status = 'active' AND code <> 'combination'
+     ORDER BY sort_order, id`
+  );
+  const fallbackCategories = [
+    { value: 'module', label: '光伏组件' },
+    { value: 'inverter', label: '逆变器' },
+    { value: 'battery', label: '电池' },
+    { value: 'bracket', label: '支架' },
+    { value: 'cable', label: '线缆' },
+    { value: 'distribution_box', label: '配电箱' },
+    { value: 'package', label: '套餐' },
+    { value: 'other', label: '其他' },
+  ];
   return {
     stores, products, packages, suppliers, engineers, crews, captains,
-    product_categories: [
-      { value: 'module', label: '光伏组件' },
-      { value: 'inverter', label: '逆变器' },
-      { value: 'battery', label: '电池' },
-      { value: 'bracket', label: '支架' },
-      { value: 'cable', label: '线缆' },
-      { value: 'distribution_box', label: '配电箱' },
-      { value: 'package', label: '套餐' },
-      { value: 'other', label: '其他' },
-    ],
+    product_categories: categoryRows.length ? categoryRows : fallbackCategories,
     payment_methods: [
       { value: 'cash', label: '现金' },
       { value: 'bank', label: '银行转账' },

@@ -91,6 +91,7 @@ const MENUS = [
     children: [
       { path: '/master', label: '主数据', icon: Grid, roles: ['admin'], perm: 'page:master' },
       { path: '/pdm', label: '产品主数据', icon: Goods, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:pdm' },
+      { path: '/pdm/parameters', label: '产品参数', icon: Grid, roles: ['admin'], perm: 'page:pdm-parameters' },
       { path: '/supplier-approvals', label: '供货价审批', icon: Checked, roles: ['admin'], perm: 'page:supplier-approvals' },
       { path: '/supplier', label: '供应商产品', icon: Goods, roles: ['supplier'], perm: 'page:supplier' },
       { path: '/users', label: '账号管理', icon: UserFilled, roles: ['admin'], perm: 'page:users' },

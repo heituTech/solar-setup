@@ -42,6 +42,7 @@ const PAGE_CATALOG = [
   { code: 'page:approvals', module: 'approvals', name: '审批管理', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:master', module: 'master', name: '主数据', roles: [] },
   { code: 'page:pdm', module: 'pdm', name: '产品数据', roles: ['store_manager', 'store_clerk'] },
+  { code: 'page:pdm-parameters', module: 'pdm', name: '产品参数', roles: [] },
   { code: 'page:supplier-approvals', module: 'pdm', name: '供货价审批', roles: [] },
   { code: 'page:users', module: 'users', name: '账号管理', roles: [] },
   { code: 'page:roles', module: 'roles', name: '权限管理', roles: [] },

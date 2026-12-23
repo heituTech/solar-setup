@@ -1,6 +1,7 @@
 'use strict';
 
 const { withTransaction } = require('../common/db');
+const productParams = require('./parameters');
 const { nextCode } = require('../common/codes');
 const { record } = require('../common/audit');
 const { isAdmin } = require('../common/scope');
@@ -560,6 +561,8 @@ const SPEC_SORT_SQL = {
   grid_type: `COALESCE(${jsonSpecText('inverter_type')}, ${jsonSpecText('grid_type')}, p.name)`,
   mppt: `COALESCE(${jsonSpecNumber('mppt')}, ${jsonSpecNumber('mppt_trackers')}, ${jsonSpecNumber('mppt_strings')})`,
   battery_voltage: `COALESCE(${jsonSpecText('battery_voltage')}, ${jsonSpecText('battery_voltage_range')}, ${jsonSpecText('nominal_dc_input_voltage')})`,
+  pv_max_input_voltage: jsonSpecNumber('pv_max_input_voltage'),
+  pv_max_input_current: jsonSpecNumber('pv_max_input_current'),
   battery_capacity: `COALESCE(${jsonSpecNumber('capacity_kwh')}, ${jsonSpecNumber('capacity_ah')} * ${jsonSpecNumber('voltage')} / 1000)`,
   output_voltage: `COALESCE(${jsonSpecNumber('voltage')}, ${jsonSpecNumber('operating_voltage')})`,
   discharge_rate: `COALESCE(${jsonSpecNumber('discharge_rate')}, CASE
@@ -664,6 +667,7 @@ async function getProduct(db, id, user) {
     salePrice = sumBomPrice(components, 'component_sale_price');
     bomCost = sumBomPrice(components, 'component_cost_price');
   }
+  product.parameter_values = await productParams.loadProductParameterValues(db, id);
   return {
     ...product,
     sale_price: salePrice,
@@ -738,6 +742,17 @@ async function createProduct(db, body, user) {
   }
   if (['service', 'service_package'].includes(payload.product_type)) delete payload.min_sale_price;
   else delete payload.min_service_price;
+  const input = body || {};
+  const hasParameterValues = productParams.hasOwn(input, 'parameter_values');
+  const hasSpecJson = productParams.hasOwn(input, 'spec_json');
+  delete payload.spec_json;
+  const resolvedParams = await productParams.resolveProductParameters(
+    db,
+    payload.category,
+    hasParameterValues ? 'eav' : (hasSpecJson ? 'spec' : 'eav'),
+    hasParameterValues ? input.parameter_values : (hasSpecJson ? input.spec_json : {})
+  );
+  if (hasParameterValues || hasSpecJson) payload.spec_json = JSON.stringify(resolvedParams.specObject);
   const id = await withTransaction(db, async (conn) => {
     await assertProductUnique(conn, payload);
     payload.code = await nextCode(conn, 'product', 'PRD', { width: 4 });
@@ -747,6 +762,7 @@ async function createProduct(db, body, user) {
        VALUES (${columns.map(() => '?').join(',')})`,
       columns.map((c) => payload[c])
     );
+    await productParams.replaceProductParameterValues(conn, inserted.insertId, resolvedParams.entries);
     const [rows] = await conn.query('SELECT * FROM products WHERE id = ?', [inserted.insertId]);
     await record(conn, {
       module: 'pdm', entity: 'product', entityId: inserted.insertId,
@@ -820,15 +836,44 @@ async function updateProduct(db, id, body, user) {
       payload.sale_price = salePriceByMargin(cost, margin);
     }
   }
+  const input = body || {};
+  const nextCategory = payload.category !== undefined ? payload.category : before.category;
+  const categoryChanged = nextCategory !== before.category;
+  const hasParameterValues = productParams.hasOwn(input, 'parameter_values');
+  const hasSpecJson = productParams.hasOwn(input, 'spec_json');
+  delete payload.spec_json;
+  let resolvedParams = null;
+  let paramChanged = false;
+  if (hasParameterValues || hasSpecJson || categoryChanged) {
+    const mode = hasParameterValues ? 'eav' : (hasSpecJson ? 'spec' : 'eav');
+    const raw = hasParameterValues ? input.parameter_values : (hasSpecJson ? input.spec_json : {});
+    const resolved = await productParams.resolveProductParameters(db, nextCategory, mode, raw);
+    let specObject = resolved.specObject;
+    if (!categoryChanged) {
+      // 同类编辑保留未纳入模板的历史扩展字段，同时清理被模板接管的旧键，避免旧值残留
+      const existingSpec = parseJson(before.spec_json, {}) || {};
+      const cleaned = { ...existingSpec };
+      for (const key of resolved.templateSpecKeys) delete cleaned[key];
+      specObject = { ...cleaned, ...resolved.specObject };
+    }
+    resolvedParams = { ...resolved, specObject };
+    payload.spec_json = JSON.stringify(specObject);
+    paramChanged = true;
+  }
   const columns = Object.keys(payload);
-  if (!columns.length) badRequest('nothing_to_update');
+  if (!columns.length && !paramChanged) badRequest('nothing_to_update');
   await withTransaction(db, async (conn) => {
-    await conn.query(
-      `UPDATE products SET ${columns.map((c) => `\`${c}\` = ?`).join(', ')} WHERE id = ?`,
-      [...columns.map((c) => payload[c]), id]
-    );
+    if (columns.length) {
+      await conn.query(
+        `UPDATE products SET ${columns.map((c) => `\`${c}\` = ?`).join(', ')} WHERE id = ?`,
+        [...columns.map((c) => payload[c]), id]
+      );
+    }
+    if (resolvedParams) {
+      await productParams.replaceProductParameterValues(conn, id, resolvedParams.entries);
+    }
     // 组件价格/服务比例变更后，同步刷新引用它的组合、服务包与套餐价格
-    if (!isPackage(before) && before.product_type !== 'service_package') {
+    if (columns.length && !isPackage(before) && before.product_type !== 'service_package') {
       await recalcParentsForComponent(conn, id);
     }
     const [rows] = await conn.query('SELECT * FROM products WHERE id = ?', [id]);
@@ -1148,8 +1193,9 @@ async function collectProductDeleteBlockers(db, id) {
   const resolvedKinds = new Set();
   for (const { tbl, col } of columns) {
     if (`${tbl}.${col}` === ownBomColumn) continue;
-    // 上架申请随套餐一并删除，不作为引用阻断
+    // 上架申请、EAV 参数值随产品一并删除，不作为引用阻断
     if (tbl === 'package_publish_requests') continue;
+    if (tbl === 'product_parameter_values') continue;
     const kind = PRODUCT_DELETE_BLOCKER_KINDS[`${tbl}.${col}`] || null;
     if (kind && resolvedKinds.has(kind)) continue;
     const [[{ total }]] = await db.query(
@@ -1190,6 +1236,7 @@ async function deleteProduct(db, id, user) {
   await withTransaction(db, async (conn) => {
     await conn.query('DELETE FROM product_bom_items WHERE parent_product_id = ?', [id]);
     await conn.query('DELETE FROM package_publish_requests WHERE product_id = ?', [id]);
+    await conn.query('DELETE FROM product_parameter_values WHERE product_id = ?', [id]);
     await conn.query('DELETE FROM products WHERE id = ?', [id]);
     await record(conn, {
       module: 'pdm', entity: 'product', entityId: id, action: 'delete',

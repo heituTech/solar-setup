@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { Close } from '@element-plus/icons-vue';
 import { get, post, patch, put, del } from '@/api/client';
 import { money } from '@/utils/format';
-import { salePriceByMargin, DEFAULT_GROSS_MARGIN } from '@/utils/pricing';
+import { DEFAULT_GROSS_MARGIN } from '@/utils/pricing';
 import { defaultCategoryFor } from '@/utils/pickerCategory';
 import { MATERIAL_TAGS, materialTagLabel } from '@/utils/materialCategory';
 import { MATERIAL_SPEC_COLUMNS } from '@/utils/productSpecColumns';
@@ -180,9 +180,6 @@ function onProductCategoryChange(category) {
   specForm.value = {};
   loadCategoryTemplate(category);
 }
-// 售价 = 成本价 ÷（1 - 毛利润率），售价不可直接编辑，由系统管理员维护的毛利润率与成本价联动计算
-const productSalePrice = computed(() => salePriceByMargin(productForm.value.cost_price, productForm.value.gross_margin));
-
 function blankProduct(productType = 'material') {
   return {
     product_type: productType, name: '', name_en: '', name_km: '',
@@ -263,7 +260,11 @@ async function saveProduct() {
     payload.gross_margin = 0;
     payload.unit = '';
   } else {
-    payload.sale_price = productSalePrice.value;
+    // 产品管理只维护基础信息，成本价与销售价分别由采购管理、销售管理维护
+    delete payload.cost_price;
+    delete payload.sale_price;
+    delete payload.gross_margin;
+    delete payload.min_sale_price;
   }
   try {
     if (productEditingId.value) await patch(`/pdm/products/${productEditingId.value}`, payload);
@@ -1103,15 +1104,6 @@ onMounted(loadOptions);
           <el-table-column prop="brand" :label="$t('品牌')" min-width="110" sortable="custom" />
           <el-table-column prop="model" :label="$t('型号')" min-width="130" sortable="custom" />
           <el-table-column prop="unit" :label="$t('单位')" width="80" sortable="custom" />
-          <el-table-column prop="sale_price" :label="$t('售价')" min-width="110" align="right" sortable="custom">
-            <template #default="{ row }">{{ money(row.sale_price) }}</template>
-          </el-table-column>
-          <el-table-column v-if="canMaintain" prop="cost_price" :label="$t('成本')" min-width="110" align="right" sortable="custom">
-            <template #default="{ row }">{{ money(row.cost_price) }}</template>
-          </el-table-column>
-          <el-table-column v-if="canMaintain" prop="gross_margin" :label="$t('毛利润率')" min-width="110" align="right" sortable="custom">
-            <template #default="{ row }">{{ Number(row.gross_margin || 0) }}%</template>
-          </el-table-column>
         </template>
         <template v-else>
           <el-table-column prop="service_description" :label="$t('服务简介')" min-width="260" show-overflow-tooltip />
@@ -1469,22 +1461,6 @@ onMounted(loadOptions);
             <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('品牌')"><el-input v-model="productForm.brand" /></el-form-item></el-col>
             <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('型号')"><el-input v-model="productForm.model" /></el-form-item></el-col>
             <el-col :xs="24" :sm="12" :lg="8"><el-form-item :label="$t('规格')"><el-input v-model="productForm.spec" /></el-form-item></el-col>
-          </el-row>
-          <el-row :gutter="12">
-            <el-col :xs="24" :sm="8"><el-form-item :label="$t('成本价')"><el-input-number v-model="productForm.cost_price" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
-            <el-col :xs="24" :sm="8"><el-form-item :label="$t('毛利润率')"><el-input-number v-model="productForm.gross_margin" :min="0" :max="99.99" :precision="2" style="width:100%" /></el-form-item></el-col>
-            <el-col :xs="24" :sm="8"><el-form-item :label="$t('销售价')"><el-input-number :model-value="productSalePrice" disabled :precision="2" style="width:100%" /></el-form-item></el-col>
-          </el-row>
-          <div class="muted" style="margin:0 0 12px 120px">{{ $t('售价 = 成本价 ÷（1 - 毛利润率）') }}</div>
-          <el-row :gutter="12">
-            <el-col :xs="24" :sm="8">
-              <el-form-item :label="$t('最低售价')">
-                <el-input-number v-model="productForm.min_sale_price" :min="0" :precision="2" :value-on-clear="null" style="width:100%" />
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :sm="16">
-              <div class="muted" style="line-height:32px">{{ $t('促销后金额不得低于该价格，留空表示不限制') }}</div>
-            </el-col>
           </el-row>
           <el-form-item v-if="parameterTemplateLoading" :label="$t('规格参数')">
             <span class="muted">{{ $t('加载中...') }}</span>

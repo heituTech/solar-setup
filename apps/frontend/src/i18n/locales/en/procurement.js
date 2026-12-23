@@ -1,6 +1,12 @@
 export default {
   采购管理: 'Procurement',
   供应商主数据: 'Supplier Master Data',
+  成本价管理: 'Cost Price Management',
+  当前成本价: 'Current Cost Price',
+  联动销售价: 'Linked Sale Price',
+  维护成本价: 'Update Cost Price',
+  '成本价已更新，销售价已自动重算': 'Cost price updated and sale price recalculated',
+  '保存并重算销售价': 'Save & Recalculate Sale Price',
   采购专员: 'Procurement Specialist',
   经销商报价: 'Dealer Quotes',
   报价对比: 'Quote Comparison',

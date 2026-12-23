@@ -2,6 +2,7 @@
 
 const { withTransaction } = require('../common/db');
 const productParams = require('./parameters');
+const salesPricing = require('../sales-pricing/service');
 const { nextCode } = require('../common/codes');
 const { record } = require('../common/audit');
 const { isAdmin } = require('../common/scope');
@@ -14,6 +15,8 @@ const STATUS_ENUM = ['active', 'inactive'];
 const CATEGORIES = ['module', 'inverter', 'battery', 'bracket', 'cable', 'distribution_box', 'package', 'combination', 'other'];
 // 物料分类标签：主材 / 电气辅材 / 结构材料
 const MATERIAL_TAGS = ['main_material', 'electrical_auxiliary', 'structural_material'];
+// 产品管理仅维护基础信息：物料产品价格统一由采购（成本）/销售（售价）模块维护
+const MATERIAL_PRICE_FIELDS = ['cost_price', 'sale_price', 'gross_margin', 'min_sale_price'];
 // 套餐生命周期：模拟（仅创建者可见）/ 在售（公司主数据）/ 作废（归档）
 const PACKAGE_STATUS = ['draft', 'on_sale', 'void'];
 // 服务项定价方式：固定价格 / 按光伏板、逆变器、电池价格比例
@@ -696,7 +699,16 @@ async function assertProductUnique(db, { supplier_id: supplierId, brand, model }
   if (rows.length) fail('product_duplicate', 409, { code: rows[0].code });
 }
 
+function assertNoMaterialPriceInput(body, productType) {
+  if (productType !== 'material') return;
+  const input = body || {};
+  const fields = MATERIAL_PRICE_FIELDS.filter((field) => Object.prototype.hasOwnProperty.call(input, field));
+  if (fields.length) fail('price_fields_not_allowed', 400, { fields });
+}
+
 async function createProduct(db, body, user) {
+  const requestedType = body && body.product_type ? String(body.product_type) : 'material';
+  assertNoMaterialPriceInput(body, requestedType);
   const payload = buildPayload(body, { partial: false });
   const actor = { id: user && user.id, name: user && user.name };
   // 产品与服务仅管理员维护；门店角色只能在产品主数据里自建模拟套餐
@@ -735,8 +747,14 @@ async function createProduct(db, body, user) {
     payload.sale_price = 0;
     payload.cost_price = 0;
     payload.gross_margin = 0;
+  } else if (payload.product_type === 'material') {
+    // 产品管理不维护价格：初始化占位价格，成本价由采购维护、销售价由销售定价模块核算
+    payload.cost_price = 0;
+    payload.gross_margin = 30;
+    payload.sale_price = 0;
+    delete payload.min_sale_price;
   } else if (payload.product_type !== 'combination') {
-    // 售价 = 成本价 ÷（1 - 毛利润率）；新建产品默认毛利润率 30%
+    // 非物料类型沿用既有定价逻辑
     if (payload.gross_margin === undefined) payload.gross_margin = 30;
     payload.sale_price = salePriceByMargin(payload.cost_price, payload.gross_margin);
   }
@@ -763,6 +781,7 @@ async function createProduct(db, body, user) {
       columns.map((c) => payload[c])
     );
     await productParams.replaceProductParameterValues(conn, inserted.insertId, resolvedParams.entries);
+    if (payload.product_type === 'material') await salesPricing.initializePricing(conn, inserted.insertId);
     const [rows] = await conn.query('SELECT * FROM products WHERE id = ?', [inserted.insertId]);
     await record(conn, {
       module: 'pdm', entity: 'product', entityId: inserted.insertId,
@@ -775,6 +794,9 @@ async function createProduct(db, body, user) {
 
 async function updateProduct(db, id, body, user) {
   const before = await rawProduct(db, id);
+  const input = body || {};
+  const nextType = input.product_type || before.product_type;
+  assertNoMaterialPriceInput(input, nextType);
   const actor = { id: user && user.id, name: user && user.name };
   // 套餐仅在模拟态可编辑；在售/作废仅允许管理员维护最低售价，避免改动已上架内容
   if (isPackage(before) && before.package_status !== 'draft') {
@@ -822,11 +844,14 @@ async function updateProduct(db, id, body, user) {
     }
     payload.cost_price = 0;
     payload.gross_margin = 0;
+  } else if (before.product_type === 'material') {
+    // 产品管理不维护任何价格字段：成本价由采购管理维护，销售价由销售管理核算
+    for (const field of MATERIAL_PRICE_FIELDS) delete payload[field];
   } else if (before.product_type === 'combination') {
     // 组合价格与毛利率由成员自动汇总，不允许人工维护
     delete payload.gross_margin;
   } else {
-    // 售价 = 成本价 ÷（1 - 毛利润率）；成本价或毛利润率变化时同步重算售价
+    // 其它类型沿用既有定价逻辑
     delete payload.sale_price;
     if (payload.cost_price !== undefined || payload.gross_margin !== undefined) {
       const cost = payload.cost_price !== undefined ? payload.cost_price : Number(before.cost_price);
@@ -836,7 +861,6 @@ async function updateProduct(db, id, body, user) {
       payload.sale_price = salePriceByMargin(cost, margin);
     }
   }
-  const input = body || {};
   const nextCategory = payload.category !== undefined ? payload.category : before.category;
   const categoryChanged = nextCategory !== before.category;
   const hasParameterValues = productParams.hasOwn(input, 'parameter_values');

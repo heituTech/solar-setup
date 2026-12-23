@@ -8,6 +8,7 @@ const {
 const audit = require('../common/audit');
 const { nextCode } = require('../common/codes');
 const notificationService = require('../notification/service');
+const procurementCost = require('../procurement-cost/service');
 const logic = require('./logic');
 
 const ALLOWED_ROLES = ['admin', 'procurement_specialist'];
@@ -910,6 +911,13 @@ async function approveQuote(db, id, body = {}, user = {}, options = {}) {
         [quoteStatus, quoteId, version]
       );
       if (!updatedQuote.affectedRows) conflict('version_conflict');
+      if (quoteStatus === 'approved') {
+        // 报价终审通过后，采购模块输出成本价并触发销售定价自动重算
+        await procurementCost.applyProcurementCost(
+          conn, before.product_id, Number(before.quoted_price), user,
+          { action: 'dealer_quote_approve', reference: before.quote_no }
+        );
+      }
       const detail = await getQuoteDetail(conn, quoteId, { today, includeLogs: false });
       await logChange(conn, {
         entityType: 'dealer_quote',

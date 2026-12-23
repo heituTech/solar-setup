@@ -16,6 +16,8 @@ module.exports = (app) => {
   require('../src/sales/routes').mount(router, app);
   require('../src/promotions/routes').mount(router, app);
   require('../src/procurement/routes').mount(router, app);
+  require('../src/procurement-cost/routes').mount(router, app);
+  require('../src/sales-pricing/routes').mount(router, app);
   require('../src/order-simulator/routes').mount(router, app);
   require('../src/inventory/routes').mount(router, app);
   require('../src/finance/routes').mount(router, app);

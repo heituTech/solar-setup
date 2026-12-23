@@ -2,6 +2,7 @@
 
 const { record } = require('../common/audit');
 const { withTransaction } = require('../common/db');
+const procurementCost = require('../procurement-cost/service');
 const {
   badRequest, notFound, forbidden, pageParams, paged, sortClause, str,
 } = require('../common/http');
@@ -210,23 +211,18 @@ async function reviewRequest(db, id, decision, note, actor) {
     if (request.status !== 'pending') badRequest('price_request_not_pending');
 
     const [products] = await conn.query(
-      'SELECT id, cost_price, gross_margin FROM products WHERE id = ? LIMIT 1 FOR UPDATE', [request.product_id]
+      'SELECT id, cost_price FROM products WHERE id = ? LIMIT 1 FOR UPDATE', [request.product_id]
     );
     const product = products[0];
     if (!product) notFound('product_not_found');
 
     const status = decision === 'approve' ? 'approved' : 'rejected';
     if (decision === 'approve') {
-      // 供货价（成本价）变更后，保持管理员维护的毛利润率，按 售价 = 成本价 ÷(1-毛利润率) 联动重算售价
-      const nextCost = Number(request.requested_cost_price);
-      const margin = Number(product.gross_margin === null || product.gross_margin === undefined ? 30 : product.gross_margin);
-      if (Number.isFinite(margin) && margin < 100) {
-        const nextSale = Math.round((nextCost / (1 - margin / 100)) * 100) / 100;
-        await conn.query('UPDATE products SET cost_price = ?, sale_price = ? WHERE id = ?',
-          [nextCost, nextSale, request.product_id]);
-      } else {
-        await conn.query('UPDATE products SET cost_price = ? WHERE id = ?', [nextCost, request.product_id]);
-      }
+      // 采购管理负责成本价更新，并由销售定价服务自动同步重算销售价
+      await procurementCost.applyProcurementCost(
+        conn, request.product_id, Number(request.requested_cost_price), actor,
+        { action: 'supplier_price_approve', reference: `supplier_price_request:${id}` }
+      );
     }
     await conn.query(
       `UPDATE supplier_price_requests

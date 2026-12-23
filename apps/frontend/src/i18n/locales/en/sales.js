@@ -1,4 +1,16 @@
 export default {
+  销售定价: 'Sales Pricing',
+  采购成本价: 'Procurement Cost',
+  毛利配置: 'Margin Settings',
+  配置毛利: 'Configure Margin',
+  配置销售毛利: 'Configure Sales Margin',
+  核算销售价: 'Calculated Sale Price',
+  核算时间: 'Calculated At',
+  固定毛利额: 'Fixed Gross Profit',
+  毛利率: 'Gross Margin Rate',
+  销售价: 'Sale Price',
+  '保存并确认销售价': 'Save & Confirm Sale Price',
+  '销售价已自动核算并确认': 'Sale price calculated and confirmed',
   请填写客户姓名: 'Please enter the customer name',
   请至少添加一项产品: 'Please add at least one product',
   '销售单 {orderNo} 已创建，已生成项目工单 {projectNo}':

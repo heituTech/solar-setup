@@ -16,6 +16,7 @@ router.json
 # ============ 密钥与本地数据（绝不提交） ============
 keys/
 .backups/
+backups/
 data-cache/
 .trae/
 

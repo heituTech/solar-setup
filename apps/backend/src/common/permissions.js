@@ -31,6 +31,8 @@ const PAGE_CATALOG = [
   { code: 'page:prospects', module: 'project', name: '商机管理', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:sales', module: 'sales', name: '门店销售', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:promotions', module: 'promotions', name: '促销管理', roles: ['store_manager', 'store_clerk'] },
+  { code: 'page:procurement', module: 'procurement', name: '采购管理', roles: ['procurement_specialist'] },
+  { code: 'page:procurement-suppliers', module: 'procurement', name: '供应商主数据', roles: [] },
   { code: 'page:order-simulator', module: 'order-simulator', name: '订单模拟器', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:commissions', module: 'sales', name: '提成与成交当量', roles: ['store_manager', 'store_clerk'] },
   // 项目工单与售后服务不对公司仓库开放（仓库只关心库存与发料）
@@ -41,9 +43,9 @@ const PAGE_CATALOG = [
   { code: 'page:targets', module: 'targets', name: '门店目标', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:approvals', module: 'approvals', name: '审批管理', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:master', module: 'master', name: '主数据', roles: [] },
-  { code: 'page:pdm', module: 'pdm', name: '产品数据', roles: ['store_manager', 'store_clerk'] },
-  { code: 'page:pdm-parameters', module: 'pdm', name: '产品参数', roles: [] },
-  { code: 'page:supplier-approvals', module: 'pdm', name: '供货价审批', roles: [] },
+  { code: 'page:pdm', module: 'product', name: '产品主数据', roles: ['store_manager', 'store_clerk'] },
+  { code: 'page:pdm-parameters', module: 'product', name: '产品参数', roles: [] },
+  { code: 'page:supplier-approvals', module: 'procurement', name: '供货价审批', roles: [] },
   { code: 'page:users', module: 'users', name: '账号管理', roles: [] },
   { code: 'page:roles', module: 'roles', name: '权限管理', roles: [] },
   { code: 'page:supplier', module: 'supplier', name: '供应商产品', roles: ['supplier'] },
@@ -179,7 +181,7 @@ async function upsertPermission(db, row) {
 }
 
 const MODULE_LABELS = {
-  auth: '账号与权限', master: '主数据', pdm: '产品数据', supplier: '供应商产品', project: '项目/客户', sales: '销售', promotions: '促销',
+  auth: '账号与权限', master: '主数据', pdm: '产品管理', product: '产品管理', supplier: '供应商产品', project: '项目/客户', sales: '销售', promotions: '促销', procurement: '采购管理',
   inventory: '库存', finance: '财务', targets: '门店目标', aftersales: '售后', notification: '消息',
   'order-simulator': '订单模拟器',
   agent: 'AI 助手', common: '公共',

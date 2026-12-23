@@ -12,6 +12,7 @@ const USERS = [
   { username: 'engineer', password: 'engineer123', name: '王电气', role: 'electrical_engineer', store: null },
   { username: 'engineer2', password: 'engineer123', name: '赵结构', role: 'structural_engineer', store: null },
   { username: 'captain', password: 'captain123', name: '陈队长', role: 'construction_captain', store: null },
+  { username: 'buyer', password: 'buyer123', name: '采购专员', role: 'procurement_specialist', store: null },
 ];
 
 const PRODUCTS = [

@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import {
   Aim, ArrowDown, Bell, Box, Checked, Expand, Fold, Goods, Grid, Key, Lock,
-  MagicStick, Money, Odometer, Opportunity, PriceTag, Shop, SwitchButton, Tickets, Tools, TrendCharts, User, UserFilled, Wallet,
+  MagicStick, Money, Odometer, Opportunity, PriceTag, Shop, ShoppingCart, SwitchButton, Tickets, Tools, TrendCharts, User, UserFilled, Wallet,
 } from '@element-plus/icons-vue';
 import { useAuthStore } from '@/stores/auth';
 import { get, post } from '@/api/client';
@@ -34,7 +34,7 @@ const ROLE_LABEL = {
   admin: '管理员', store_manager: '店长', store_clerk: '门店店员',
   finance: '公司财务', warehouse: '公司仓库',
   electrical_engineer: '电气工程师', structural_engineer: '结构工程师', construction_captain: '施工队长',
-  supplier: '供应商',
+  supplier: '供应商', procurement_specialist: '采购专员',
 };
 
 // 全部菜单统一为二级结构：一级菜单仅作为分类容器，不绑定路由
@@ -74,6 +74,27 @@ const MENUS = [
     ],
   },
   {
+    key: 'procurement',
+    label: '采购管理',
+    icon: ShoppingCart,
+    children: [
+      { path: '/procurement/quotes', label: '经销商报价', icon: PriceTag, roles: ['admin', 'procurement_specialist'], perm: 'page:procurement' },
+      { path: '/procurement/compare', label: '报价对比', icon: TrendCharts, roles: ['admin', 'procurement_specialist'], perm: 'page:procurement' },
+      { path: '/procurement/approvals', label: '报价审批', icon: Checked, roles: ['admin', 'procurement_specialist'], perm: 'page:procurement' },
+      { path: '/supplier-approvals', label: '供货价审批', icon: Checked, roles: ['admin'], perm: 'page:supplier-approvals' },
+      { path: '/procurement/suppliers', label: '供应商主数据', icon: Goods, roles: ['admin'], perm: 'page:procurement-suppliers' },
+    ],
+  },
+  {
+    key: 'product',
+    label: '产品管理',
+    icon: Goods,
+    children: [
+      { path: '/pdm', label: '产品主数据', icon: Goods, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:pdm' },
+      { path: '/pdm/parameters', label: '产品参数', icon: Grid, roles: ['admin'], perm: 'page:pdm-parameters' },
+    ],
+  },
+  {
     key: 'operations',
     label: '运营管理',
     icon: Tools,
@@ -90,9 +111,6 @@ const MENUS = [
     icon: Grid,
     children: [
       { path: '/master', label: '主数据', icon: Grid, roles: ['admin'], perm: 'page:master' },
-      { path: '/pdm', label: '产品主数据', icon: Goods, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:pdm' },
-      { path: '/pdm/parameters', label: '产品参数', icon: Grid, roles: ['admin'], perm: 'page:pdm-parameters' },
-      { path: '/supplier-approvals', label: '供货价审批', icon: Checked, roles: ['admin'], perm: 'page:supplier-approvals' },
       { path: '/supplier', label: '供应商产品', icon: Goods, roles: ['supplier'], perm: 'page:supplier' },
       { path: '/users', label: '账号管理', icon: UserFilled, roles: ['admin'], perm: 'page:users' },
       { path: '/roles', label: '权限管理', icon: Lock, roles: ['admin'], perm: 'page:roles' },

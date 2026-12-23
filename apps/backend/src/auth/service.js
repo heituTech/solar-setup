@@ -12,13 +12,13 @@ const { normalizePhone, phoneMatchCondition, phoneKeywordCondition } = require('
 // 供应商角色绑定单个供应商，仅可维护自己供应产品的成本价
 const ROLES = [
   'admin', 'store_manager', 'store_clerk', 'finance', 'warehouse',
-  'electrical_engineer', 'structural_engineer', 'construction_captain', 'supplier',
+  'electrical_engineer', 'structural_engineer', 'construction_captain', 'supplier', 'procurement_specialist',
 ];
 const STORE_ROLES = ['store_manager', 'store_clerk'];
 // 供应商角色：必须绑定一个供应商
 const SUPPLIER_ROLE = 'supplier';
 // 公司职能角色：不属于任何单店，可处理全部门店业务
-const COMPANY_ROLES = ['finance', 'warehouse'];
+const COMPANY_ROLES = ['finance', 'warehouse', 'procurement_specialist'];
 // 跨门店资源池角色：可关联多个服务门店
 const ENGINEER_ROLES = ['electrical_engineer', 'structural_engineer'];
 // 自助注册账号的占位角色：待管理员分配真实角色后方可启用

@@ -16,10 +16,11 @@ import agent from './km/agent';
 import notification from './km/notification';
 import aftersales from './km/aftersales';
 import fileUploader from './km/fileUploader';
+import procurement from './km/procurement';
 
 export default Object.assign(
   {},
   login, layout, dashboard, sales, promotions, orderSimulator, projects, projectDetail, inventory, finance,
-  master, pdm, users, agent, notification, aftersales, fileUploader,
+  master, pdm, users, agent, notification, aftersales, fileUploader, procurement,
   core,
 );

@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del } from '@/api/client';
 import { money } from '@/utils/format';
@@ -7,6 +8,7 @@ import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
 
+const route = useRoute();
 const active = ref('stores');
 const tableRef = ref(null);
 const options = ref({ stores: [], suppliers: [], engineers: [], crews: [], captains: [] });
@@ -78,7 +80,22 @@ const CONFIGS = {
   },
 };
 
-const config = computed(() => CONFIGS[active.value]);
+// 按路由 meta 限定可见主数据页签：主数据/员工数据与采购-供应商主数据共用同一套维护逻辑
+const tabKeys = computed(() => {
+  const allowed = Array.isArray(route.meta.masterTabs) ? route.meta.masterTabs : null;
+  if (allowed && allowed.length) return allowed.filter((key) => CONFIGS[key]);
+  if (route.meta.masterTab && CONFIGS[route.meta.masterTab]) return [route.meta.masterTab];
+  return Object.keys(CONFIGS);
+});
+const tabConfigs = computed(() => Object.fromEntries(tabKeys.value.map((key) => [key, CONFIGS[key]])));
+const config = computed(() => CONFIGS[active.value] || CONFIGS[tabKeys.value[0]]);
+watch(tabKeys, (keys) => {
+  if (!keys.includes(active.value)) {
+    active.value = keys[0] || 'stores';
+    state.keyword = '';
+    load();
+  }
+}, { immediate: true });
 const cellText = (row, prop) => {
   if (prop === 'status') return row.status === 'inactive' ? t('停用') : t('启用');
   if (prop === 'type') return row.type === 'electrical' ? t('电气') : t('结构');
@@ -144,11 +161,11 @@ onMounted(async () => { await loadOptions(); });
 <template>
   <div class="page">
     <div class="page-header">
-      <div class="page-title">{{ $t('主数据（简易 MDM）') }}</div>
+      <div class="page-title">{{ $t(route.meta.masterTab === 'suppliers' ? '供应商主数据' : '主数据（简易 MDM）') }}</div>
       <el-button type="primary" @click="openCreate">+ {{ $t(`新增${config.label}`) }}</el-button>
     </div>
     <el-tabs v-model="active" type="border-card" @tab-change="switchTab">
-      <el-tab-pane v-for="(item, key) in CONFIGS" :key="key" :label="$t(item.label)" :name="key" />
+      <el-tab-pane v-for="(item, key) in tabConfigs" :key="key" :label="$t(item.label)" :name="key" />
     </el-tabs>
     <div class="filters mt12">
       <el-input v-model="state.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px" @keyup.enter="load" />

@@ -16,11 +16,12 @@ import agent from './en/agent';
 import notification from './en/notification';
 import aftersales from './en/aftersales';
 import fileUploader from './en/fileUploader';
+import procurement from './en/procurement';
 
 // 页面词典在前，core 在后：保证状态/角色/公共字段等全局词条以统一译法为准
 export default Object.assign(
   {},
   login, layout, dashboard, sales, promotions, orderSimulator, projects, projectDetail, inventory, finance,
-  master, pdm, users, agent, notification, aftersales, fileUploader,
+  master, pdm, users, agent, notification, aftersales, fileUploader, procurement,
   core,
 );

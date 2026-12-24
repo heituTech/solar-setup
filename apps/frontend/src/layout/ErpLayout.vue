@@ -114,6 +114,7 @@ const MENUS = [
     icon: Grid,
     children: [
       { path: '/master', label: '主数据', icon: Grid, roles: ['admin'], perm: 'page:master' },
+      { path: '/org-chart', label: '员工信息管理', icon: User, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:org-chart' },
       { path: '/supplier', label: '供应商产品', icon: Goods, roles: ['supplier'], perm: 'page:supplier' },
       { path: '/users', label: '账号管理', icon: UserFilled, roles: ['admin'], perm: 'page:users' },
       { path: '/roles', label: '权限管理', icon: Lock, roles: ['admin'], perm: 'page:roles' },

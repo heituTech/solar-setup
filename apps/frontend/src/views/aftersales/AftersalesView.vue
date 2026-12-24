@@ -6,6 +6,7 @@ import { useAuthStore } from '@/stores/auth';
 import { money } from '@/utils/format';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
+import TicketsPanel from './TicketsPanel.vue';
 
 const auth = useAuthStore();
 const tab = ref('requests');
@@ -66,7 +67,8 @@ function loadClaims() { claimsTableRef.value?.reload(); }
 function switchTab() {
   if (tab.value === 'requests') loadRequests();
   else if (tab.value === 'orders') loadOrders();
-  else loadClaims();
+  else if (tab.value === 'claims') loadClaims();
+  // tickets 面板自行在挂载时加载，无需在此触发
 }
 function loadAll() {
   loadSummary();
@@ -220,6 +222,11 @@ onMounted(async () => { await loadEngineers(); await loadSummary(); });
     </div>
 
     <el-tabs v-model="tab" @tab-change="switchTab">
+      <!-- 售后工单（工单 + 任务 + SLA 轻量切片） -->
+      <el-tab-pane :label="$t('售后工单')" name="tickets" lazy>
+        <TicketsPanel v-if="tab === 'tickets'" />
+      </el-tab-pane>
+
       <!-- 服务请求 -->
       <el-tab-pane :label="$t('服务请求')" name="requests" lazy>
         <div class="filters">

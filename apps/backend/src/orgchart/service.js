@@ -209,6 +209,298 @@ async function salesOverview(db, user, query = {}) {
 }
 
 /**
+ * 销售看板（原任务树）聚合：按门店 → 人员（店长/销售/结构/电气/队长）→ 类型分组 → 叶子。
+ * 与 salesOverview 的区别：
+ * - 支持门店选择：admin 全量/指定门店；店长、店员固定本店；工程师/队长可取 user_stores 负责门店（含自身 store_id 兜底）
+ * - 人员节点包含店长与跨门店角色（售后工单任务 Owner 可能是他们）
+ * - 叶子包含 lead/prospect/order/aftersales_ticket，不再包含 customer
+ * - 线索/商机/订单按 store_id 聚合（含未分配），不再仅按销售员 owner/created_by
+ */
+const KANBAN_ROLES = [
+  'admin', 'store_manager', 'store_clerk',
+  'electrical_engineer', 'structural_engineer', 'construction_captain',
+];
+const CROSS_STORE_ROLES = ['electrical_engineer', 'structural_engineer', 'construction_captain'];
+const KANBAN_LEAD_HIDDEN_STATUSES = ['lost_lead', 'disqualified'];
+const KANBAN_REVIEW_PROSPECT_STATUSES = ['in_progress', 'quoted', 'negotiating', 'on_hold'];
+
+async function managedStoreIds(db, user) {
+  if (user.role === 'admin') return null; // null = 全部门店
+  const ids = new Set();
+  if (user.store_id) ids.add(Number(user.store_id));
+  if (CROSS_STORE_ROLES.includes(user.role)) {
+    const [rows] = await db.query(
+      'SELECT store_id FROM user_stores WHERE user_id = ?',
+      [Number(user.id)]
+    );
+    rows.forEach((r) => ids.add(Number(r.store_id)));
+  }
+  return [...ids];
+}
+
+async function kanbanOverview(db, user, query = {}) {
+  if (!KANBAN_ROLES.includes(user.role)) fail('forbidden', 403);
+
+  const [allStores] = await db.query(
+    "SELECT id, code, name FROM stores WHERE status = 'active' ORDER BY id"
+  );
+  const activeStoreIds = allStores.map((s) => Number(s.id));
+
+  const scopeIds = await managedStoreIds(db, user);
+  const selectableStores = scopeIds === null
+    ? allStores
+    : allStores.filter((s) => scopeIds.includes(Number(s.id)));
+  const selectableIds = selectableStores.map((s) => Number(s.id));
+
+  // 当前选中门店：query.store_id 必须在可见范围内；非 admin 只有一个门店时强制该门店
+  let currentStoreId = query.store_id ? Number(query.store_id) : null;
+  if (currentStoreId && !selectableIds.includes(currentStoreId)) fail('store_forbidden', 403);
+  if (!currentStoreId && user.role !== 'admin' && selectableIds.length === 1) {
+    currentStoreId = selectableIds[0];
+  }
+  const effectiveStoreIds = currentStoreId
+    ? [currentStoreId]
+    : (scopeIds === null ? activeStoreIds : selectableIds);
+
+  const emptyResult = {
+    viewer: { id: Number(user.id), role: user.role, name: user.name },
+    can_select_store: selectableStores.length > 1 || user.role === 'admin',
+    stores: selectableStores,
+    current_store_id: currentStoreId,
+    store_nodes: [],
+    totals: { leads: 0, prospects: 0, orders: 0, tickets: 0 },
+  };
+  if (!effectiveStoreIds.length) return emptyResult;
+
+  const placeholders = effectiveStoreIds.map(() => '?').join(',');
+
+  // 门店固定人员（店长 + 店员）
+  const [fixedUsers] = await db.query(
+    `SELECT id, name, role, store_id FROM users
+     WHERE status = 'active' AND role IN ('store_manager', 'store_clerk')
+       AND store_id IN (${placeholders})
+     ORDER BY store_id, FIELD(role, 'store_manager', 'store_clerk'), id`,
+    effectiveStoreIds
+  );
+  // 跨门店角色：user_stores 关联
+  const [linkedCross] = await db.query(
+    `SELECT DISTINCT u.id, u.name, u.role, us.store_id
+     FROM users u
+     JOIN user_stores us ON us.user_id = u.id
+     WHERE u.status = 'active' AND u.role IN (?, ?, ?)
+       AND us.store_id IN (${placeholders})
+     ORDER BY u.role, u.id`,
+    [...CROSS_STORE_ROLES, ...effectiveStoreIds]
+  );
+  // 跨门店角色兜底：users.store_id 命中但 user_stores 无记录
+  const [fallbackCross] = await db.query(
+    `SELECT id, name, role, store_id FROM users
+     WHERE status = 'active' AND role IN (?, ?, ?)
+       AND store_id IN (${placeholders})
+     ORDER BY role, id`,
+    [...CROSS_STORE_ROLES, ...effectiveStoreIds]
+  );
+
+  // 线索（含未分配）；qualified 且已转商机的不重复出现
+  const includeQualified = String(query.include_qualified_leads || '') === '1'
+    || String(query.include_qualified_leads || '') === 'true';
+  let leadSql = `SELECT l.id, l.lead_no, l.contact_name AS name, l.status,
+                        l.owner_user_id, l.owner_user_name, l.store_id,
+                        l.created_at, l.customer_id, l.claim_stage
+                 FROM leads l
+                 WHERE l.store_id IN (${placeholders})`;
+  const leadParams = [...effectiveStoreIds];
+  if (query.lead_status) {
+    leadSql += ' AND l.status = ?';
+    leadParams.push(String(query.lead_status));
+  } else if (includeQualified) {
+    leadSql += ` AND NOT (l.status = 'qualified'
+      AND EXISTS (SELECT 1 FROM prospects qp WHERE qp.lead_id = l.id))`;
+  } else {
+    leadSql += " AND l.status <> 'qualified'";
+  }
+  leadSql += ' ORDER BY l.id';
+  const [leads] = await db.query(leadSql, leadParams);
+
+  // 商机
+  let prospectSql = `SELECT p.id, p.prospect_no, p.name, p.status,
+                            p.owner_user_id, p.owner_user_name, p.store_id,
+                            p.created_at, p.qualified_at, p.lead_id, p.customer_id
+                     FROM prospects p
+                     WHERE p.store_id IN (${placeholders})`;
+  const prospectParams = [...effectiveStoreIds];
+  if (query.prospect_status) {
+    prospectSql += ' AND p.status = ?';
+    prospectParams.push(String(query.prospect_status));
+  }
+  prospectSql += ' ORDER BY p.id';
+  const [prospects] = await db.query(prospectSql, prospectParams);
+
+  // 订单
+  let orderSql = `SELECT o.id, o.order_no, o.customer_name, o.status,
+                         o.total_amount, o.created_by, o.store_id
+                  FROM sales_orders o
+                  WHERE o.store_id IN (${placeholders})`;
+  const orderParams = [...effectiveStoreIds];
+  if (query.order_status) {
+    orderSql += ' AND o.status = ?';
+    orderParams.push(String(query.order_status));
+  }
+  orderSql += ' ORDER BY o.id';
+  const [orders] = await db.query(orderSql, orderParams);
+
+  // 售后工单（来自新 aftersales_tickets 模块；模块缺失/异常时不阻断看板）
+  let tickets = [];
+  try {
+    const ticketService = require('../aftersales/ticket-service');
+    if (typeof ticketService.listKanbanTicketsForStores === 'function') {
+      tickets = await ticketService.listKanbanTicketsForStores(
+        db,
+        currentStoreId ? [currentStoreId] : effectiveStoreIds
+      );
+    }
+  } catch (err) {
+    tickets = [];
+  }
+
+  // 组装门店节点
+  const storeNodes = effectiveStoreIds.map((sid) => {
+    const storeInfo = allStores.find((s) => Number(s.id) === sid) || { id: sid, name: `#${sid}` };
+    const people = [];
+    const personMap = new Map();
+    const addPerson = (u, relation) => {
+      const pid = Number(u.id);
+      if (personMap.has(pid)) return personMap.get(pid);
+      const person = {
+        id: pid,
+        name: u.name,
+        role: u.role,
+        relation, // fixed=门店固定成员；cross=负责本店的跨门店角色
+        leads: [], prospects: [], orders: [], tickets: [],
+      };
+      personMap.set(pid, person);
+      people.push(person);
+      return person;
+    };
+
+    fixedUsers.filter((u) => Number(u.store_id) === sid).forEach((u) => addPerson(u, 'fixed'));
+    linkedCross.filter((u) => Number(u.store_id) === sid).forEach((u) => addPerson(u, 'cross'));
+    fallbackCross
+      .filter((u) => Number(u.store_id) === sid && !personMap.has(Number(u.id)))
+      .forEach((u) => addPerson(u, 'cross'));
+
+    // 未分配/无法归属的实体统一挂到门店虚拟节点
+    const unassigned = {
+      id: `unassigned-${sid}`,
+      virtual: true,
+      name: '未分配',
+      role: 'unassigned',
+      relation: 'virtual',
+      leads: [], prospects: [], orders: [], tickets: [],
+    };
+
+    for (const lead of leads.filter((x) => Number(x.store_id) === sid)) {
+      const owner = lead.owner_user_id ? personMap.get(Number(lead.owner_user_id)) : null;
+      (owner || unassigned).leads.push(lead);
+    }
+    for (const prospect of prospects.filter((x) => Number(x.store_id) === sid)) {
+      const owner = prospect.owner_user_id ? personMap.get(Number(prospect.owner_user_id)) : null;
+      (owner || unassigned).prospects.push(prospect);
+    }
+    for (const order of orders.filter((x) => Number(x.store_id) === sid)) {
+      const creator = order.created_by ? personMap.get(Number(order.created_by)) : null;
+      (creator || unassigned).orders.push(order);
+    }
+    for (const ticket of tickets.filter((x) => Number(x.store_id) === sid)) {
+      const delivered = new Set();
+      const pushTicket = (person) => {
+        if (!person || delivered.has(person.id)) return;
+        delivered.add(person.id);
+        person.tickets.push(ticket);
+      };
+      if (ticket.owner_user_id) pushTicket(personMap.get(Number(ticket.owner_user_id)));
+      (ticket.assignee_ids || []).forEach((aid) => pushTicket(personMap.get(Number(aid))));
+      if (!delivered.size) unassigned.tickets.push(ticket);
+    }
+
+    if (unassigned.leads.length || unassigned.prospects.length
+      || unassigned.orders.length || unassigned.tickets.length) {
+      people.push(unassigned);
+    }
+
+    return { store: storeInfo, people };
+  });
+
+  return {
+    viewer: emptyResult.viewer,
+    can_select_store: emptyResult.can_select_store,
+    stores: selectableStores,
+    current_store_id: currentStoreId,
+    store_nodes: storeNodes,
+    totals: {
+      leads: leads.length,
+      prospects: prospects.length,
+      orders: orders.length,
+      tickets: tickets.length,
+    },
+  };
+}
+
+/**
+ * 店长/管理员 Review 队列：返回当前门店所有「待处理」线索、商机、订单的有序引用，
+ * 供看板 Review Task 模式逐个点开处理。
+ */
+async function reviewQueue(db, user, query = {}) {
+  if (!['admin', 'store_manager'].includes(user.role)) fail('forbidden', 403);
+  let storeId = query.store_id ? Number(query.store_id) : null;
+  if (user.role === 'store_manager') {
+    if (!user.store_id) fail('store_forbidden', 403);
+    storeId = Number(user.store_id);
+  }
+  if (!storeId) badRequest('store_id_required');
+
+  const [stores] = await db.query(
+    "SELECT id, name FROM stores WHERE id = ? AND status = 'active' LIMIT 1",
+    [storeId]
+  );
+  if (!stores.length) notFound('store_not_found');
+
+  const [leadRows] = await db.query(
+    `SELECT l.id, 'lead' AS type, l.lead_no AS no, l.contact_name AS name,
+            l.status, l.created_at
+     FROM leads l
+     WHERE l.store_id = ?
+       AND l.status NOT IN (?, ?)
+       AND NOT (l.status = 'qualified'
+         AND EXISTS (SELECT 1 FROM prospects p WHERE p.lead_id = l.id))
+     ORDER BY l.id`,
+    [storeId, ...KANBAN_LEAD_HIDDEN_STATUSES]
+  );
+  const [prospectRows] = await db.query(
+    `SELECT p.id, 'prospect' AS type, p.prospect_no AS no, p.name,
+            p.status, p.created_at
+     FROM prospects p
+     WHERE p.store_id = ? AND p.status IN (?, ?, ?, ?)
+     ORDER BY p.id`,
+    [storeId, ...KANBAN_REVIEW_PROSPECT_STATUSES]
+  );
+  const [orderRows] = await db.query(
+    `SELECT o.id, 'order' AS type, o.order_no AS no, o.customer_name AS name,
+            o.status, o.created_at
+     FROM sales_orders o
+     WHERE o.store_id = ? AND o.status = 'draft'
+     ORDER BY o.id`,
+    [storeId]
+  );
+
+  const items = [...leadRows, ...prospectRows, ...orderRows].map((r) => ({
+    id: Number(r.id), type: r.type, no: r.no, name: r.name,
+    status: r.status, created_at: r.created_at,
+  }));
+  return { store_id: storeId, store_name: stores[0].name, total: items.length, items };
+}
+
+/**
  * 拖拽调整 lead/prospect 的 owner（仅店长/管理员）
  */
 async function reassignOwner(db, user, body = {}) {
@@ -410,6 +702,9 @@ async function unlinkCrossStore(db, user, body = {}) {
 module.exports = {
   orgChart,
   salesOverview,
+  kanbanOverview,
+  reviewQueue,
+  managedStoreIds,
   reassignOwner,
   updateCrossStoreLinks,
   setMemberStore,

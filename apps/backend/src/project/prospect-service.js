@@ -168,7 +168,7 @@ async function qualifyLead(db, leadId, payload, user) {
         quiz_willingness, quiz_requirement, quiz_budget, quiz_timeline, quiz_authority, quiz_total,
         owner_user_id, owner_user_name, expected_amount, qualified_at, created_by, created_by_name)
        VALUES (?,?,?,?,?,?,?,?,'in_progress',?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?)`,
-      [prospectNo, lead.id, customer.id, customer.store_id || lead.store_id,
+      [prospectNo, lead.id, customer.id, lead.store_id,
         customer.name || lead.contact_name, normalizePhone(customer.phone || lead.phone) || null,
         email || customer.email || null, lead.source,
         levelInfo.id, levelInfo.name, levelInfo.score,

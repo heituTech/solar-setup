@@ -136,7 +136,7 @@ async function createRequest(db, payload, user) {
     const [customers] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
     if (!customers.length) badRequest('customer_not_found');
     const customer = customers[0];
-    assertStore(user, customer.store_id);
+    // 客户档案全局化：不再校验客户所属门店；工单门店以项目/订单/提交人为准（见下方单据校验）
 
     // 售后工单必须绑定项目订单或零售订单（二选一）
     const projectId = payload.project_id ? Number(payload.project_id) : null;
@@ -165,8 +165,11 @@ async function createRequest(db, payload, user) {
       }
     }
 
+    // 工单自身的门店绑定保持不变：管理员取显式指定 → 项目门店 → 零售单门店；门店角色取本人门店
     const storeId = isAdmin(user)
-      ? (payload.store_id ? Number(payload.store_id) : customer.store_id)
+      ? (payload.store_id
+        ? Number(payload.store_id)
+        : (project ? Number(project.store_id) : (salesOrder ? Number(salesOrder.store_id) : null)))
       : user.store_id;
     if (!storeId) badRequest('store_required');
 
@@ -217,18 +220,12 @@ async function createRequest(db, payload, user) {
   });
 }
 
-/** 售后建单时检索本店客户档案。 */
+/** 售后建单时全局检索客户档案（客户档案不绑定门店；门店角色也可检索任意客户）。 */
 async function listCustomerOptions(db, query, user) {
+  // 仅售后门店角色/管理员可使用客户检索；客户维度不再按门店过滤
+  if (!isAdmin(user) && !isStoreRole(user)) return { items: [] };
   const where = [];
   const params = [];
-  if (isAdmin(user)) {
-    if (query.store_id) { where.push('c.store_id = ?'); params.push(Number(query.store_id)); }
-  } else if (isStoreRole(user)) {
-    where.push('c.store_id = ?');
-    params.push(user.store_id);
-  } else {
-    return { items: [] };
-  }
   const keyword = str(query.keyword, { max: 80 });
   if (keyword) {
     const like = `%${keyword}%`;
@@ -256,7 +253,7 @@ async function customerWarranty(db, customerId, user) {
   const [customers] = await db.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
   if (!customers.length) notFound('customer_not_found');
   const customer = customers[0];
-  assertStore(user, customer.store_id);
+  // 客户档案全局化：质保查询不再按客户门店拦截（单据/工单门店校验在各自接口保留）
 
   const [projects] = await db.query(
     `SELECT p.id, p.project_no, p.status, p.capacity_kw, p.created_at,
@@ -655,13 +652,28 @@ async function createFeedback(db, payload, user) {
 /* ============================ 概览 ============================ */
 
 async function listEngineers(db) {
+  // 附带 home store_id 与 user_stores 关联门店，供工单任务指派按门店排序/筛选
   const [rows] = await db.query(
-    `SELECT id, name, role FROM users
-     WHERE status = 'active' AND role IN (${ENGINEER_ROLES.map(() => '?').join(',')})
-     ORDER BY id`,
+    `SELECT u.id, u.name, u.role, u.store_id,
+            (SELECT GROUP_CONCAT(us.store_id) FROM user_stores us WHERE us.user_id = u.id) AS linked_store_ids
+     FROM users u
+     WHERE u.status = 'active' AND u.role IN (${ENGINEER_ROLES.map(() => '?').join(',')})
+     ORDER BY u.id`,
     ENGINEER_ROLES
   );
-  return rows;
+  return rows.map((r) => {
+    const storeIds = new Set();
+    if (r.store_id != null) storeIds.add(Number(r.store_id));
+    String(r.linked_store_ids || '').split(',').forEach((x) => {
+      const n = Number(x);
+      if (n) storeIds.add(n);
+    });
+    return {
+      id: Number(r.id), name: r.name, role: r.role,
+      store_id: r.store_id != null ? Number(r.store_id) : null,
+      store_ids: [...storeIds],
+    };
+  });
 }
 
 /** 现场角色待处理工单：指派给自己且未完成的工单，供概览页展示。 */

@@ -155,6 +155,9 @@ function mount(router, app) {
 
   router.get(`${base}/feedback`, app.auth, staff, listFeedback);
   router.post(`${base}/feedback`, app.auth, storeTeam, createFeedback);
+
+  // 售后工单 + 工单任务 + SLA 切片（独立子路由，内部自行挂载 app.auth）
+  require('./ticket-routes').mount(router, app);
 }
 
 module.exports = { mount };

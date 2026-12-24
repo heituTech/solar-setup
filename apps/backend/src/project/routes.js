@@ -1160,8 +1160,8 @@ function mount(router, app) {
   router.post('/pv/api/erp/project/customer-refunds/:id/reject', app.auth, managers, reviewRefund('reject'));
   router.post('/pv/api/erp/project/customer-refunds/:id/complete', app.auth, roles('admin'), reviewRefund('approve'));
 
-  // 客户删除申请与审批（店员/店长申请，店员需店长+管理员，店长需管理员）
-  router.post('/pv/api/erp/project/customers/:id/delete-request', app.auth, roles('store_clerk', 'store_manager'), requestCustomerDelete);
+  // 客户删除申请与审批（店员/店长/管理员均可对全局客户发起；店员需店长+管理员，店长/管理员需管理员终审）
+  router.post('/pv/api/erp/project/customers/:id/delete-request', app.auth, roles('store_clerk', 'store_manager', 'admin'), requestCustomerDelete);
   router.get('/pv/api/erp/project/customer-delete-requests', app.auth, managers, listCustomerDeleteRequests);
   router.post('/pv/api/erp/project/customer-delete-requests/:id/approve', app.auth, managers, approveCustomerDeleteRequest);
   router.post('/pv/api/erp/project/customer-delete-requests/:id/reject', app.auth, managers, rejectCustomerDeleteRequest);

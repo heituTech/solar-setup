@@ -29,7 +29,18 @@ function checkCaptcha(ctx, id, code) {
 
 async function sessionUser(db, user) {
   const pages = await permissions.pageCodesFor(db, user.role);
-  return { ...service.publicUser(user), permissions: pages };
+  const session = { ...service.publicUser(user), permissions: pages };
+  // 跨门店角色（工程师/队长）补充其负责的门店 ID 列表，供看板门店选择器使用
+  if (['electrical_engineer', 'structural_engineer', 'construction_captain'].includes(user.role)) {
+    const ids = new Set();
+    if (user.store_id) ids.add(Number(user.store_id));
+    try {
+      const [rows] = await db.query('SELECT store_id FROM user_stores WHERE user_id = ?', [Number(user.id)]);
+      rows.forEach((r) => ids.add(Number(r.store_id)));
+    } catch (_) { /* user_stores 缺失时退回 users.store_id */ }
+    session.store_ids = [...ids];
+  }
+  return session;
 }
 
 async function login(ctx) {

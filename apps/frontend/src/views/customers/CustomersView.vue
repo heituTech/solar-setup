@@ -12,9 +12,6 @@ import MarqueeButton from '@/components/MarqueeButton.vue';
 
 const auth = useAuthStore();
 const route = useRoute();
-const options = ref({ stores: [] });
-const owners = ref([]);
-const ownersLoading = ref(false);
 
 const tableRef = ref(null);
 const filters = reactive({ keyword: '' });
@@ -95,25 +92,6 @@ function optionLabel(list, value) {
 const tierLabel = (value) => t(CUSTOMER_TIER[value] || value || '-');
 const tierType = (value) => CUSTOMER_TIER_TYPE[value] || 'info';
 
-async function loadOwners(storeId) {
-  owners.value = [];
-  if (!storeId || (!auth.isAdmin && !auth.isManager)) return;
-  ownersLoading.value = true;
-  try {
-    const result = await get(`/project/customer-owners?store_id=${storeId}`);
-    owners.value = result.items || [];
-  } catch {
-    owners.value = [];
-  } finally {
-    ownersLoading.value = false;
-  }
-}
-
-function onStoreChange(storeId) {
-  form.value.owner_user_id = null;
-  loadOwners(storeId);
-}
-
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
   if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
@@ -125,8 +103,6 @@ function load() { tableRef.value?.reload(); }
 function resetForm(row) {
   form.value = {
     name: row?.name || '',
-    store_id: auth.isAdmin ? (row?.store_id || null) : (auth.user?.store_id || null),
-    owner_user_id: row?.owner_user_id || (auth.isAdmin ? null : auth.user?.id || null),
     phone: row?.phone || '',
     email: row?.email || '',
     telegram: row?.telegram || '',
@@ -145,31 +121,22 @@ function resetForm(row) {
 function openCreate() {
   editingId.value = null;
   resetForm(null);
-  loadOwners(form.value.store_id);
   dialog.value = true;
 }
 
 function openEdit(row) {
   editingId.value = row.id;
   resetForm(row);
-  loadOwners(row.store_id);
   dialog.value = true;
 }
 
 async function save() {
   if (!String(form.value.name || '').trim()) return ElMessage.warning(t('请填写客户姓名'));
-  if (auth.isAdmin && !form.value.store_id) return ElMessage.warning(t('请选择门店'));
-  if (auth.isAdmin && !form.value.owner_user_id) return ElMessage.warning(t('请选择所属销售'));
   saving.value = true;
   try {
-    let result;
-    if (editingId.value) result = await patch(`/project/customers/${editingId.value}`, form.value);
-    else result = await post('/project/customers', form.value);
-    if (result?.owner_change_requested) {
-      ElMessage.warning(t('所属销售变更已提交管理员审批'));
-    } else {
-      ElMessage.success(t('已保存'));
-    }
+    if (editingId.value) await patch(`/project/customers/${editingId.value}`, form.value);
+    else await post('/project/customers', form.value);
+    ElMessage.success(t('已保存'));
     dialog.value = false;
     await load();
   } catch (error) {
@@ -185,11 +152,7 @@ async function save() {
     saving.value = false;
   }
 }
-function isOwnCustomer(row) {
-  return Number(row.owner_user_id) === Number(auth.user?.id);
-}
-
-// 店员申请硬删除所属销售为本人的客户档案
+// 门店角色（店长/店员）均可对任意全局客户档案申请硬删除；店长直送管理员，店员走店长+管理员两级
 async function requestDelete(row) {
   let reason;
   try {
@@ -459,8 +422,7 @@ async function reviewRefund(row, action) {
   }
 }
 
-onMounted(async () => {
-  options.value = await get('/master/options');
+onMounted(() => {
   // 从审批管理等页面跳转时直接打开客户详情
   if (route.query.customer_id) openDetail({ id: Number(route.query.customer_id) });
 });
@@ -497,9 +459,6 @@ onMounted(async () => {
             {{ $t('销售审批中') }}
           </el-tag>
         </template>
-      </el-table-column>
-      <el-table-column prop="owner_user_name" :label="$t('所属销售')" min-width="110" sortable="custom">
-        <template #default="{ row }">{{ row.owner_user_name || '-' }}</template>
       </el-table-column>
       <el-table-column prop="order_amount" :label="$t('订单总额')" width="130" align="right" sortable="custom">
         <template #default="{ row }">${{ Number(row.order_amount || 0).toLocaleString() }}</template>
@@ -541,7 +500,7 @@ onMounted(async () => {
             @click="openRefunds(row)">{{ $t('退款') }}</el-button>
           <el-tag v-if="String(row.delete_request_status || '').startsWith('pending')" size="small" type="warning">{{ $t('删除审批中') }}</el-tag>
           <el-button
-            v-else-if="!auth.isAdmin && (auth.isManager || (auth.role === 'store_clerk' && isOwnCustomer(row)))"
+            v-else-if="!auth.isAdmin && (auth.isManager || auth.role === 'store_clerk')"
             size="small" text type="danger" @click="requestDelete(row)"
           >{{ $t('申请删除') }}</el-button>
           <el-button v-if="auth.isAdmin" size="small" text type="danger" @click="removeCustomer(row)">{{ $t('删除客户') }}</el-button>
@@ -552,26 +511,6 @@ onMounted(async () => {
 
     <el-dialog v-model="dialog" :title="$t(editingId ? '编辑客户' : '新增客户')" width="620px">
       <el-form label-position="top">
-        <el-form-item v-if="auth.isAdmin" :label="$t('门店')" required>
-          <el-select v-model="form.store_id" style="width:100%" :disabled="Boolean(editingId)" @change="onStoreChange">
-            <el-option v-for="store in options.stores" :key="store.id" :value="store.id" :label="store.name" />
-          </el-select>
-        </el-form-item>
-        <el-form-item
-          v-if="auth.isManager"
-          :label="$t('所属销售')"
-          :required="auth.isAdmin"
-        >
-          <el-select
-            v-model="form.owner_user_id" filterable :loading="ownersLoading"
-            style="width:100%" :placeholder="$t('请选择所属销售')"
-          >
-            <el-option
-              v-for="owner in owners" :key="owner.id" :value="owner.id"
-              :label="`${owner.name} (${$t(owner.role === 'store_manager' ? '店长' : '店员')})`"
-            />
-          </el-select>
-        </el-form-item>
         <el-form-item :label="$t('姓名')" required>
           <el-input v-model="form.name" />
         </el-form-item>
@@ -655,7 +594,6 @@ onMounted(async () => {
             <el-descriptions-item :label="$t('合作类型')">
               {{ $t((PARTNER_TYPE_OPTIONS.find((item) => item.value === detail.customer.partner_type) || {}).label || '普通客户') }}
             </el-descriptions-item>
-            <el-descriptions-item :label="$t('所属销售')">{{ detail.customer.owner_user_name || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('标签')">
               <div class="tags-cell">
                 <el-tag v-if="detail.customer.customer_type" size="small" type="info">

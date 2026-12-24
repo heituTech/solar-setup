@@ -64,7 +64,7 @@ async function listCustomers(db, query, user) {
   if (query.customer_type) { where.push('c.customer_type = ?'); params.push(String(query.customer_type)); }
   if (query.grid_type) { where.push('c.grid_type = ?'); params.push(String(query.grid_type)); }
   if (query.risk_level) { where.push('c.risk_level = ?'); params.push(String(query.risk_level)); }
-  if (query.owner_user_id) { where.push('c.owner_user_id = ?'); params.push(Number(query.owner_user_id)); }
+  // 客户档案全局唯一：不再支持按所属销售过滤（owner_user_id 列仅保留历史审计）
   if (query.keyword) {
     const keyword = String(query.keyword);
     const like = `%${keyword}%`;
@@ -121,29 +121,29 @@ async function listCustomers(db, query, user) {
 // ---------------------------------------------------------------------------
 // 客户删除申请与审批
 // ---------------------------------------------------------------------------
-/** 店员/店长申请硬删除客户；店员需店长+管理员两级审批，店长直接进入管理员审批。 */
+/**
+ * 店员/店长/管理员均可对任意全局客户档案申请硬删除；
+ * 店员需店长+管理员两级审批，店长/管理员直接进入管理员审批。
+ * 申请单的 store_id 记录提交人门店上下文，用于店长审批路由（不再取客户门店）。
+ */
 async function requestCustomerDelete(db, id, payload, user) {
-  if (!['store_clerk', 'store_manager'].includes(user.role)) fail('delete_request_forbidden', 403);
+  if (!['store_clerk', 'store_manager', 'admin'].includes(user.role)) fail('delete_request_forbidden', 403);
   const [rows] = await db.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [id]);
   if (!rows.length) notFound('customer_not_found');
   const customer = rows[0];
-  if (user.role === 'store_clerk') {
-    if (Number(customer.owner_user_id) !== Number(user.id)) fail('customer_forbidden', 403);
-  } else if (Number(customer.store_id) !== Number(user.store_id)) {
-    fail('store_forbidden', 403);
-  }
   const [pending] = await db.query(
     "SELECT id FROM customer_delete_requests WHERE customer_id = ? AND status IN ('pending_manager','pending_admin') LIMIT 1", [id]
   );
   if (pending.length) fail('delete_request_exists', 409);
   const reason = str(payload.reason, { max: 500 });
-  const status = user.role === 'store_manager' ? 'pending_admin' : 'pending_manager';
+  const status = user.role === 'store_clerk' ? 'pending_manager' : 'pending_admin';
+  const requestStoreId = user.store_id ? Number(user.store_id) : null;
   return withTransaction(db, async (conn) => {
     const [inserted] = await conn.query(
       `INSERT INTO customer_delete_requests
        (customer_id, customer_code, customer_name, store_id, reason, requested_by, requested_by_name, status)
        VALUES (?,?,?,?,?,?,?,?)`,
-      [customer.id, customer.code, customer.name, customer.store_id, reason, user.id, user.name, status]
+      [customer.id, customer.code, customer.name, requestStoreId, reason, user.id, user.name, status]
     );
     await record(conn, {
       module: 'project', entity: 'customer', entityId: customer.id, action: 'delete_request',
@@ -154,7 +154,7 @@ async function requestCustomerDelete(db, id, payload, user) {
       status,
       customer_id: Number(customer.id),
       customer_name: customer.name,
-      store_id: customer.store_id ? Number(customer.store_id) : null,
+      store_id: requestStoreId,
     };
   });
 }
@@ -424,37 +424,9 @@ async function listCustomerOwners(db, query, user) {
   return { items };
 }
 
-/** 校验客户所属销售：必须是该门店在职店长/店员。 */
-async function resolveCustomerOwner(conn, storeId, ownerId) {
-  const id = parseId(ownerId);
-  if (!id) badRequest('owner_required');
-  const [rows] = await conn.query(
-    'SELECT id, name, role, store_id, status FROM users WHERE id = ? LIMIT 1', [id]
-  );
-  if (!rows.length) badRequest('owner_invalid');
-  const owner = rows[0];
-  if (!['store_manager', 'store_clerk'].includes(owner.role) || owner.status !== 'active') {
-    badRequest('owner_invalid');
-  }
-  if (Number(owner.store_id) !== Number(storeId)) badRequest('owner_store_mismatch');
-  return owner;
-}
-
 async function createCustomer(conn, payload, actor) {
   const name = str(payload.name, { required: true, max: 120, field: 'name' });
-  // 管理员必须手选门店和所属销售；店长默认本人为所属销售，也可指定本店销售
-  const storeId = isAdmin(actor) ? Number(payload.store_id || 0) : Number(actor.store_id || 0);
-  if (!storeId) badRequest('store_required');
-  const canChooseOwner = isAdmin(actor) || actor.role === 'store_manager';
-  let owner;
-  if (canChooseOwner && parseId(payload.owner_user_id)) {
-    owner = await resolveCustomerOwner(conn, storeId, payload.owner_user_id);
-  } else if (isAdmin(actor)) {
-    badRequest('owner_required');
-  } else {
-    owner = { id: actor.id, name: actor.name };
-  }
-  if (!owner.id) badRequest('owner_required');
+  // 客户档案全局唯一：不绑定门店/所属销售，store_id/owner_user_id 统一写 NULL（列保留做历史审计）
 
   const customerType = tagValue(payload, 'customer_type', CUSTOMER_TYPES, {}, 'invalid_customer_type');
   const gridType = tagValue(payload, 'grid_type', GRID_TYPES, {}, 'invalid_grid_type');
@@ -472,18 +444,18 @@ async function createCustomer(conn, payload, actor) {
   const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
   const [inserted] = await conn.query(
     `INSERT INTO customers
-     (code, store_id, name, phone, email, telegram, whatsapp, wechat,
+     (code, name, phone, email, telegram, whatsapp, wechat,
       address, source, tier, tier_name, tier_updated_at,
       customer_type, partner_type, grid_type, risk_level,
-      owner_user_id, owner_user_name, created_by, created_by_name, remark)
-     VALUES (?,?,?,?,?,?,?,?,?,?,'dormant','沉睡客户',NOW(),?,?,?,?,?,?,?,?,?)`,
-    [code, storeId, name, phone, str(payload.email, { max: 120 }),
+      store_id, owner_user_id, owner_user_name, created_by, created_by_name, remark)
+     VALUES (?,?,?,?,?,?,?,?,?,'dormant','沉睡客户',NOW(),?,?,?,?,NULL,NULL,NULL,?,?,?)`,
+    [code, name, phone, str(payload.email, { max: 120 }),
       str(payload.telegram, { max: 120 }),
       str(payload.whatsapp, { max: 120 }),
       str(payload.wechat, { max: 120 }),
       str(payload.address, { max: 255 }), str(payload.source, { max: 40 }) || 'store',
       customerType, partnerType, gridType, riskLevel,
-      owner.id, owner.name || null, actor.id || null, actor.name || null,
+      actor.id || null, actor.name || null,
       str(payload.remark, { max: 500 })]
   );
   const [rows] = await conn.query('SELECT * FROM customers WHERE id = ?', [inserted.insertId]);
@@ -528,19 +500,18 @@ async function updateCustomerProfile(conn, customer, incoming, actor) {
   return rows[0];
 }
 
-/** 按线索/商机信息新建客户档案（无状态，仅客户资料）。 */
+/** 按线索/商机信息新建客户档案（无状态，仅客户资料；全局档案，不写门店/所属销售）。 */
 async function createCustomerProfile(conn, data, actor) {
   const name = str(data.name, { required: true, max: 120, field: 'name' });
-  const storeId = Number(data.store_id || 0);
-  if (!storeId) badRequest('store_required');
   const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
   const [inserted] = await conn.query(
     `INSERT INTO customers
-     (code, store_id, name, phone, email, telegram, whatsapp, wechat, address,
-      source, tier, tier_name, tier_updated_at, owner_user_id, owner_user_name,
+     (code, name, phone, email, telegram, whatsapp, wechat, address,
+      source, tier, tier_name, tier_updated_at,
+      store_id, owner_user_id, owner_user_name,
       created_by, created_by_name, remark)
-     VALUES (?,?,?,?,?,?,?,?,?,?,'dormant','沉睡客户',NOW(),?,?,?,?,?)`,
-    [code, storeId, name,
+     VALUES (?,?,?,?,?,?,?,?,?,'dormant','沉睡客户',NOW(),NULL,NULL,NULL,?,?,?)`,
+    [code, name,
       normalizeProfileValue('phone', data.phone) || null,
       normalizeProfileValue('email', data.email) || null,
       normalizeProfileValue('telegram', data.telegram) || null,
@@ -548,7 +519,6 @@ async function createCustomerProfile(conn, data, actor) {
       normalizeProfileValue('wechat', data.wechat) || null,
       normalizeProfileValue('address', data.address) || null,
       str(data.source, { max: 40 }) || 'lead',
-      data.owner_user_id || null, data.owner_user_name || null,
       actor.id || null, actor.name || null,
       str(data.remark, { max: 500 }) || null]
   );
@@ -586,13 +556,9 @@ async function syncLeadCustomerProfile(conn, lead, actor, extra = {}) {
   if (customer) {
     result = await updateCustomerProfile(conn, customer, incoming, actor);
   } else {
-    const ownerId = lead.owner_user_id || (isAdmin(actor) ? null : actor.id);
-    const ownerName = lead.owner_user_id
-      ? lead.owner_user_name || null
-      : (isAdmin(actor) ? null : actor.name);
+    // 客户档案全局化：不再随线索写入 owner/门店
     result = await createCustomerProfile(conn, {
-      ...incoming, store_id: storeId, source: 'lead',
-      owner_user_id: ownerId, owner_user_name: ownerName,
+      ...incoming, source: 'lead',
     }, actor);
   }
   if (lead.id && Number(lead.customer_id || 0) !== Number(result.id)) {
@@ -684,16 +650,10 @@ async function syncLeadToCustomerProfile(db, id, user) {
         action = 'unchanged';
       }
     } else {
-      const ownerId = current.owner_user_id || (isAdmin(user) ? null : user.id);
-      const ownerName = current.owner_user_id
-        ? current.owner_user_name || null
-        : (isAdmin(user) ? null : user.name || null);
+      // 客户档案全局化：不再随线索写入 owner/门店
       customerRow = await createCustomerProfile(conn, {
         ...incoming,
-        store_id: storeId,
         source: 'lead',
-        owner_user_id: ownerId,
-        owner_user_name: ownerName,
       }, actor);
       action = 'created';
       filledFields = ['name', 'phone', 'telegram', 'whatsapp', 'wechat']
@@ -746,25 +706,7 @@ async function updateCustomer(db, id, payload, user) {
   const [rows] = await db.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [id]);
   if (!rows.length) notFound('customer_not_found');
   const before = rows[0];
-  if (storeFilter(user, 'store_id').sql) {
-    const filter = storeFilter(user, 'store_id');
-    if (Number(before.store_id) !== Number(filter.params[0])) fail('store_forbidden', 403);
-  }
-  // 店员只能编辑所属销售为本人的客户档案
-  if (user.role === 'store_clerk' && Number(before.owner_user_id) !== Number(user.id)) {
-    fail('customer_forbidden', 403);
-  }
-  const isManager = user.role === 'store_manager';
-  const isAdminUser = user.role === 'admin';
-
-  // 目标所属销售：店长和系统管理员均可直接修改
-  let desiredOwner = null;
-  let ownerChanged = false;
-  if (payload.owner_user_id !== undefined && (isAdminUser || isManager)
-    && Number(payload.owner_user_id) !== Number(before.owner_user_id)) {
-    desiredOwner = await resolveCustomerOwner(db, before.store_id, payload.owner_user_id);
-    ownerChanged = true;
-  }
+  // 客户档案全局唯一：门店/所属销售不再作为编辑权限边界，通用更新也不再写这两列
 
   const allow = ['name', 'phone', 'email', 'telegram', 'whatsapp', 'wechat', 'address', 'remark'];
   const sets = [];
@@ -789,10 +731,6 @@ async function updateCustomer(db, id, payload, user) {
         customer_id: Number(existing.id), customer_code: existing.code, customer_name: existing.name,
       });
     }
-  }
-  if (ownerChanged) {
-    sets.push('owner_user_id = ?', 'owner_user_name = ?');
-    params.push(desiredOwner.id, desiredOwner.name || null);
   }
   if (payload.customer_type !== undefined) {
     sets.push('customer_type = ?');
@@ -839,7 +777,7 @@ async function updateCustomer(db, id, payload, user) {
   return afterRow;
 }
 
-/** 客户档案详情：店长/管理员可查看任意客户；店员仅可查看所属销售为本人的客户详情与订单。 */
+/** 客户档案详情：档案全局可见，任意门店角色均可查看客户详情、订单与关联线索（线索仍按本人/本店范围过滤）。 */
 async function getCustomerOrders(db, id, user) {
   const [rows] = await db.query(
     `SELECT id, code, store_id, name, phone, email, telegram, whatsapp, wechat, address, source,
@@ -1937,15 +1875,18 @@ async function findCustomerByPhone(db, phone, storeId = null, excludeId = null) 
   return rows[0] || null;
 }
 
-/** 按同门店手机号匹配唯一客户档案，用于录线索时自动回填客户资料。 */
+/**
+ * 按规范化手机号全局匹配唯一客户档案（客户档案跨门店全局唯一），用于录线索时自动回填客户资料。
+ * storeId 入参仅为兼容旧调用签名，不再参与过滤。
+ */
 async function matchCustomerByPhone(db, storeId, phone) {
   const condition = phoneMatchCondition('phone', phone);
   if (!condition) return null;
   const [rows] = await db.query(
     `SELECT id, code, name, phone, email, telegram, whatsapp, wechat, address,
             store_id, owner_user_id, created_by
-     FROM customers WHERE store_id = ? AND ${condition.sql} ORDER BY id LIMIT 1`,
-    [storeId, ...condition.params]
+     FROM customers WHERE ${condition.sql} ORDER BY id LIMIT 1`,
+    condition.params
   );
   return rows[0] || null;
 }
@@ -2387,11 +2328,11 @@ async function convertLeadToCustomer(db, id, payload, user) {
       const code = await nextCode(conn, 'customer', 'CUS', { width: 4 });
       const [inserted] = await conn.query(
         `INSERT INTO customers
-         (code, store_id, name, phone, email, telegram, whatsapp, wechat,
+         (code, name, phone, email, telegram, whatsapp, wechat,
           address, source, tier, tier_name, tier_updated_at,
-          customer_type, grid_type, risk_level, owner_user_id, owner_user_name, created_by, created_by_name, remark)
-         VALUES (?,?,?,?,?,?,?,?,?,'lead','dormant','沉睡客户',NOW(),?,?,?,?,?,?,?,?)`,
-        [code, storeId, name, current.phone || null, str(payload.email, { max: 120 }),
+          customer_type, grid_type, risk_level, created_by, created_by_name, remark)
+         VALUES (?,?,?,?,?,?,?,?,'lead','dormant','沉睡客户',NOW(),?,?,?,?,?,?)`,
+        [code, name, current.phone || null, str(payload.email, { max: 120 }),
           payload.telegram !== undefined
             ? str(payload.telegram, { max: 120 })
             : (current.telegram || null),
@@ -2402,7 +2343,7 @@ async function convertLeadToCustomer(db, id, payload, user) {
             ? str(payload.wechat, { max: 120 })
             : (current.wechat || null),
           str(payload.address, { max: 255 }),
-          customerType, gridType, riskLevel, ownerId, ownerName, ownerId, ownerName,
+          customerType, gridType, riskLevel, user.id, user.name,
           str(payload.remark, { max: 500 })]
       );
       customerId = inserted.insertId;
@@ -2890,8 +2831,8 @@ async function createOpportunity(db, payload, user) {
       }
     }
 
-    // 项目归属门店取商机所属门店；缺失时回退创建者/客户所属门店
-    const storeId = prospect.store_id || user.store_id || customer.store_id;
+    // 项目归属门店取商机所属门店；缺失时回退创建者门店（客户档案已全局化，不再提供门店）
+    const storeId = prospect.store_id || user.store_id;
     if (!storeId) badRequest('store_required');
 
     const projectNo = await nextProjectNo(conn);

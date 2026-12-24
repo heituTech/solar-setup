@@ -373,8 +373,17 @@ async function clerkPayload(db, user, tc) {
     db.query(
       `SELECT status, COUNT(*) AS total FROM leads WHERE owner_user_id = ? GROUP BY status`, [user.id]
     ),
+    // 客户档案全局化后无 owner 绑定：「我的客户」改按本人下单/成交项目服务过的去重客户统计
     db.query(
-      'SELECT COUNT(*) AS total FROM customers WHERE owner_user_id = ?', [user.id]
+      `SELECT COUNT(DISTINCT c.id) AS total FROM customers c
+       WHERE EXISTS (
+         SELECT 1 FROM sales_orders o
+         WHERE o.customer_id = c.id AND o.created_by = ?
+       ) OR EXISTS (
+         SELECT 1 FROM projects p
+         WHERE p.customer_id = c.id AND (p.sales_user_id = ? OR p.created_by = ?)
+       )`,
+      [user.id, user.id, user.id]
     ),
     db.query(
       `SELECT p.status, COUNT(*) AS total FROM projects p

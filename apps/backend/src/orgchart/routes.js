@@ -12,6 +12,14 @@ async function salesOverview(ctx) {
   ctx.body = await service.salesOverview(ctx.app.db, ctx.state.user, ctx.query);
 }
 
+async function kanbanOverview(ctx) {
+  ctx.body = await service.kanbanOverview(ctx.app.db, ctx.state.user, ctx.query);
+}
+
+async function reviewQueue(ctx) {
+  ctx.body = await service.reviewQueue(ctx.app.db, ctx.state.user, ctx.query);
+}
+
 async function reassignOwner(ctx) {
   const result = await service.reassignOwner(ctx.app.db, ctx.state.user, ctx.request.body || {});
   ctx.status = 200;
@@ -59,6 +67,8 @@ function mount(router, app) {
   const API = '/pv/api/erp/org-chart';
   router.get(`${API}/org-structure`, app.auth, orgChart);
   router.get(`${API}/sales-overview`, app.auth, salesOverview);
+  router.get(`${API}/kanban`, app.auth, kanbanOverview);
+  router.get(`${API}/review-queue`, app.auth, reviewQueue);
   router.post(`${API}/reassign-owner`, app.auth, reassignOwner);
   router.post(`${API}/cross-store-links`, app.auth, roles('admin'), updateCrossLinks);
   router.post(`${API}/member-store`, app.auth, roles('admin'), setMemberStore);

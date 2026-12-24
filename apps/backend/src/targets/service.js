@@ -112,14 +112,18 @@ async function actualsOf(db, storeId, month, userId = null, mode = 'capacity') {
     validLeadCount = Number(row.total) || 0;
   }
 
-  const customerOwner = userId ? ' AND c.owner_user_id = ?' : '';
-  const customerOwnerParams = userId ? [userId] : [];
+  // 客户档案全局化后不再有客户门店/归属销售：门店与个人口径改以成交项目（单据）自身字段为准
+  const customerOwner = userId ? ' AND (p.sales_user_id = ? OR p.created_by = ?)' : '';
+  const customerOwnerParams = userId ? [userId, userId] : [];
   const [[customerRow]] = await db.query(
     `SELECT COUNT(DISTINCT c.id) AS total
      FROM customers c
-     WHERE c.store_id = ? AND c.created_at >= ? AND c.created_at < ?${customerOwner}
-       AND EXISTS (SELECT 1 FROM projects p WHERE p.customer_id = c.id AND ${NEW_CUSTOMER_PROJECT_STATUS})`,
-    [storeId, start, end, ...customerOwnerParams]
+     WHERE c.created_at >= ? AND c.created_at < ?
+       AND EXISTS (
+         SELECT 1 FROM projects p
+         WHERE p.customer_id = c.id AND p.store_id = ? AND ${NEW_CUSTOMER_PROJECT_STATUS}${customerOwner}
+       )`,
+    [start, end, storeId, ...customerOwnerParams]
   );
   const newCustomerCount = Number(customerRow.total) || 0;
   const newCustomerWeighted = newCustomerCount;

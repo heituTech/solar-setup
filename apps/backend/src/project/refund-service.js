@@ -82,13 +82,15 @@ async function createRefund(db, payload, user) {
     const [customers] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
     if (!customers.length) notFound('customer_not_found');
     const customer = customers[0];
-    if (!isAdmin(user) && Number(customer.store_id) !== Number(user.store_id)) fail('store_forbidden', 403);
+    // 客户档案全局化：不再按客户门店拦截；退款归属门店以销售订单为准（见下方订单校验）
 
     const [orders] = await conn.query('SELECT * FROM sales_orders WHERE id = ? LIMIT 1', [orderId]);
     if (!orders.length) notFound('sales_order_not_found');
     const order = orders[0];
     if (Number(order.customer_id) !== Number(customerId)) badRequest('refund_order_mismatch');
     if (order.status !== 'confirmed') fail('refund_order_not_confirmed', 409);
+    // 门店角色只能对本店订单发起退款（订单自身的门店绑定保持不变）
+    if (!isAdmin(user) && Number(order.store_id) !== Number(user.store_id)) fail('store_forbidden', 403);
 
     const [completed] = await conn.query(
       `SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS cnt
@@ -126,7 +128,7 @@ async function createRefund(db, payload, user) {
        (refund_no, customer_id, order_id, prospect_id, store_id, sales_user_id, sales_user_name,
         refund_type, amount, status, reason, requested_by, requested_by_name)
        VALUES (?,?,?,?,?,?,?,?,?,'pending_manager',?,?,?)`,
-      [refundNo, customerId, orderId, prospectId, customer.store_id,
+      [refundNo, customerId, orderId, prospectId, order.store_id,
         order.created_by || null, order.created_by_name || null,
         refundType, amount, reason, user.id, user.name]
     );

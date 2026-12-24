@@ -48,9 +48,12 @@ async function ruleStore(db, user, requestedStoreId) {
 }
 
 /**
- * 订单确认成交时分配提成与成交当量（在确认订单事务内调用）。
- * 订单绑定商机时按该商机归属（跟进成交人）与对应线索提供人分配；
- * 未绑定商机的历史订单退回客户首单追溯线索归属。
+ * 订单确认成交时分配个人提成与成交当量（在确认订单事务内调用）。
+ * 核算规则（2026-12）：
+ *   - 仅已绑定商机的订单（已绑定商机的项目订单、门店零售订单）参与个人销售提成，
+ *     按商机归属的跟进成交人与对应线索提供人分配；
+ *   - 未绑定商机的订单（含所有未绑商机的门店零售单）一律不生成 commission_records，
+ *     其金额仍计入门店/团队销售业绩（目标达成、团队业绩榜、团队提成池均按 sales_orders 汇总）。
  * 提供人须为线索创建人，或有真实的提供人移交日志，否则不分配线索贡献。
  */
 async function allocateForOrder(conn, {
@@ -58,6 +61,11 @@ async function allocateForOrder(conn, {
 }) {
   const [exists] = await conn.query('SELECT id FROM commission_records WHERE order_id = ? LIMIT 1', [orderId]);
   if (exists.length) return null;
+
+  // 未绑定商机：只计团队销售业绩，不纳入任何个人提成核算
+  if (!prospectId) {
+    return { skipped: true, reason: 'unbound_order_team_performance_only' };
+  }
 
   const ruleMonth = currentMonth();
   const rule = await ruleFor(conn, storeId, ruleMonth);
@@ -103,40 +111,6 @@ async function allocateForOrder(conn, {
       if (providerId && Number(providerId) === Number(ownerId)) {
         providerId = null;
         providerName = null;
-      }
-    }
-  } else {
-    const [[{ cnt }]] = await conn.query(
-      "SELECT COUNT(*) AS cnt FROM sales_orders WHERE customer_id = ? AND id <> ? AND status <> 'cancelled'",
-      [customerId || 0, orderId]
-    );
-    if (customerId && Number(cnt) === 0) {
-      const [leads] = await conn.query(
-        `SELECT l.* FROM prospects p JOIN leads l ON l.id = p.lead_id
-         WHERE p.customer_id = ? AND p.status = 'won' ORDER BY p.id DESC LIMIT 1`,
-        [customerId]
-      );
-      if (leads.length) {
-        const lead = leads[0];
-        leadId = lead.id;
-        if (lead.owner_user_id) { ownerId = lead.owner_user_id; ownerName = lead.owner_user_name; }
-        providerId = lead.provider_user_id || null;
-        providerName = lead.provider_user_name || null;
-        if (providerId && Number(providerId) !== Number(ownerId)) {
-          const [transfers] = await conn.query(
-            `SELECT id FROM lead_transfers
-             WHERE lead_id = ? AND to_provider_id = ?
-               AND (from_provider_id IS NULL OR from_provider_id <> to_provider_id)
-             LIMIT 1`,
-            [lead.id, providerId]
-          );
-          const legit = Number(lead.created_by) === Number(providerId) || transfers.length > 0;
-          if (!legit) { providerId = null; providerName = null; }
-        }
-        if (providerId && Number(providerId) === Number(ownerId)) {
-          providerId = null;
-          providerName = null;
-        }
       }
     }
   }

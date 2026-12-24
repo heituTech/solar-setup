@@ -52,15 +52,14 @@ const STRUCTURAL_EDIT_STATUS = [STATUS.CREATED, STATUS.SURVEYING, STATUS.SURVEYE
 // ---------------------------------------------------------------------------
 // 客户（project 域）
 // ---------------------------------------------------------------------------
-/** 客户列表：店员仅能查看所属销售为本人的客户；店长/管理员按门店/全部查看。 */
+/**
+ * 客户列表：Customer Profile 对所有销售人员（admin / store_manager / store_clerk）
+ * 全局可见，不按门店或所属销售过滤；客户的写、删、审批权限仍由各自接口控制。
+ */
 async function listCustomers(db, query, user) {
   const { page, pageSize, offset } = pageParams(query);
-  const filter = storeFilter(user, 'c.store_id');
   const where = [];
   const params = [];
-  if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
-  // 店员仅能查看所属销售为本人的客户档案；店长/管理员可查看本店/全部
-  if (user.role === 'store_clerk') { where.push('c.owner_user_id = ?'); params.push(user.id); }
   if (query.tier) { where.push('c.tier = ?'); params.push(String(query.tier)); }
   if (query.customer_type) { where.push('c.customer_type = ?'); params.push(String(query.customer_type)); }
   if (query.grid_type) { where.push('c.grid_type = ?'); params.push(String(query.grid_type)); }
@@ -852,11 +851,7 @@ async function getCustomerOrders(db, id, user) {
   );
   if (!rows.length) notFound('customer_not_found');
   const customer = rows[0];
-  const filter = storeFilter(user, 'store_id');
-  if (filter.sql && Number(customer.store_id) !== Number(filter.params[0])) fail('store_forbidden', 403);
-  if (user.role === 'store_clerk' && Number(customer.owner_user_id) !== Number(user.id)) {
-    fail('customer_forbidden', 403);
-  }
+  // Customer Profile 全局可见：销售人员可查看任意门店客户的档案、订单与关联线索
   const [orders] = await db.query(
     `SELECT o.id, o.order_no, o.status, o.total_amount, o.deposit_amount, o.paid_amount,
             o.created_at, p.project_no, p.status AS project_status
@@ -1710,15 +1705,30 @@ async function listLeads(db, query, user) {
 }
 
 /**
- * 录线索时检查疑似重复线索：同门店同电话或同联系人姓名，仅提醒不拦截。
+ * 录线索时检查疑似重复（仅提醒不拦截，保存前前端二次确认）：
+ *  - 线索：销售可见范围内（店员为本店）按规范化电话 / Telegram / WhatsApp / 微信 / 联系人姓名
+ *    匹配未流失、未判不合格的线索；
+ *  - 客户档案：Customer Profile 已对销售全局开放，按电话与各联系方式跨门店命中已有客户，
+ *    便于销售直接复用档案、避免重复录入。
  */
 async function checkDuplicateLeads(db, query, user) {
   const phoneRaw = str(query.phone, { max: 40 });
   const contactName = str(query.contact_name, { max: 120 });
+  const telegram = str(query.telegram, { max: 120 });
+  const whatsapp = str(query.whatsapp, { max: 120 });
+  const wechat = str(query.wechat, { max: 120 });
   const excludeId = Number(query.exclude_id || 0);
-  if (!phoneRaw && !contactName) return { items: [], total: 0 };
+  if (!phoneRaw && !contactName && !telegram && !whatsapp && !wechat) {
+    return { items: [], customers: [], total: 0 };
+  }
   const storeId = isAdmin(user) ? Number(query.store_id || 0) : Number(user.store_id || 0);
-  if (!storeId && !isAdmin(user)) return { items: [], total: 0 };
+  if (!storeId && !isAdmin(user)) return { items: [], customers: [], total: 0 };
+
+  // 联系方式归一化：忽略大小写、首尾空白与 @ 前缀
+  const channelCond = (column, value) => [
+    `LOWER(REPLACE(TRIM(${column}), '@', '')) = LOWER(REPLACE(TRIM(?), '@', ''))`,
+    [value],
+  ];
 
   const where = [];
   const params = [];
@@ -1733,19 +1743,60 @@ async function checkDuplicateLeads(db, query, user) {
       params.push(...phoneCond.params);
     }
   }
+  for (const [column, value] of [['l.telegram', telegram], ['l.whatsapp', whatsapp], ['l.wechat', wechat]]) {
+    if (value) {
+      const [sql, p] = channelCond(column, value);
+      matches.push(sql);
+      params.push(...p);
+    }
+  }
   if (contactName) {
     matches.push('l.contact_name = ?');
     params.push(contactName);
   }
-  where.push(`(${matches.join(' OR ')})`);
-  const [items] = await db.query(
-    `SELECT l.id, l.lead_no, l.contact_name, l.phone, l.status, l.source,
-            l.owner_user_name, l.provider_user_name, l.store_id, s.name AS store_name, l.created_at
-     FROM leads l LEFT JOIN stores s ON s.id = l.store_id
-     WHERE ${where.join(' AND ')} ORDER BY l.id DESC LIMIT 10`,
-    params
-  );
-  return { items, total: items.length };
+  let items = [];
+  if (matches.length) {
+    where.push(`(${matches.join(' OR ')})`);
+    const [rows] = await db.query(
+      `SELECT l.id, l.lead_no, l.contact_name, l.phone, l.telegram, l.whatsapp, l.wechat,
+              l.status, l.source, l.owner_user_name, l.provider_user_name, l.store_id,
+              s.name AS store_name, l.created_at
+       FROM leads l LEFT JOIN stores s ON s.id = l.store_id
+       WHERE ${where.join(' AND ')} ORDER BY l.id DESC LIMIT 10`,
+      params
+    );
+    items = rows;
+  }
+
+  // 全局客户档案命中（跨门店，不限定 store_id）
+  const customerConds = [];
+  const customerParams = [];
+  if (phoneRaw) {
+    const phoneCond = phoneMatchCondition('c.phone', phoneRaw);
+    if (phoneCond) {
+      customerConds.push(phoneCond.sql);
+      customerParams.push(...phoneCond.params);
+    }
+  }
+  for (const [column, value] of [['c.telegram', telegram], ['c.whatsapp', whatsapp], ['c.wechat', wechat]]) {
+    if (value) {
+      const [sql, p] = channelCond(column, value);
+      customerConds.push(sql);
+      customerParams.push(...p);
+    }
+  }
+  let customers = [];
+  if (customerConds.length) {
+    const [rows] = await db.query(
+      `SELECT c.id, c.code, c.name, c.phone, c.telegram, c.whatsapp, c.wechat,
+              c.store_id, c.owner_user_name, s.name AS store_name
+       FROM customers c LEFT JOIN stores s ON s.id = c.store_id
+       WHERE ${customerConds.join(' OR ')} ORDER BY c.id DESC LIMIT 5`,
+      customerParams
+    );
+    customers = rows;
+  }
+  return { items, customers, total: items.length + customers.length };
 }
 
 /** 线索问卷统计：按等级分布 + 各维度平均/最高/最低分，支持等级与维度筛选。 */
@@ -1815,12 +1866,7 @@ async function resolveLeadCustomer(db, customerId, user) {
   );
   if (!rows.length) badRequest('customer_not_found');
   const customer = rows[0];
-  if (user.role === 'store_manager' && Number(customer.store_id) !== Number(user.store_id)) {
-    fail('store_forbidden', 403);
-  }
-  if (user.role === 'store_clerk' && Number(customer.owner_user_id) !== Number(user.id)) {
-    fail('customer_forbidden', 403);
-  }
+  // Customer Profile 已对所有销售人员全局开放：线索可关联任意门店的已有客户档案
   return customer;
 }
 

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onBeforeUnmount, watch } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import {
   select, hierarchy, tree, linkHorizontal, zoom as d3Zoom, zoomIdentity,
 } from 'd3';
@@ -10,6 +10,8 @@ import {
   LEAD_STATUS as LEAD_STATUS_MAP,
   PROSPECT_STATUS as PROSPECT_STATUS_MAP,
   ORDER_STATUS as ORDER_STATUS_MAP,
+  LEAD_STATUS_TYPE,
+  PROSPECT_STATUS_TYPE,
 } from '@/utils/format';
 
 const loading = ref(false);
@@ -28,6 +30,16 @@ const activeTypes = ref([...TYPE_KEYS]);
 const leadStatus = ref('');
 const prospectStatus = ref('');
 const orderStatus = ref('');
+
+// 特殊配置：是否显示已合格(Qualified)线索。默认隐藏（已转化的合格线索以商机节点展示）
+const SHOW_QUALIFIED_KEY = 'erp_tree_show_qualified';
+const showQualified = ref(false);
+try { showQualified.value = localStorage.getItem(SHOW_QUALIFIED_KEY) === '1'; } catch { /* ignore */ }
+function onToggleShowQualified(value) {
+  showQualified.value = value;
+  try { localStorage.setItem(SHOW_QUALIFIED_KEY, value ? '1' : '0'); } catch { /* ignore */ }
+  load();
+}
 
 // 状态选项与系统其他页面保持同一套枚举（见 utils/format.js）
 const toStatusOptions = (map) => [{ value: '', label: '全部' }]
@@ -60,6 +72,7 @@ async function load() {
     if (leadStatus.value) params.set('lead_status', leadStatus.value);
     if (prospectStatus.value) params.set('prospect_status', prospectStatus.value);
     if (orderStatus.value) params.set('order_status', orderStatus.value);
+    if (showQualified.value) params.set('include_qualified_leads', '1');
     const qs = params.toString();
     data.value = await get(`/org-chart/sales-overview${qs ? `?${qs}` : ''}`);
     // 数据量较大时默认收起明细叶子，仅展开到「销售员 → 类型分组」
@@ -89,14 +102,47 @@ async function load() {
 watch([leadStatus, prospectStatus, orderStatus], load);
 watch(activeTypes, () => render(), { deep: true });
 
+/** 日期格式化为 YYYY-MM-DD：兼容后端字符串日期与 ISO/Date 序列化值。 */
+function fmtDate(value) {
+  if (!value) return '';
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value)) return value.slice(0, 10);
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value).slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+function fmtDateTime(value) {
+  if (!value) return '';
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(value)) {
+    return value.replace('T', ' ').slice(0, 16);
+  }
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${fmtDate(value)} ${hh}:${mm}`;
+}
+
 function leafLabel(type, item) {
-  let base = '';
-  if (type === 'lead') base = item.lead_no + (item.name ? ` · ${item.name}` : '');
-  else if (type === 'prospect') base = item.prospect_no || item.name || `#${item.id}`;
-  else if (type === 'order') base = item.order_no || `#${item.id}`;
-  else base = item.name || item.code || `#${item.id}`;
   const statusMap = STATUS_TEXT[type];
   const statusText = item.status ? (statusMap?.[item.status] ? t(statusMap[item.status]) : item.status) : '';
+  if (type === 'lead') {
+    // 统一格式：创建日期 + 空格 + 客户姓名 + 空格 + [线索状态]
+    const date = fmtDate(item.created_at);
+    const name = item.name || item.lead_no || `#${item.id}`;
+    return `${date ? `${date} ` : ''}${name}${statusText ? ` [${statusText}]` : ''}`;
+  }
+  if (type === 'prospect') {
+    // 统一格式：转化日期 + 空格 + 客户姓名 + [商机状态]（created_at 即转商机日期）
+    const date = fmtDate(item.created_at || item.qualified_at);
+    const name = item.name || item.prospect_no || `#${item.id}`;
+    return `${date ? `${date} ` : ''}${name}${statusText ? ` [${statusText}]` : ''}`;
+  }
+  let base = '';
+  if (type === 'order') base = item.order_no || `#${item.id}`;
+  else base = item.name || item.code || `#${item.id}`;
   return statusText ? `${base} [${statusText}]` : base;
 }
 
@@ -124,6 +170,8 @@ function buildRootData() {
           label: leafLabel(type, item),
           kind: 'leaf',
           entityType: type,
+          entityId: item.id,
+          entity: item,
           hasChildren: false,
         })),
       };
@@ -233,10 +281,15 @@ function render() {
     .join('g')
     .attr('class', (d) => `node node--${d.data.kind}`)
     .attr('transform', (d) => `translate(${d.y},${d.x - minX + 20})`)
-    .style('cursor', (d) => (d.data.hasChildren ? 'pointer' : 'default'))
+    .style('cursor', (d) => ((d.data.hasChildren || d.data.kind === 'leaf') ? 'pointer' : 'default'))
     .on('click', (event, d) => {
       event.stopPropagation();
-      toggleNode(d);
+      // 实体叶子节点（客户/线索/商机/订单）点击弹出详情面板；分组/人员节点保持展开折叠
+      if (d.data.kind === 'leaf' && d.data.entityType && d.data.entity) {
+        openEntityDetail(d.data.entityType, d.data.entity);
+      } else {
+        toggleNode(d);
+      }
     });
 
   nodeGroups.each(function renderNode(d) {
@@ -323,6 +376,64 @@ function fitView() {
   render();
 }
 
+// ---------------------------------------------------------------------------
+// 节点点击 → 实体详情抽屉（线索 / 商机 / 客户 / 订单）
+// ---------------------------------------------------------------------------
+const detailDrawer = ref(false);
+const detailLoading = ref(false);
+const detailType = ref('');
+const leadDetail = ref(null);
+const prospectDetail = ref(null);
+const customerDetail = ref(null);
+const orderDetail = ref(null);
+
+const ENTITY_TITLE_KEY = {
+  lead: '线索详情', prospect: '商机详情', customer: '客户详情', order: '订单详情',
+};
+const detailTitle = computed(() => t(ENTITY_TITLE_KEY[detailType.value] || '详情'));
+
+function leadStatusText(value) { return value ? t(LEAD_STATUS_MAP[value] || value) : '-'; }
+function prospectStatusText(value) { return value ? t(PROSPECT_STATUS_MAP[value] || value) : '-'; }
+function orderStatusText(value) { return value ? t(ORDER_STATUS_MAP[value] || value) : '-'; }
+function leadTagType(value) { return LEAD_STATUS_TYPE[value] || 'info'; }
+function prospectTagType(value) { return PROSPECT_STATUS_TYPE[value] || 'info'; }
+function orderTagType(value) {
+  return ({ confirmed: 'success', cancelled: 'danger', draft: 'info' })[value] || 'info';
+}
+function orderKindText(kind) {
+  return kind === 'project' ? t('项目订单') : t('门店零售单');
+}
+
+async function openEntityDetail(type, entity) {
+  if (!entity || !entity.id) return;
+  detailType.value = type;
+  detailDrawer.value = true;
+  detailLoading.value = true;
+  leadDetail.value = null;
+  prospectDetail.value = null;
+  customerDetail.value = null;
+  orderDetail.value = null;
+  try {
+    if (type === 'lead') {
+      leadDetail.value = await get(`/project/leads/${entity.id}`);
+    } else if (type === 'prospect') {
+      const [detail, links] = await Promise.all([
+        get(`/project/prospects/${entity.id}`),
+        get(`/project/prospects/${entity.id}/order-links`).catch(() => ({ items: [] })),
+      ]);
+      prospectDetail.value = { ...detail, orderLinks: links.items || [] };
+    } else if (type === 'customer') {
+      customerDetail.value = await get(`/project/customers/${entity.id}/orders`);
+    } else if (type === 'order') {
+      orderDetail.value = await get(`/sales/orders/${entity.id}`);
+    }
+  } catch (error) {
+    ElMessage.error(error?.message || t('详情加载失败'));
+  } finally {
+    detailLoading.value = false;
+  }
+}
+
 function expandAll() {
   collapsed.value = new Set();
   render();
@@ -384,6 +495,14 @@ onBeforeUnmount(() => {
       >
         <el-option v-for="s in ORDER_STATUS" :key="s.value" :label="$t(s.label)" :value="s.value" />
       </el-select>
+      <el-tooltip :content="$t('默认隐藏已合格线索；开启后仅显示未转化的合格线索，已转化的以商机节点展示')" placement="top">
+        <el-checkbox
+          :model-value="showQualified"
+          size="small"
+          class="qualified-switch"
+          @change="onToggleShowQualified"
+        >{{ $t('显示已合格线索') }}</el-checkbox>
+      </el-tooltip>
       <span class="totals">
         {{ $t('线索') }} {{ data.totals?.leads || 0 }} ·
         {{ $t('商机') }} {{ data.totals?.prospects || 0 }} ·
@@ -397,7 +516,7 @@ onBeforeUnmount(() => {
         <span v-for="type in TYPE_KEYS" :key="type" class="legend-item">
           <span class="dot" :style="{ background: TYPE_META[type].color }"></span>{{ $t(TYPE_META[type].label) }}
         </span>
-        <span class="hint">{{ $t('点击节点展开 / 折叠，拖拽画布平移，滚轮缩放') }}</span>
+        <span class="hint">{{ $t('点击客户 / 线索 / 商机 / 订单节点查看详情，点击分组节点展开 / 折叠；拖拽画布平移，滚轮缩放') }}</span>
       </div>
       <div class="tree-actions">
         <el-button size="small" @click="zoomBy(1.2)">+</el-button>
@@ -414,6 +533,216 @@ onBeforeUnmount(() => {
         {{ activeTypes.length ? $t('暂无销售数据') : $t('请至少选择一种类型') }}
       </div>
     </div>
+
+    <!-- 节点实体详情抽屉 -->
+    <el-drawer v-model="detailDrawer" :title="detailTitle" size="min(500px, 94vw)" destroy-on-close>
+      <div v-loading="detailLoading" class="entity-drawer-body">
+        <!-- 线索详情 -->
+        <div v-if="detailType === 'lead' && leadDetail" class="entity-detail">
+          <div class="detail-head">
+            <span class="detail-no">{{ leadDetail.lead.lead_no }}</span>
+            <el-tag size="small" :type="leadTagType(leadDetail.lead.status)">
+              {{ leadStatusText(leadDetail.lead.status) }}
+            </el-tag>
+          </div>
+          <el-descriptions :column="1" border size="small">
+            <el-descriptions-item :label="$t('联系人')">{{ leadDetail.lead.contact_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('电话')">{{ leadDetail.lead.phone || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="Telegram">{{ leadDetail.lead.telegram || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="WhatsApp">{{ leadDetail.lead.whatsapp || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="WeChat">{{ leadDetail.lead.wechat || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('门店')">{{ leadDetail.lead.store_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('负责人')">{{ leadDetail.lead.owner_user_name || $t('未分配') }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('线索提供人')">{{ leadDetail.lead.provider_user_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('来源')">{{ leadDetail.lead.source || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('创建时间')">{{ fmtDateTime(leadDetail.lead.created_at) || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('意向描述')">{{ leadDetail.lead.intent || '-' }}</el-descriptions-item>
+            <el-descriptions-item v-if="leadDetail.lead.remark" :label="$t('备注')">{{ leadDetail.lead.remark }}</el-descriptions-item>
+          </el-descriptions>
+
+          <div class="detail-title">{{ $t('关联客户') }}</div>
+          <div v-if="leadDetail.customer" class="related-card">
+            {{ leadDetail.customer.code }} · {{ leadDetail.customer.name }} · {{ leadDetail.customer.phone || '-' }}
+          </div>
+          <div v-else class="muted">-</div>
+
+          <div class="detail-title">{{ $t('关联商机') }}</div>
+          <div v-if="leadDetail.prospect" class="related-card">
+            {{ leadDetail.prospect.prospect_no }}
+            <el-tag size="small" :type="prospectTagType(leadDetail.prospect.status)" class="inline-tag">
+              {{ prospectStatusText(leadDetail.prospect.status) }}
+            </el-tag>
+          </div>
+          <div v-else class="muted">{{ $t('暂未转商机') }}</div>
+
+          <div class="detail-title">{{ $t('跟进记录') }}（{{ leadDetail.followups?.length || 0 }}）</div>
+          <el-timeline v-if="leadDetail.followups?.length" class="follow-timeline">
+            <el-timeline-item
+              v-for="item in leadDetail.followups" :key="item.id"
+              :timestamp="fmtDateTime(item.created_at)" placement="top"
+            >
+              <div class="fu-content">{{ item.content }}</div>
+              <div class="muted fu-meta">
+                {{ item.created_by_name }}
+                <template v-if="item.next_follow_at"> · {{ $t('下次跟进') }} {{ fmtDateTime(item.next_follow_at) }}</template>
+              </div>
+            </el-timeline-item>
+          </el-timeline>
+          <div v-else class="muted">{{ $t('暂无跟进记录') }}</div>
+        </div>
+
+        <!-- 商机详情 -->
+        <div v-else-if="detailType === 'prospect' && prospectDetail" class="entity-detail">
+          <div class="detail-head">
+            <span class="detail-no">{{ prospectDetail.prospect.prospect_no }}</span>
+            <el-tag size="small" :type="prospectTagType(prospectDetail.prospect.status)">
+              {{ prospectStatusText(prospectDetail.prospect.status) }}
+            </el-tag>
+            <el-tag v-if="prospectDetail.prospect.level_name || prospectDetail.prospect.quiz_grade" size="small" type="warning">
+              {{ prospectDetail.prospect.level_name || prospectDetail.prospect.quiz_grade }}
+            </el-tag>
+          </div>
+          <el-descriptions :column="1" border size="small">
+            <el-descriptions-item :label="$t('商机名称')">{{ prospectDetail.prospect.name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('客户')">{{ prospectDetail.customer?.name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('电话')">{{ prospectDetail.prospect.phone || prospectDetail.customer?.phone || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('负责人')">{{ prospectDetail.prospect.owner_user_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('来源')">{{ prospectDetail.prospect.source || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('转化日期')">{{ fmtDate(prospectDetail.prospect.created_at) || '-' }}</el-descriptions-item>
+            <el-descriptions-item v-if="prospectDetail.prospect.won_at" :label="$t('成交时间')">
+              {{ fmtDateTime(prospectDetail.prospect.won_at) }}
+            </el-descriptions-item>
+            <el-descriptions-item v-if="prospectDetail.prospect.lost_reason" :label="$t('流失原因')">
+              {{ prospectDetail.prospect.lost_reason }}
+            </el-descriptions-item>
+            <el-descriptions-item v-if="prospectDetail.prospect.remark" :label="$t('备注')">
+              {{ prospectDetail.prospect.remark }}
+            </el-descriptions-item>
+          </el-descriptions>
+
+          <div class="detail-title">{{ $t('来源线索') }}</div>
+          <div v-if="prospectDetail.lead" class="related-card">
+            {{ prospectDetail.lead.lead_no }} · {{ prospectDetail.lead.contact_name }} ·
+            {{ prospectDetail.lead.phone || '-' }}
+            <div v-if="prospectDetail.lead.intent" class="muted">{{ prospectDetail.lead.intent }}</div>
+          </div>
+          <div v-else class="muted">-</div>
+
+          <div class="detail-title">{{ $t('关联订单') }}（{{ prospectDetail.orderLinks.length }}）</div>
+          <el-table :data="prospectDetail.orderLinks" size="small" border v-if="prospectDetail.orderLinks.length">
+            <el-table-column prop="order_no" :label="$t('订单号')" min-width="150" />
+            <el-table-column :label="$t('类型')" width="92">
+              <template #default="{ row }">{{ orderKindText(row.order_kind) }}</template>
+            </el-table-column>
+            <el-table-column :label="$t('状态')" width="86">
+              <template #default="{ row }">
+                <el-tag size="small" :type="orderTagType(row.status)">{{ orderStatusText(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column :label="$t('金额')" width="92" align="right">
+              <template #default="{ row }">{{ Number(row.total_amount || 0).toLocaleString() }}</template>
+            </el-table-column>
+          </el-table>
+          <div v-else class="muted">{{ $t('暂无关联订单') }}</div>
+        </div>
+
+        <!-- 客户详情 -->
+        <div v-else-if="detailType === 'customer' && customerDetail" class="entity-detail">
+          <div class="detail-head">
+            <span class="detail-no">{{ customerDetail.customer.name }}</span>
+            <span class="muted">{{ customerDetail.customer.code }}</span>
+            <el-tag v-if="customerDetail.customer.tier_name" size="small" type="warning">
+              {{ customerDetail.customer.tier_name }}
+            </el-tag>
+          </div>
+          <el-descriptions :column="1" border size="small">
+            <el-descriptions-item :label="$t('电话')">{{ customerDetail.customer.phone || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('邮箱')">{{ customerDetail.customer.email || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="Telegram">{{ customerDetail.customer.telegram || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="WhatsApp">{{ customerDetail.customer.whatsapp || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="WeChat">{{ customerDetail.customer.wechat || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('地址')">{{ customerDetail.customer.address || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('所属销售')">{{ customerDetail.customer.owner_user_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('累计成交')">
+              ${{ Number(customerDetail.customer.total_won_amount || 0).toLocaleString() }}
+              ／ {{ customerDetail.customer.order_count || 0 }} {{ $t('单') }}
+            </el-descriptions-item>
+            <el-descriptions-item :label="$t('创建时间')">{{ fmtDateTime(customerDetail.customer.created_at) || '-' }}</el-descriptions-item>
+            <el-descriptions-item v-if="customerDetail.customer.remark" :label="$t('备注')">{{ customerDetail.customer.remark }}</el-descriptions-item>
+          </el-descriptions>
+
+          <div class="detail-title">{{ $t('订单记录') }}（{{ customerDetail.orders.length }}）</div>
+          <el-table :data="customerDetail.orders" size="small" border v-if="customerDetail.orders.length">
+            <el-table-column prop="order_no" :label="$t('订单号')" min-width="150" />
+            <el-table-column :label="$t('状态')" width="86">
+              <template #default="{ row }">
+                <el-tag size="small" :type="orderTagType(row.status)">{{ orderStatusText(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column :label="$t('金额')" width="96" align="right">
+              <template #default="{ row }">{{ Number(row.total_amount || 0).toLocaleString() }}</template>
+            </el-table-column>
+            <el-table-column :label="$t('日期')" width="104">
+              <template #default="{ row }">{{ fmtDate(row.created_at) }}</template>
+            </el-table-column>
+          </el-table>
+          <div v-else class="muted">{{ $t('暂无订单') }}</div>
+
+          <div class="detail-title">{{ $t('关联线索') }}（{{ customerDetail.leads?.length || 0 }}）</div>
+          <el-table :data="customerDetail.leads || []" size="small" border v-if="customerDetail.leads?.length">
+            <el-table-column prop="lead_no" :label="$t('线索号')" min-width="140" />
+            <el-table-column prop="contact_name" :label="$t('联系人')" min-width="100" />
+            <el-table-column :label="$t('状态')" width="86">
+              <template #default="{ row }">
+                <el-tag size="small" :type="leadTagType(row.status)">{{ leadStatusText(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column :label="$t('日期')" width="104">
+              <template #default="{ row }">{{ fmtDate(row.created_at) }}</template>
+            </el-table-column>
+          </el-table>
+          <div v-else class="muted">{{ $t('暂无线索') }}</div>
+        </div>
+
+        <!-- 订单详情 -->
+        <div v-else-if="detailType === 'order' && orderDetail" class="entity-detail">
+          <div class="detail-head">
+            <span class="detail-no">{{ orderDetail.order_no }}</span>
+            <el-tag size="small" :type="orderTagType(orderDetail.status)">{{ orderStatusText(orderDetail.status) }}</el-tag>
+            <el-tag v-if="orderDetail.prospect_no" size="small" type="success">{{ orderDetail.prospect_no }}</el-tag>
+            <el-tag v-else size="small" type="info">{{ $t('未绑定商机') }}</el-tag>
+          </div>
+          <el-alert
+            v-if="!orderDetail.prospect_id" type="info" :closable="false" show-icon class="commission-hint"
+            :title="$t('该订单未绑定商机，金额计入团队销售业绩，不纳入个人提成核算')"
+          />
+          <el-descriptions :column="1" border size="small">
+            <el-descriptions-item :label="$t('客户')">{{ orderDetail.customer_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('电话')">{{ orderDetail.customer_phone || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('门店')">{{ orderDetail.store_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('订单金额')">${{ Number(orderDetail.total_amount || 0).toLocaleString() }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('已付金额')">${{ Number(orderDetail.paid_amount || 0).toLocaleString() }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('下单人')">{{ orderDetail.created_by_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('创建时间')">{{ fmtDateTime(orderDetail.created_at) || '-' }}</el-descriptions-item>
+            <el-descriptions-item v-if="orderDetail.confirmed_at" :label="$t('确认时间')">
+              {{ fmtDateTime(orderDetail.confirmed_at) }}
+            </el-descriptions-item>
+            <el-descriptions-item v-if="orderDetail.project" :label="$t('项目工单')">
+              {{ orderDetail.project.project_no }}（{{ orderDetail.project.status }}）
+            </el-descriptions-item>
+            <el-descriptions-item v-if="orderDetail.remark" :label="$t('备注')">{{ orderDetail.remark }}</el-descriptions-item>
+          </el-descriptions>
+          <div class="detail-title">{{ $t('订单明细') }}（{{ orderDetail.items?.length || 0 }}）</div>
+          <el-table :data="orderDetail.items || []" size="small" border>
+            <el-table-column prop="product_name" :label="$t('产品')" min-width="160" />
+            <el-table-column prop="qty" :label="$t('数量')" width="70" align="center" />
+            <el-table-column :label="$t('单价')" width="100" align="right">
+              <template #default="{ row }">{{ Number(row.unit_price ?? row.price ?? 0).toLocaleString() }}</template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -455,12 +784,32 @@ onBeforeUnmount(() => {
   color: #909399; font-size: 13px; pointer-events: none;
 }
 
+/* 节点详情抽屉 */
+.qualified-switch { height: 24px; }
+.entity-drawer-body { padding: 0 2px; }
+.detail-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.detail-no { font-weight: 600; font-size: 15px; color: #303133; }
+.inline-tag { margin-left: 6px; }
+.detail-title { margin: 16px 0 8px; font-weight: 600; font-size: 13px; color: #303133; }
+.related-card {
+  font-size: 13px; line-height: 1.6;
+  background: var(--el-fill-color-light); border-radius: 6px; padding: 8px 10px;
+}
+.muted { color: #909399; font-size: 12px; }
+.follow-timeline { margin-top: 8px; padding-left: 4px; }
+.fu-content { font-size: 13px; line-height: 1.6; }
+.fu-meta { margin-top: 2px; }
+.commission-hint { margin-bottom: 12px; }
+.entity-detail :deep(.el-descriptions__label) { width: 96px; }
+
 @media (max-width: 768px) {
   .toolbar { gap: 8px; }
   .status-select { width: calc(50% - 4px); }
+  .qualified-switch { width: 100%; margin-right: 0; }
   .totals { margin-left: 0; width: 100%; }
   .sub-toolbar { align-items: flex-start; }
   .tree-actions .el-button { padding: 7px 10px; }
   .tree-container { height: calc(100vh - 320px); min-height: 380px; }
+  .entity-detail :deep(.el-table) { font-size: 12px; }
 }
 </style>

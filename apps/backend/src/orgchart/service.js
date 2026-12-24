@@ -104,6 +104,10 @@ async function orgChart(db, user) {
 async function salesOverview(db, user, query = {}) {
   const isAdmin = user.role === 'admin';
   const { lead_status, prospect_status, order_status } = query;
+  // 特殊配置：手动开启显示已合格(Qualified)线索。默认隐藏；
+  // 已转化为商机的 Qualified Lead 始终以 Prospect 节点展示，不作为 Lead 节点重复返回。
+  const includeQualified = String(query.include_qualified_leads || '') === '1'
+    || String(query.include_qualified_leads || '') === 'true';
 
   // 确定可见的销售员范围
   let salesFilter = '';
@@ -131,20 +135,33 @@ async function salesOverview(db, user, query = {}) {
   // 按销售员聚合 leads
   let leadWhere = 'owner_user_id IS NOT NULL AND owner_user_id IN (?)';
   const leadParams = [salesIds.length ? salesIds : [0]];
-  if (lead_status) { leadWhere += ' AND status = ?'; leadParams.push(lead_status); }
+  if (lead_status) {
+    // 显式状态筛选优先（销售在状态下拉中主动选择 qualified 时仍可查询）
+    leadWhere += ' AND status = ?';
+    leadParams.push(lead_status);
+  } else if (includeQualified) {
+    // 手动开启：仍排除“已映射为商机”的合格线索，避免与 Prospect 节点重复
+    leadWhere += ` AND NOT (l.status = 'qualified'
+      AND EXISTS (SELECT 1 FROM prospects qp WHERE qp.lead_id = l.id))`;
+  } else {
+    // 默认隐藏所有 Qualified Lead 节点
+    leadWhere += " AND l.status <> 'qualified'";
+  }
   const [leads] = await db.query(
-    `SELECT id, lead_no, contact_name AS name, status, owner_user_id, store_id
-     FROM leads WHERE ${leadWhere} ORDER BY id`,
+    `SELECT l.id, l.lead_no, l.contact_name AS name, l.status, l.owner_user_id, l.store_id,
+            l.created_at, l.customer_id
+     FROM leads l WHERE ${leadWhere} ORDER BY l.id`,
     leadParams
   );
 
-  // 按销售员聚合 prospects
+  // 按销售员聚合 prospects（created_at 即转化为商机的日期）
   let prospectWhere = 'owner_user_id IS NOT NULL AND owner_user_id IN (?)';
   const prospectParams = [salesIds.length ? salesIds : [0]];
   if (prospect_status) { prospectWhere += ' AND status = ?'; prospectParams.push(prospect_status); }
   const [prospects] = await db.query(
-    `SELECT id, prospect_no, name, status, owner_user_id, store_id
-     FROM prospects WHERE ${prospectWhere} ORDER BY id`,
+    `SELECT p.id, p.prospect_no, p.name, p.status, p.owner_user_id, p.store_id,
+            p.created_at, p.qualified_at, p.lead_id, p.customer_id
+     FROM prospects p WHERE ${prospectWhere} ORDER BY p.id`,
     prospectParams
   );
 

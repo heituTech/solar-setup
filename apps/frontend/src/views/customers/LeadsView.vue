@@ -51,8 +51,9 @@ const matchedCustomer = ref(null);
 const customerNoMatch = ref(false);
 let customerSearchSeq = 0;
 
-// 录线索时实时检查疑似重复线索（仅提醒，不阻止保存）
+// 录线索时实时检查疑似重复线索/客户档案（仅提醒，不阻止保存）
 const duplicateLeads = ref([]);
+const duplicateCustomers = ref([]);
 let duplicateTimer = null;
 let duplicateSeq = 0;
 
@@ -62,32 +63,45 @@ function scheduleDuplicateCheck() {
 }
 
 async function checkDuplicateLeads() {
-  if (!dialog.value) { duplicateLeads.value = []; return []; }
+  if (!dialog.value) { duplicateLeads.value = []; duplicateCustomers.value = []; return []; }
   const phone = String(form.value.phone || '').trim();
   const contactName = String(form.value.contact_name || '').trim();
-  if (!phone && !contactName) { duplicateLeads.value = []; return []; }
+  const telegram = String(form.value.telegram || '').trim();
+  const whatsapp = String(form.value.whatsapp || '').trim();
+  const wechat = String(form.value.wechat || '').trim();
+  if (!phone && !contactName && !telegram && !whatsapp && !wechat) {
+    duplicateLeads.value = []; duplicateCustomers.value = []; return [];
+  }
   const seq = ++duplicateSeq;
   const params = new URLSearchParams();
   if (phone) params.set('phone', phone);
   if (contactName) params.set('contact_name', contactName);
+  if (telegram) params.set('telegram', telegram);
+  if (whatsapp) params.set('whatsapp', whatsapp);
+  if (wechat) params.set('wechat', wechat);
   if (form.value.store_id) params.set('store_id', form.value.store_id);
   if (editingId.value) params.set('exclude_id', editingId.value);
   try {
     const data = await get(`/project/leads/check-duplicate?${params.toString()}`);
     if (seq !== duplicateSeq) return duplicateLeads.value;
     duplicateLeads.value = data.items || [];
+    duplicateCustomers.value = data.customers || [];
   } catch {
-    if (seq === duplicateSeq) duplicateLeads.value = [];
+    if (seq === duplicateSeq) { duplicateLeads.value = []; duplicateCustomers.value = []; }
   }
   return duplicateLeads.value;
 }
 
 watch(
-  () => [dialog.value, form.value?.phone, form.value?.contact_name, form.value?.store_id, editingId.value],
+  () => [
+    dialog.value, form.value?.phone, form.value?.contact_name, form.value?.store_id, editingId.value,
+    form.value?.telegram, form.value?.whatsapp, form.value?.wechat,
+  ],
   ([open]) => {
     if (!open) {
       clearTimeout(duplicateTimer);
       duplicateLeads.value = [];
+      duplicateCustomers.value = [];
       return;
     }
     scheduleDuplicateCheck();
@@ -262,12 +276,15 @@ async function save() {
   saving.value = true;
   try {
     const duplicates = await checkDuplicateLeads();
-    if (duplicates.length) {
+    const matchedCustomers = duplicateCustomers.value;
+    if (duplicates.length || matchedCustomers.length) {
+      const summary = [
+        duplicates.length ? t('{count} 条疑似重复线索', { count: duplicates.length }) : '',
+        matchedCustomers.length ? t('{count} 个已有客户档案', { count: matchedCustomers.length }) : '',
+      ].filter(Boolean).join(t('、'));
       try {
         await ElMessageBox.confirm(
-          t('系统检测到 {count} 条疑似重复线索（{no}），是否仍要保存？', {
-            count: duplicates.length, no: duplicates[0].lead_no,
-          }),
+          t('系统检测到{summary}，重复录入可能造成客户数据冲突，是否仍要保存？', { summary }),
           t('重复线索提醒'),
           { confirmButtonText: t('仍然保存'), cancelButtonText: t('取消'), type: 'warning' },
         );
@@ -731,13 +748,23 @@ onMounted(async () => {
         <el-form-item :label="$t('电话')">
           <PhoneInput v-model="form.phone" :placeholder="$t('请输入手机号')" />
           <el-alert
-            v-if="duplicateLeads.length"
+            v-if="duplicateLeads.length || duplicateCustomers.length"
             type="warning"
             :closable="false"
             show-icon
             class="duplicate-lead-alert"
-            :title="$t('检测到 {count} 条疑似重复线索，仍可继续保存', { count: duplicateLeads.length })"
+            :title="$t('检测到疑似重复线索或已有客户档案，请核对后再保存')"
           >
+            <div v-if="duplicateCustomers.length" class="duplicate-group-title">
+              {{ $t('已有客户档案（全局匹配）') }}
+            </div>
+            <div v-for="item in duplicateCustomers" :key="`c-${item.id}`" class="duplicate-lead-item">
+              {{ item.code || `C${item.id}` }} · {{ item.name }} · {{ item.phone || '-' }} ·
+              {{ item.store_name || '-' }} · {{ item.owner_user_name || $t('未分配') }}
+            </div>
+            <div v-if="duplicateLeads.length" class="duplicate-group-title">
+              {{ $t('疑似重复线索') }}
+            </div>
             <div v-for="item in duplicateLeads" :key="item.id" class="duplicate-lead-item">
               {{ item.lead_no }} · {{ item.contact_name }} · {{ item.phone || '-' }} ·
               {{ statusLabel(item.status) }} · {{ item.owner_user_name || $t('未分配') }}
@@ -998,6 +1025,9 @@ onMounted(async () => {
 .customer-option-meta { color: #909399; font-size: 12px; white-space: nowrap; }
 .customer-tip { margin-top: 6px; font-size: 12px; line-height: 1.6; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .customer-tip-matched { color: #67c23a; }
+.duplicate-lead-alert { margin-top: 6px; }
+.duplicate-group-title { font-weight: 600; margin: 4px 0 2px; }
+.duplicate-lead-item { font-size: 12px; line-height: 1.7; opacity: 0.9; }
 
 /* 手机端自适应：页头按钮两列、筛选区两列、表格与跟进区按视口收缩 */
 @media (max-width: 768px) {

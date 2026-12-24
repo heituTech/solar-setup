@@ -66,7 +66,8 @@ async function load() {
     const leafCount = (data.value.clusters || []).reduce((sum, cluster) => (
       sum + TYPE_KEYS.reduce((sub, type) => sub + (cluster[TYPE_META[type].key] || []).length, 0)
     ), 0);
-    if (leafCount > 60) {
+    const narrowView = typeof window !== 'undefined' && window.innerWidth <= 768;
+    if (leafCount > 60 || (narrowView && leafCount > 4)) {
       const ids = new Set();
       for (const cluster of data.value.clusters || []) {
         for (const type of TYPE_KEYS) {
@@ -198,9 +199,14 @@ function render() {
   });
   const contentW = maxY + 390;
   const contentH = Math.max(1, maxX - minX + 40);
-  const scale = Math.min(1, (width - 16) / contentW, (height - 16) / contentH);
+  const narrow = width <= 480;
+  const fitScale = Math.min(1, (width - 16) / contentW, (height - 16) / contentH);
+  // 窄屏全量适配会让文字过小：保底可读缩放并从左上开始，允许横向拖拽 / 双指缩放查看
+  const scale = narrow ? Math.max(fitScale, 0.7) : fitScale;
+  const tx = narrow ? 8 : (width - contentW * scale) / 2;
+  const ty = narrow ? 12 : (height - contentH * scale) / 2;
   const fitTransform = zoomIdentity
-    .translate((width - contentW * scale) / 2, (height - contentH * scale) / 2)
+    .translate(tx, ty)
     .scale(scale);
 
   const viewport = svg.append('g').attr('class', 'tree-viewport');

@@ -61,6 +61,8 @@ function mapPricingRow(row) {
     model: row.model || undefined,
     unit: row.unit || undefined,
     status: row.status || undefined,
+    sale_status: row.sale_status || undefined,
+    material_tag: row.material_tag || undefined,
     supplier_name: row.supplier_name || null,
     margin_mode: marginMode,
     margin_rate: roundMoney(row.margin_rate),

@@ -77,7 +77,7 @@ function extractRateOverrides(policy) {
   return out;
 }
 
-function validatePayload(payload, { partial = false, currentType = null } = {}) {
+function validatePayload(payload, { partial = false, currentType = null, currentStart = null, currentEnd = null } = {}) {
   const out = {};
   if (!partial || payload.name !== undefined) {
     const name = String(payload.name || '').trim();
@@ -104,15 +104,16 @@ function validatePayload(payload, { partial = false, currentType = null } = {}) 
 
   // 局部更新沿用已有规则类型，避免未显式传 rule_type 时被当作长期规则而丢弃时效字段
   const type = out.rule_type || payload.rule_type || currentType || 'long_term';
-  let start = payload.effective_start !== undefined ? (payload.effective_start || null) : undefined;
-  let end = payload.effective_end !== undefined ? (payload.effective_end || null) : undefined;
+  const start = payload.effective_start !== undefined ? (payload.effective_start || null) : undefined;
+  const end = payload.effective_end !== undefined ? (payload.effective_end || null) : undefined;
   if (type === 'temporary') {
-    if (start === undefined) start = null;
-    if (end === undefined) end = null;
-    if (!start) badRequest('temporary_policy_start_required');
-    if (end && end < start) badRequest('policy_date_range_invalid');
-    out.effective_start = start;
-    out.effective_end = end;
+    // 局部更新未传时效字段时按已有区间校验，只更新显式提交的字段
+    const mergedStart = start !== undefined ? start : (toDateStr(currentStart) || null);
+    const mergedEnd = end !== undefined ? end : (toDateStr(currentEnd) || null);
+    if (!mergedStart) badRequest('temporary_policy_start_required');
+    if (mergedEnd && mergedEnd < mergedStart) badRequest('policy_date_range_invalid');
+    if (start !== undefined) out.effective_start = start;
+    if (end !== undefined) out.effective_end = end;
   } else if (payload.rule_type === 'long_term' || (partial && payload.effective_start === undefined && payload.effective_end === undefined)) {
     // 长期规则不带时效；显式切换为长期时清空日期
     if (payload.rule_type === 'long_term') { out.effective_start = null; out.effective_end = null; }
@@ -218,7 +219,12 @@ async function createPolicy(db, payload, user) {
 async function updatePolicy(db, id, payload, user) {
   if (!isAdmin(user)) fail('commission_policy_admin_only', 403);
   const existing = await getPolicy(db, id, user);
-  const data = validatePayload(payload, { partial: true, currentType: existing.rule_type });
+  const data = validatePayload(payload, {
+    partial: true,
+    currentType: existing.rule_type,
+    currentStart: existing.effective_start,
+    currentEnd: existing.effective_end,
+  });
   const merged = { ...existing, ...payload, ...data };
   // 切换类型时补齐日期约束校验
   if (merged.rule_type === 'temporary' && !merged.effective_start) badRequest('temporary_policy_start_required');

@@ -243,7 +243,7 @@ onMounted(load);
       <el-table-column :label="$t('门店')" width="140" show-overflow-tooltip>
         <template #default="{ row }">{{ storeName(row.store_id) }}</template>
       </el-table-column>
-      <el-table-column :label="$t('类型')" width="92">
+      <el-table-column :label="$t('类型')" width="130">
         <template #default="{ row }">
           <el-tag size="small" :type="row.rule_type === 'temporary' ? 'warning' : ''">
             {{ row.rule_type === 'temporary' ? $t('临时规则') : $t('长期规则') }}

@@ -45,6 +45,7 @@ const MENUS = [
     icon: Odometer,
     children: [
       { path: '/dashboard', label: '概览', icon: Odometer, perm: 'page:dashboard' },
+      { path: '/sales/activity', label: 'Kanban', icon: TrendCharts, roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain'] },
       { path: '/agent', label: 'AI 助手', icon: MagicStick, perm: 'page:agent' },
       { path: '/notifications', label: '消息中心', icon: Bell, perm: 'page:notifications' },
     ],
@@ -58,7 +59,6 @@ const MENUS = [
       { path: '/leads', label: '线索管理', icon: Aim, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:leads' },
       { path: '/prospects', label: '商机管理', icon: Opportunity, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:prospects' },
       { path: '/prospect-levels', label: '商机等级', icon: PriceTag, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customer-levels' },
-      { path: '/sales/activity', label: '销售看板', icon: TrendCharts, roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain'] },
     ],
   },
   {
@@ -115,7 +115,6 @@ const MENUS = [
     icon: Grid,
     children: [
       { path: '/master', label: '主数据', icon: Grid, roles: ['admin'], perm: 'page:master' },
-      { path: '/org-chart', label: '员工信息管理', icon: User, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:org-chart' },
       { path: '/supplier', label: '供应商产品', icon: Goods, roles: ['supplier'], perm: 'page:supplier' },
       { path: '/users', label: '账号管理', icon: UserFilled, roles: ['admin'], perm: 'page:users' },
       { path: '/roles', label: '权限管理', icon: Lock, roles: ['admin'], perm: 'page:roles' },

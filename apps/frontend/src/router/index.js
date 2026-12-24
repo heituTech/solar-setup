@@ -11,7 +11,7 @@ const routes = [
     children: [
       { path: 'dashboard', component: () => import('@/views/DashboardView.vue'), meta: { title: '概览', perm: 'page:dashboard' } },
       { path: 'sales', component: () => import('@/views/sales/SalesOrdersView.vue'), meta: { title: '门店销售', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' } },
-      { path: 'sales/activity', component: () => import('@/views/sales/SalesActivityView.vue'), meta: { title: '销售看板', roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain'] } },
+      { path: 'sales/activity', component: () => import('@/views/sales/SalesActivityView.vue'), meta: { title: 'Kanban', roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain'] } },
       { path: 'promotions', name: 'promotions', component: () => import('@/views/promotions/PromotionsView.vue'), meta: { title: '促销管理', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:promotions' } },
       { path: 'procurement/quotes', name: 'procurement-quotes', component: () => import('@/views/procurement/ProcurementView.vue'), meta: { title: '经销商报价', tab: 'quotes', roles: ['admin', 'procurement_specialist'], perm: 'page:procurement' } },
       { path: 'procurement/compare', name: 'procurement-compare', component: () => import('@/views/procurement/ProcurementView.vue'), meta: { title: '报价对比', tab: 'compare', roles: ['admin', 'procurement_specialist'], perm: 'page:procurement' } },
@@ -42,7 +42,6 @@ const routes = [
       { path: 'roles', name: 'roles', component: () => import('@/views/auth/RolesView.vue'), meta: { title: '权限管理', roles: ['admin'], perm: 'page:roles' } },
       { path: 'agent', component: () => import('@/views/agent/AgentView.vue'), meta: { title: 'AI 助手', perm: 'page:agent' } },
       { path: 'notifications', component: () => import('@/views/notification/NotificationsView.vue'), meta: { title: '消息中心', perm: 'page:notifications' } },
-      { path: 'org-chart', component: () => import('@/views/orgchart/OrgChartView.vue'), meta: { title: '员工信息管理', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:org-chart' } },
     ],
   },
   { path: '/:pathMatch(.*)*', redirect: '/dashboard' },

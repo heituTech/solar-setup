@@ -146,7 +146,7 @@ async function load(options = {}) {
     }
     render();
   } catch (e) {
-    ElMessage.error(t('加载销售看板失败'));
+    ElMessage.error(t('加载Kanban失败'));
   } finally {
     loading.value = false;
   }
@@ -215,7 +215,7 @@ function leafCard(type, item) {
 
 function buildRootData() {
   const root = {
-    nodeId: 'root', label: t('销售看板'), kind: 'root', hasChildren: false, children: [],
+    nodeId: 'root', label: t('Kanban'), kind: 'root', hasChildren: false, children: [],
   };
   const storeNodes = data.value.store_nodes || [];
   const multiStore = storeNodes.length > 1;
@@ -1174,7 +1174,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="page sales-kanban-view">
     <div class="toolbar">
-      <span class="title">{{ $t('销售看板') }}</span>
+      <span class="title">{{ $t('Kanban') }}</span>
       <el-select
         v-if="canSelectStore"
         v-model="currentStoreId"

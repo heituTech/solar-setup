@@ -54,7 +54,6 @@ const PAGE_CATALOG = [
   { code: 'page:supplier', module: 'supplier', name: '供应商产品', roles: ['supplier'] },
   { code: 'page:agent', module: 'agent', name: 'AI 助手', roles: null, exclude: ['supplier'] },
   { code: 'page:notifications', module: 'notifications', name: '消息中心', roles: null, exclude: ['supplier'] },
-  { code: 'page:org-chart', module: 'org-chart', name: '员工信息管理', roles: ['admin', 'store_manager', 'store_clerk'] },
 ];
 
 // 页面级角色排除：供应商账号只有自己的产品页

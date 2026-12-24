@@ -47,4 +47,18 @@ export default {
   无效报价已自动剔除: 'Invalid quotes excluded automatically',
   首轮采购报价单: 'First round quote',
   '默认 30': 'Default 30',
+
+  // ---- 采购业务属性（是否可采购 / 是否需要补货 / 供应商是否还供货）----
+  采购业务属性: 'Procurement Attributes',
+  维护采购业务属性: 'Edit Procurement Attributes',
+  采购业务属性已保存: 'Procurement attributes saved',
+  '采购业务属性统一由采购管理维护：是否可采购、是否需要补货、供应商是否还供货；产品管理模块不重复配置。': 'Procurement attributes are maintained centrally in Procurement Management: whether the product can be purchased, whether replenishment is needed, and whether the supplier still supplies it. They are not configured again in Product Management.',
+  '以上属性仅在采购管理模块维护和展示；产品在售状态请在产品管理模块维护。': 'These attributes are maintained and displayed only in Procurement Management. The on-sale status of a product is maintained in Product Management.',
+  '编码 / 产品名称 / 品牌 / 型号 / 供应商': 'Code / Product Name / Brand / Model / Supplier',
+  '品牌 / 型号': 'Brand / Model',
+  是否可采购: 'Purchasable',
+  是否需要补货: 'Replenishment Needed',
+  供应商是否还供货: 'Supplier Still Supplying',
+  最近更新: 'Last Updated',
+  维护属性: 'Edit Attributes',
 };

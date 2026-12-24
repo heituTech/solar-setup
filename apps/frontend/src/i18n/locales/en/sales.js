@@ -883,13 +883,13 @@ export default {
   暂无销售数据: 'No sales data yet',
   请至少选择一种类型: 'Please select at least one type',
 
-  // ---- 销售看板（原任务树，2026-12 重构：门店选择/Review/工单节点/详情内操作）----
-  销售看板: 'Sales Kanban',
+  // ---- Kanban（原销售看板/任务树，2026-12 重构：门店选择/Review/工单节点/详情内操作；同月更名 Kanban 并移入 Workspace）----
+  Kanban: 'Kanban',
   选择门店: 'Select Store',
   售后工单: 'After-Sales Ticket',
   'Review Task': 'Review Task',
   'Review 完成：已逐个查看 {n} 个待处理项': 'Review complete: viewed {n} pending item(s) one by one',
-  加载销售看板失败: 'Failed to load Sales Kanban',
+  加载Kanban失败: 'Failed to load Kanban',
   '加载 Review 队列失败': 'Failed to load Review queue',
   '当前门店暂无待处理的线索、商机或订单': 'No pending leads, prospects or orders for the current store',
   '请先在门店选择器中选择一个门店，再开始 Review': 'Please select a store in the store selector before starting Review',

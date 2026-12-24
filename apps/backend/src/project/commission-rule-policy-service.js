@@ -77,7 +77,7 @@ function extractRateOverrides(policy) {
   return out;
 }
 
-function validatePayload(payload, { partial = false } = {}) {
+function validatePayload(payload, { partial = false, currentType = null } = {}) {
   const out = {};
   if (!partial || payload.name !== undefined) {
     const name = String(payload.name || '').trim();
@@ -102,7 +102,8 @@ function validatePayload(payload, { partial = false } = {}) {
   if (payload.enabled !== undefined) out.enabled = payload.enabled ? 1 : 0;
   if (payload.remark !== undefined) out.remark = String(payload.remark || '').slice(0, 500) || null;
 
-  const type = out.rule_type || payload.rule_type || 'long_term';
+  // 局部更新沿用已有规则类型，避免未显式传 rule_type 时被当作长期规则而丢弃时效字段
+  const type = out.rule_type || payload.rule_type || currentType || 'long_term';
   let start = payload.effective_start !== undefined ? (payload.effective_start || null) : undefined;
   let end = payload.effective_end !== undefined ? (payload.effective_end || null) : undefined;
   if (type === 'temporary') {
@@ -217,7 +218,7 @@ async function createPolicy(db, payload, user) {
 async function updatePolicy(db, id, payload, user) {
   if (!isAdmin(user)) fail('commission_policy_admin_only', 403);
   const existing = await getPolicy(db, id, user);
-  const data = validatePayload(payload, { partial: true });
+  const data = validatePayload(payload, { partial: true, currentType: existing.rule_type });
   const merged = { ...existing, ...payload, ...data };
   // 切换类型时补齐日期约束校验
   if (merged.rule_type === 'temporary' && !merged.effective_start) badRequest('temporary_policy_start_required');

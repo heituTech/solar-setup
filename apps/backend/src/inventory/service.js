@@ -7,6 +7,7 @@ const {
   badRequest, notFound, fail, money, qty, str, pageParams, paged, sortClause,
 } = require('../common/http');
 const { storeFilter, projectFilter } = require('../common/scope');
+const productAvailability = require('../common/productAvailability');
 const projectService = require('../project/service');
 const financeService = require('../finance/service');
 const pdmService = require('../pdm/service');
@@ -263,6 +264,18 @@ async function createIssue(db, payload, user) {
       const amount = qty(item.qty);
       const [products] = await conn.query('SELECT * FROM products WHERE id = ? LIMIT 1', [productId]);
       if (!products.length) badRequest('product_not_found');
+      // 全局产品状态校验：已下架/已停用产品仅管理员可绕过领料，普通人员一律拒绝
+      const check = productAvailability.inspectProduct(products[0]);
+      if (check.blocked) {
+        if (!productAvailability.canBypassInactive(user)) {
+          if (check.reason === 'off_sale') badRequest('product_off_sale');
+          badRequest('product_inactive');
+        }
+        // 管理员绕过：留痕
+        await productAvailability.recordBypass(conn, products[0], {
+          user, context: 'material_issue', entityId: inserted.insertId, entityType: 'material_issue',
+        });
+      }
       const [stock] = await conn.query('SELECT * FROM stocks WHERE store_id = ? AND product_id = ? LIMIT 1', [project.store_id, productId]);
       const costPrice = stock.length ? Number(stock[0].cost_price) : Number(products[0].cost_price);
       const lineAmount = Math.round(amount * costPrice * 100) / 100;

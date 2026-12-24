@@ -12,7 +12,7 @@ import {
   money, STAGE_LABEL, STAGE_TYPE, QUOTE_STATUS, ISSUE_STATUS, PAY_STATUS, paymentMethodLabel,
 } from '@/utils/format';
 import { t } from '@/i18n';
-import { filterProductsByRole, filterProductsByTag } from '@/utils/materialCategory';
+import { filterProductsByRole, filterProductsByTag, filterSellableProducts } from '@/utils/materialCategory';
 
 const route = useRoute();
 const router = useRouter();
@@ -44,8 +44,11 @@ const files = computed(() => detail.value?.files || []);
 const audits = computed(() => detail.value?.audits || []);
 
 const canSurvey = computed(() => ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'].includes(auth.role));
-const materialProducts = computed(() => filterProductsByRole(
-  (options.value.products || []).filter((product) => product.product_type !== 'package'),
+const materialProducts = computed(() => filterSellableProducts(
+  filterProductsByRole(
+    (options.value.products || []).filter((product) => product.product_type !== 'package'),
+    auth.role
+  ),
   auth.role
 ));
 const canSell = computed(() => auth.canSell);
@@ -314,9 +317,10 @@ const structuralEngineers = computed(() => projectEngineers.value.filter((item) 
 const electricalEngineers = computed(() => projectEngineers.value.filter((item) => item.type === 'electrical'));
 const cableProducts = computed(() => {
   const cables = (options.value.products || []).filter((item) => item.category === 'cable');
+  const sellable = filterSellableProducts(cables, auth.role);
   return auth.role === 'electrical_engineer'
-    ? filterProductsByTag(cables, 'electrical_auxiliary')
-    : cables;
+    ? filterProductsByTag(sellable, 'electrical_auxiliary')
+    : sellable;
 });
 function assignedEngineerOptionId(roleType) {
   const assigned = assignedEngineers.value.find((item) => item.role_type === roleType);

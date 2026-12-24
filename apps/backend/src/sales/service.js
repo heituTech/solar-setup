@@ -7,6 +7,7 @@ const {
   badRequest, notFound, fail, money, qty, str, pageParams, paged, sortClause,
 } = require('../common/http');
 const { storeFilter, assertStore, isAdmin } = require('../common/scope');
+const productAvailability = require('../common/productAvailability');
 const projectService = require('../project/service');
 const commissionService = require('../project/commission-service');
 const financeService = require('../finance/service');
@@ -108,6 +109,14 @@ async function createOrder(db, payload, user) {
   // 零售订单可添加产品、产品组合，以及已勾选“可零售服务”的服务；不允许服务包、套餐
   const isRetailProductAllowed = (product) => ['material', 'combination'].includes(product.product_type)
     || (product.product_type === 'service' && Number(product.service_retail_enabled) === 1);
+  // 全局产品状态校验：已下架/已停用产品仅管理员可绕过添加，普通销售一律拒绝
+  const sellableCheck = productAvailability.inspectBatch(products, user);
+  for (const blocked of sellableCheck.blocked) {
+    if (!blocked.allowBypass) {
+      if (blocked.reason === 'off_sale') badRequest('product_off_sale');
+      badRequest('product_inactive');
+    }
+  }
   for (const item of items) {
     const product = productMap.get(Number(item.product_id));
     if (!product) badRequest('product_not_found');
@@ -337,6 +346,15 @@ async function createOrder(db, payload, user) {
         })),
       },
     });
+
+    // 管理员绕过已下架/停用产品的留痕记录
+    for (const blocked of sellableCheck.blocked) {
+      if (blocked.allowBypass) {
+        await productAvailability.recordBypass(conn, blocked.product, {
+          user, context: 'sales_order', entityId: inserted.insertId, entityType: 'sales_order',
+        });
+      }
+    }
 
     return {
       id: inserted.insertId,

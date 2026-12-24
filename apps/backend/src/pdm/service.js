@@ -622,6 +622,15 @@ async function listProducts(db, query = {}, user) {
     if (!SALE_STATUS_ENUM.includes(saleStatus)) badRequest('invalid_sale_status');
     where.push('p.sale_status = ?');
     params.push(saleStatus);
+  } else if (query.active_only === '1') {
+    // 产品选择列表（门店开单/项目工单/订单模拟器等）默认仅见「在售且启用」产品；
+    // 已下架/已停用产品默认隐藏，避免被误选。
+    // 管理员通过 include_inactive=1 手动触发查看并选用（配合后端接口拦截与留痕）。
+    const includeInactive = ['1', 'true', 'yes'].includes(String(query.include_inactive || '').toLowerCase());
+    const adminSeesAll = includeInactive && isAdmin(user);
+    if (!adminSeesAll) {
+      where.push("p.status = 'active' AND p.sale_status = 'on_sale'");
+    }
   }
   if (query.keyword) {
     where.push('(p.code LIKE ? OR p.name LIKE ? OR p.name_en LIKE ? OR p.brand LIKE ? OR p.model LIKE ?)');

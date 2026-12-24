@@ -6,7 +6,7 @@ import { useAuthStore } from '@/stores/auth';
 import FileUploader from '@/components/FileUploader.vue';
 import { money } from '@/utils/format';
 import { t } from '@/i18n';
-import { filterProductsByRole, filterProductsByTag } from '@/utils/materialCategory';
+import { filterProductsByRole, filterProductsByTag, filterSellableProducts } from '@/utils/materialCategory';
 
 const props = defineProps({ detail: { type: Object, required: true }, options: { type: Object, required: true } });
 const emit = defineEmits(['reload']);
@@ -93,7 +93,7 @@ function syncElectrical() {
 function addElectricalRow(group) {
   electricalForm[group.key].push({ item_type: group.key, name: '', spec: '', unit: group.unit, qty: 1, unit_price: 0, product_id: null, remark: '' });
 }
-const electricalProducts = computed(() => filterProductsByRole(props.options.products || [], auth.role));
+const electricalProducts = computed(() => filterSellableProducts(filterProductsByRole(props.options.products || [], auth.role), auth.role));
 function selectElectricalProduct(row, productId) {
   const product = (props.options.products || []).find((item) => Number(item.id) === Number(productId));
   if (product) Object.assign(row, { name: product.name, spec: product.model || product.code, unit: product.unit, unit_price: Number(product.sale_price || 0) });
@@ -210,7 +210,10 @@ async function rejectChangeOrder(row) {
 
 // 电气装配项：配电箱、汇流箱、控制柜等，由电气工程师自行填写
 const boxProducts = computed(() => {
-  const boxes = (props.options.products || []).filter((item) => item.category === 'distribution_box');
+  const boxes = filterSellableProducts(
+    (props.options.products || []).filter((item) => item.category === 'distribution_box'),
+    auth.role
+  );
   return auth.role === 'electrical_engineer'
     ? filterProductsByTag(boxes, 'electrical_auxiliary')
     : boxes;

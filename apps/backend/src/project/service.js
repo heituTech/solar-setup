@@ -14,6 +14,7 @@ const {
   leadFilter, assertLead, assertLeadWritable,
 } = require('../common/scope');
 const pdmService = require('../pdm/service');
+const productAvailability = require('../common/productAvailability');
 const stages = require('./stages');
 const commissionService = require('./commission-service');
 
@@ -3556,6 +3557,14 @@ async function createQuote(db, projectId, payload, user) {
       `SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds
     );
     const productMap = new Map(products.map((product) => [Number(product.id), product]));
+    // 全局产品状态校验：已下架/已停用产品仅管理员可绕过，普通销售报价一律拒绝
+    const sellableCheck = productAvailability.inspectBatch(products, user);
+    for (const blocked of sellableCheck.blocked) {
+      if (!blocked.allowBypass) {
+        if (blocked.reason === 'off_sale') badRequest('product_off_sale');
+        badRequest('product_inactive');
+      }
+    }
     const snapshotIds = products
       .filter((product) => product.product_type === 'package' || product.product_type === 'combination')
       .map((product) => Number(product.id));
@@ -3623,6 +3632,14 @@ async function createQuote(db, projectId, payload, user) {
       actor: { id: user.id, name: user.name },
       after: { quote_no: quoteNo, final_amount: finalAmount, payment_terms: paymentTerms },
     });
+    // 管理员绕过已下架/停用产品的留痕记录
+    for (const blocked of sellableCheck.blocked) {
+      if (blocked.allowBypass) {
+        await productAvailability.recordBypass(conn, blocked.product, {
+          user, context: 'project_quote', entityId: inserted.insertId, entityType: 'quote',
+        });
+      }
+    }
     return {
       id: inserted.insertId, quote_no: quoteNo, version: Number(version) + 1,
       final_amount: finalAmount, payment_terms: paymentTerms, project_status: STATUS.QUOTED,

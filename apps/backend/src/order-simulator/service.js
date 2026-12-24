@@ -19,10 +19,11 @@ async function options(db) {
   const base = await promotionService.options(db);
   const [products] = await db.query(
     `SELECT id, code, name, product_type, category, unit, sale_price,
-            min_sale_price, min_service_price, status, package_status,
+            min_sale_price, min_service_price, status, sale_status, package_status,
             service_pricing_mode, service_ratio_module, service_ratio_inverter, service_ratio_battery
      FROM products
-     WHERE status = 'active' OR (product_type = 'package' AND package_status = 'on_sale')
+     WHERE status = 'active' AND sale_status = 'on_sale'
+        OR (product_type = 'package' AND package_status = 'on_sale')
      ORDER BY product_type, category, id`
   );
   return {

@@ -202,14 +202,20 @@ async function options(db, user) {
   const [stores] = await db.query(
     "SELECT id, code, name, region FROM stores WHERE status = 'active' ORDER BY id"
   );
+  const isAdmin = user && user.role === 'admin';
+  // 产品下拉：仅返回「启用」的产品；普通销售角色进一步要求「在售(on_sale)」，
+  // 已下架/已停用产品默认不出现在开单/报价/领料等选择列表中。
+  // 管理员例外：可见全部启用产品（含已下架），便于历史单据维护与特殊场景手动选用。
+  const productWhere = isAdmin
+    ? "status = 'active'"
+    : "status = 'active' AND sale_status = 'on_sale'";
   const [products] = await db.query(
     `SELECT id, code, name, category, material_tag, product_type, brand, model, unit, sale_price, cost_price,
             service_description, service_pricing_mode, service_ratio_module,
-            service_ratio_inverter, service_ratio_battery
-     FROM products WHERE status = 'active' ORDER BY category, id`
+            service_ratio_inverter, service_ratio_battery, sale_status
+     FROM products WHERE ${productWhere} ORDER BY category, id`
   );
   // 套餐下拉：在售套餐对全员可见，模拟/作废套餐仅创建者可见
-  const isAdmin = user && user.role === 'admin';
   const packageWhere = isAdmin
     ? "product_type = 'package'"
     : "(product_type = 'package' AND (package_status = 'on_sale' OR created_by = ?))";

@@ -31,3 +31,16 @@ export function filterProductsByTag(products, tag) {
 export function filterProductsByRole(products, role) {
   return filterProductsByTag(products, materialTagForRole(role));
 }
+
+/**
+ * 全局统一产品可售性过滤：已下架(sale_status=off_sale)或已停用(status=inactive)的产品
+ * 默认从选择列表中隐藏；仅管理员可查看并选用（特殊场景手动触发，后端接口拦截 + 留痕）。
+ * 历史单据已固化的产品快照不受此过滤影响（历史单据展示不经过此函数）。
+ */
+export function filterSellableProducts(products, role) {
+  const list = products || [];
+  if (role === 'admin') return list;
+  return list.filter((item) =>
+    item.sale_status !== 'off_sale' && item.status !== 'inactive'
+  );
+}

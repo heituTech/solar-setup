@@ -12,6 +12,8 @@ const { isAdmin, storeFilter } = require('../common/scope');
 const DEFAULT_RULE = {
   mode: 'split', commission_rate: 2.5, provider_share_pct: 16, fixed_reward: 0,
   team_commission_rate: 1,
+  // v2 商机维度：商机归属人 / 线索归属人独立比例；店长当月已确认到账提成比例
+  owner_commission_rate: 2.1, lead_commission_rate: 0.4, manager_receipt_rate: 2.5,
 };
 const MODES = ['split', 'fixed'];
 
@@ -328,6 +330,9 @@ async function getRule(db, query, user) {
     provider_share_pct: Number(rule.provider_share_pct) || 0,
     fixed_reward: Number(rule.fixed_reward) || 0,
     team_commission_rate: Number(rule.team_commission_rate ?? DEFAULT_RULE.team_commission_rate) || 0,
+    owner_commission_rate: Number(rule.owner_commission_rate ?? DEFAULT_RULE.owner_commission_rate) || 0,
+    lead_commission_rate: Number(rule.lead_commission_rate ?? DEFAULT_RULE.lead_commission_rate) || 0,
+    manager_receipt_rate: Number(rule.manager_receipt_rate ?? DEFAULT_RULE.manager_receipt_rate) || 0,
     read_only: isAdmin(user) && ruleMonth < currentMonth(),
     can_edit: isAdmin(user) && ruleMonth >= currentMonth(),
   };
@@ -346,20 +351,31 @@ async function putRule(db, payload, user) {
   const pct = Number(payload.provider_share_pct);
   const fixed = Number(payload.fixed_reward || 0);
   const teamRate = Number(payload.team_commission_rate ?? DEFAULT_RULE.team_commission_rate);
+  const ownerRate = Number(payload.owner_commission_rate ?? DEFAULT_RULE.owner_commission_rate);
+  const leadRate = Number(payload.lead_commission_rate ?? DEFAULT_RULE.lead_commission_rate);
+  const managerRate = Number(payload.manager_receipt_rate ?? DEFAULT_RULE.manager_receipt_rate);
   if (!Number.isFinite(rate) || rate < 0 || rate > 100) badRequest('invalid_commission_rate');
   if (!Number.isFinite(pct) || pct < 0 || pct > 100) badRequest('invalid_provider_share');
   if (!Number.isFinite(fixed) || fixed < 0) badRequest('invalid_fixed_reward');
   if (!Number.isFinite(teamRate) || teamRate < 0 || teamRate > 100) badRequest('invalid_team_commission_rate');
+  if (!Number.isFinite(ownerRate) || ownerRate < 0 || ownerRate > 100) badRequest('invalid_owner_commission_rate');
+  if (!Number.isFinite(leadRate) || leadRate < 0 || leadRate > 100) badRequest('invalid_lead_commission_rate');
+  if (!Number.isFinite(managerRate) || managerRate < 0 || managerRate > 100) badRequest('invalid_manager_receipt_rate');
   await db.query(
     `INSERT INTO commission_rules
      (store_id, rule_month, mode, commission_rate, provider_share_pct, fixed_reward,
-      team_commission_rate, updated_by, updated_by_name)
-     VALUES (?,?,?,?,?,?,?,?,?)
+      team_commission_rate, owner_commission_rate, lead_commission_rate, manager_receipt_rate,
+      updated_by, updated_by_name)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
      ON DUPLICATE KEY UPDATE mode = VALUES(mode), commission_rate = VALUES(commission_rate),
        provider_share_pct = VALUES(provider_share_pct), fixed_reward = VALUES(fixed_reward),
        team_commission_rate = VALUES(team_commission_rate),
+       owner_commission_rate = VALUES(owner_commission_rate),
+       lead_commission_rate = VALUES(lead_commission_rate),
+       manager_receipt_rate = VALUES(manager_receipt_rate),
        updated_by = VALUES(updated_by), updated_by_name = VALUES(updated_by_name)`,
-    [storeId, ruleMonth, payload.mode, rate, pct, round2(fixed), teamRate, user.id, user.name]
+    [storeId, ruleMonth, payload.mode, rate, pct, round2(fixed), teamRate,
+      ownerRate, leadRate, managerRate, user.id, user.name]
   );
   return ruleFor(db, storeId, ruleMonth);
 }

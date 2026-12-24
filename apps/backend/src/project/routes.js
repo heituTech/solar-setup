@@ -6,6 +6,7 @@ const { actorOf } = require('../common/http');
 const projectService = require('./service');
 const prospectService = require('./prospect-service');
 const commissionService = require('./commission-service');
+const prospectCommissionService = require('./prospect-commission-service');
 const refundService = require('./refund-service');
 const financeService = require('../finance/service');
 const inventoryService = require('../inventory/service');
@@ -277,6 +278,55 @@ async function adjustCommission(ctx) {
 async function listCommissionAdjustments(ctx) {
   ctx.body = await commissionService.listAdjustments(
     ctx.app.db, Number(ctx.params.id), ctx.query, ctx.state.user
+  );
+}
+
+// ---- 商机维度提成结算 v2：商机关联订单映射 + 聚合结算 + 店长到账提成 ----
+async function listProspectOrderLinks(ctx) {
+  ctx.body = await prospectCommissionService.listOrderLinks(
+    ctx.app.db, Number(ctx.params.id), ctx.state.user
+  );
+}
+async function createProspectOrderLink(ctx) {
+  ctx.body = await prospectCommissionService.createOrderLink(
+    ctx.app.db, ctx.request.body || {}, ctx.state.user
+  );
+  ctx.status = 201;
+}
+async function removeProspectOrderLink(ctx) {
+  ctx.body = await prospectCommissionService.removeOrderLink(
+    ctx.app.db, Number(ctx.params.id), ctx.state.user
+  );
+}
+async function previewCommissionSettlement(ctx) {
+  ctx.body = await prospectCommissionService.previewSettlement(
+    ctx.app.db, ctx.request.body || {}, ctx.state.user
+  );
+}
+async function createCommissionSettlement(ctx) {
+  ctx.body = await prospectCommissionService.settleProspect(
+    ctx.app.db, ctx.request.body || {}, ctx.state.user
+  );
+  ctx.status = 201;
+}
+async function runCommissionMonth(ctx) {
+  ctx.body = await prospectCommissionService.runMonth(
+    ctx.app.db, ctx.request.body || {}, ctx.state.user
+  );
+}
+async function listCommissionSettlements(ctx) {
+  ctx.body = await prospectCommissionService.listSettlements(
+    ctx.app.db, ctx.query, ctx.state.user
+  );
+}
+async function getCommissionSettlement(ctx) {
+  ctx.body = await prospectCommissionService.getSettlement(
+    ctx.app.db, Number(ctx.params.id), ctx.state.user
+  );
+}
+async function listManagerCommissions(ctx) {
+  ctx.body = await prospectCommissionService.listManagerCommissions(
+    ctx.app.db, ctx.query, ctx.state.user
   );
 }
 
@@ -1082,6 +1132,17 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/commissions', app.auth, storeTeam, listCommissionRecords);
   router.post('/pv/api/erp/project/commissions/:id/adjust', app.auth, managers, adjustCommission);
   router.get('/pv/api/erp/project/commissions/:id/adjustments', app.auth, storeTeam, listCommissionAdjustments);
+
+  // 商机维度提成结算 v2：映射维护 / 试算 / 结算快照 / 月度批量 / 店长到账提成
+  router.get('/pv/api/erp/project/prospects/:id/order-links', app.auth, storeTeam, listProspectOrderLinks);
+  router.post('/pv/api/erp/project/prospect-order-links', app.auth, managers, createProspectOrderLink);
+  router.delete('/pv/api/erp/project/prospect-order-links/:id', app.auth, managers, removeProspectOrderLink);
+  router.post('/pv/api/erp/project/commission-settlements/preview', app.auth, storeTeam, previewCommissionSettlement);
+  router.post('/pv/api/erp/project/commission-settlements/run-month', app.auth, managers, runCommissionMonth);
+  router.post('/pv/api/erp/project/commission-settlements', app.auth, managers, createCommissionSettlement);
+  router.get('/pv/api/erp/project/commission-settlements', app.auth, storeTeam, listCommissionSettlements);
+  router.get('/pv/api/erp/project/commission-settlements/:id', app.auth, storeTeam, getCommissionSettlement);
+  router.get('/pv/api/erp/project/manager-commissions', app.auth, storeTeam, listManagerCommissions);
 
   // 重复机会仲裁：同客户已有在途商机时由店长判定是否同一业务机会
   router.get('/pv/api/erp/project/lead-duplicate-arbitrations', app.auth, managers, listDuplicateArbitrations);

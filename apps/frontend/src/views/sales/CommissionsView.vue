@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, put } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
@@ -56,6 +56,9 @@ const ruleForm = reactive({
   provider_share_pct: 16,
   fixed_reward: 0,
   team_commission_rate: 1,
+  owner_commission_rate: 2.1,
+  lead_commission_rate: 0.4,
+  manager_receipt_rate: 2.5,
   can_edit: false,
 });
 
@@ -84,6 +87,9 @@ async function loadRule() {
       provider_share_pct: Number(data.provider_share_pct ?? 16),
       fixed_reward: Number(data.fixed_reward ?? 0),
       team_commission_rate: Number(data.team_commission_rate ?? 1),
+      owner_commission_rate: Number(data.owner_commission_rate ?? 2.1),
+      lead_commission_rate: Number(data.lead_commission_rate ?? 0.4),
+      manager_receipt_rate: Number(data.manager_receipt_rate ?? 2.5),
       can_edit: Boolean(data.can_edit),
     });
   } catch (error) {
@@ -113,6 +119,9 @@ async function saveRule() {
       provider_share_pct: ruleForm.provider_share_pct,
       fixed_reward: ruleForm.fixed_reward,
       team_commission_rate: ruleForm.team_commission_rate,
+      owner_commission_rate: ruleForm.owner_commission_rate,
+      lead_commission_rate: ruleForm.lead_commission_rate,
+      manager_receipt_rate: ruleForm.manager_receipt_rate,
     });
     ElMessage.success(t('已保存'));
     ruleDialog.value = false;
@@ -200,6 +209,90 @@ onMounted(async () => {
     ElMessage.error(error.message || t('加载失败'));
   }
 });
+
+// ---- 商机维度提成结算 v2 ----
+const activeTab = ref('orders');
+const settlementTableRef = ref(null);
+const managerTableRef = ref(null);
+const runLoading = ref(false);
+const settleFilters = reactive({
+  rule_month: currentMonth,
+  store_id: auth.isAdmin ? null : auth.user?.store_id || null,
+});
+const canRun = computed(() => auth.isAdmin || auth.role === 'store_manager');
+const storeName = (id) => stores.value.find((s) => Number(s.id) === Number(id))?.name || (id || '-');
+
+function settleQuery(params) {
+  if (settleFilters.rule_month) params.set('rule_month', settleFilters.rule_month);
+  if (settleFilters.store_id) params.set('store_id', settleFilters.store_id);
+}
+function fetchSettlements({ page, page_size, sort_by, sort_order }) {
+  const params = new URLSearchParams({ page, page_size });
+  settleQuery(params);
+  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
+  return get(`/project/commission-settlements?${params.toString()}`);
+}
+function fetchManagerCommissions({ page, page_size }) {
+  const params = new URLSearchParams({ page, page_size });
+  settleQuery(params);
+  return get(`/project/manager-commissions?${params.toString()}`);
+}
+function reloadSettlement() {
+  settlementTableRef.value?.reload();
+  managerTableRef.value?.reload();
+}
+async function runMonthSettlement() {
+  if (!settleFilters.rule_month) return ElMessage.warning(t('请选择提成月份'));
+  try {
+    await ElMessageBox.confirm(
+      t('将按所选月份与门店重新生成「商机提成结算」和「店长到账提成」快照；历史版本保留，确认执行？'),
+      t('月度提成结算'), { confirmButtonText: t('执行结算'), cancelButtonText: t('取消'), type: 'warning' }
+    );
+  } catch { return; }
+  runLoading.value = true;
+  try {
+    const result = await post('/project/commission-settlements/run-month', {
+      rule_month: settleFilters.rule_month,
+      store_id: settleFilters.store_id || undefined,
+    });
+    const totals = result.totals || {};
+    ElMessage.success(t('结算完成：商机 {p} 笔，商机提成 owner {o} / lead {l}，店长提成 {m}', {
+      p: totals.prospects || 0, o: fmt(totals.owner_amount), l: fmt(totals.lead_amount), m: fmt(totals.manager_amount),
+    }));
+    reloadSettlement();
+  } catch (error) {
+    ElMessage.error(error.message || t('结算失败'));
+  } finally {
+    runLoading.value = false;
+  }
+}
+
+const detailDialog = ref(false);
+const detailLoading = ref(false);
+const detail = ref(null);
+function parseJson(value, fallback) {
+  if (!value) return fallback;
+  if (typeof value === 'object') return value;
+  try { return JSON.parse(value); } catch { return fallback; }
+}
+async function openDetail(row) {
+  detailDialog.value = true;
+  detailLoading.value = true;
+  detail.value = null;
+  try {
+    const data = await get(`/project/commission-settlements/${row.id}`);
+    detail.value = {
+      ...data,
+      order_snapshot: parseJson(data.order_snapshot_json, []),
+      rule_snapshot: parseJson(data.rule_snapshot_json, {}),
+      calc_log: parseJson(data.calc_log_json, { steps: [] }),
+    };
+  } catch (error) {
+    ElMessage.error(error.message || t('加载失败'));
+  } finally {
+    detailLoading.value = false;
+  }
+}
 </script>
 
 <template>
@@ -209,6 +302,8 @@ onMounted(async () => {
       <el-button type="primary" @click="openRule">{{ $t('月度规则') }}</el-button>
     </div>
 
+    <el-tabs v-model="activeTab" class="commission-tabs">
+      <el-tab-pane :label="$t('订单提成（逐单计提）')" name="orders">
     <div class="filters">
       <el-date-picker
         v-model="filters.rule_month" type="month" value-format="YYYY-MM"
@@ -294,6 +389,99 @@ onMounted(async () => {
         </template>
       </el-table-column>
     </ScrollTable>
+      </el-tab-pane>
+
+      <el-tab-pane :label="$t('商机结算（聚合提成）')" name="prospect">
+        <div class="filters">
+          <el-date-picker
+            v-model="settleFilters.rule_month" type="month" value-format="YYYY-MM"
+            :placeholder="$t('结算月份')" style="width:150px"
+          />
+          <el-select
+            v-if="auth.isAdmin" v-model="settleFilters.store_id" clearable
+            :placeholder="$t('全部门店')" style="width:180px"
+          >
+            <el-option v-for="store in stores" :key="store.id" :value="store.id" :label="store.name" />
+          </el-select>
+          <el-button type="primary" :loading="runLoading" :disabled="!canRun" @click="runMonthSettlement">
+            {{ $t('生成 / 重算当月结算') }}
+          </el-button>
+          <el-button @click="reloadSettlement">{{ $t('查询') }}</el-button>
+          <span class="muted settle-hint">
+            {{ $t('按商机聚合 1 个项目订单 + 多个零售订单的有效金额（自动排除作废/草稿/退款），分别计算商机归属人与线索归属人提成；历史版本永久保留。') }}
+          </span>
+        </div>
+
+        <div class="section-title">{{ $t('商机提成结算快照') }}</div>
+        <ScrollTable ref="settlementTableRef" :loader="fetchSettlements" height="calc(100vh - 430px)">
+          <el-table-column prop="prospect_no" :label="$t('商机编号')" min-width="120" />
+          <el-table-column prop="rule_month" :label="$t('结算月份')" width="100" sortable="custom" />
+          <el-table-column prop="version" :label="$t('版本')" width="70" sortable="custom" />
+          <el-table-column :label="$t('门店')" min-width="110">
+            <template #default="{ row }">{{ storeName(row.store_id) }}</template>
+          </el-table-column>
+          <el-table-column prop="order_count" :label="$t('订单数')" width="80" align="right" sortable="custom" />
+          <el-table-column prop="gross_amount" :label="$t('有效合计')" width="115" align="right" sortable="custom">
+            <template #default="{ row }">{{ fmt(row.gross_amount) }}</template>
+          </el-table-column>
+          <el-table-column :label="$t('商机归属人')" min-width="120">
+            <template #default="{ row }">
+              <div>{{ row.owner_user_name || '-' }}</div>
+              <div class="muted">{{ fmt(row.owner_amount) }}（{{ fmt(row.owner_rate) }}%）</div>
+            </template>
+          </el-table-column>
+          <el-table-column :label="$t('线索归属人')" min-width="120">
+            <template #default="{ row }">
+              <div>{{ row.lead_user_name || '-' }}</div>
+              <div class="muted">{{ fmt(row.lead_amount) }}（{{ fmt(row.lead_rate) }}%）</div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="status" :label="$t('状态')" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
+                {{ row.status === 'active' ? $t('当前') : $t('历史版本') }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="created_at" :label="$t('生成时间')" width="160" sortable="custom" />
+          <el-table-column :label="$t('操作')" width="90" fixed="right" class-name="col-actions">
+            <template #default="{ row }">
+              <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('明细') }}</el-button>
+            </template>
+          </el-table-column>
+        </ScrollTable>
+
+        <div class="section-title records-title">{{ $t('店长到账提成（当月已确认收款 × 比例）') }}</div>
+        <ScrollTable ref="managerTableRef" :loader="fetchManagerCommissions" height="260px">
+          <el-table-column :label="$t('门店')" min-width="130">
+            <template #default="{ row }">{{ storeName(row.store_id) }}</template>
+          </el-table-column>
+          <el-table-column prop="rule_month" :label="$t('月份')" width="100" />
+          <el-table-column prop="manager_user_name" :label="$t('店长')" min-width="120">
+            <template #default="{ row }">{{ row.manager_user_name || '-' }}</template>
+          </el-table-column>
+          <el-table-column prop="receipt_count" :label="$t('收款笔数')" width="90" align="right" />
+          <el-table-column prop="receipt_total" :label="$t('实际到账合计')" min-width="130" align="right">
+            <template #default="{ row }">{{ fmt(row.receipt_total) }}</template>
+          </el-table-column>
+          <el-table-column prop="refund_total" :label="$t('当月退款（审计）')" min-width="130" align="right">
+            <template #default="{ row }">{{ fmt(row.refund_total) }}</template>
+          </el-table-column>
+          <el-table-column prop="rate" :label="$t('比例%')" width="80" align="right" />
+          <el-table-column prop="commission_amount" :label="$t('店长提成')" min-width="120" align="right">
+            <template #default="{ row }"><strong>{{ fmt(row.commission_amount) }}</strong></template>
+          </el-table-column>
+          <el-table-column prop="version" :label="$t('版本')" width="70" />
+          <el-table-column prop="status" :label="$t('状态')" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
+                {{ row.status === 'active' ? $t('当前') : $t('历史') }}
+              </el-tag>
+            </template>
+          </el-table-column>
+        </ScrollTable>
+      </el-tab-pane>
+    </el-tabs>
 
     <el-dialog v-model="ruleDialog" :title="$t('月度提成规则')" width="640px">
       <div v-loading="ruleLoading">
@@ -336,6 +524,17 @@ onMounted(async () => {
             </el-form-item>
             <el-form-item :label="$t('门店团队提成比例（%）')">
               <el-input-number v-model="ruleForm.team_commission_rate" :min="0" :max="100" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
+            </el-form-item>
+          </div>
+          <div class="form-row">
+            <el-form-item :label="$t('商机归属人提成比例（%，聚合有效金额）')">
+              <el-input-number v-model="ruleForm.owner_commission_rate" :min="0" :max="100" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
+            </el-form-item>
+            <el-form-item :label="$t('线索归属人提成比例（%，转化商机后生效）')">
+              <el-input-number v-model="ruleForm.lead_commission_rate" :min="0" :max="100" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
+            </el-form-item>
+            <el-form-item :label="$t('店长到账提成比例（%，当月已确认收款）')">
+              <el-input-number v-model="ruleForm.manager_receipt_rate" :min="0" :max="100" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
             </el-form-item>
           </div>
           <el-alert
@@ -412,6 +611,68 @@ onMounted(async () => {
         <el-table-column prop="created_at" :label="$t('时间')" width="160" />
       </ScrollTable>
     </el-dialog>
+
+    <el-dialog v-model="detailDialog" :title="$t('商机提成结算明细')" width="860px">
+      <div v-loading="detailLoading">
+        <template v-if="detail">
+          <el-descriptions :column="3" border size="small">
+            <el-descriptions-item :label="$t('商机')">{{ detail.prospect_no }}（#{{ detail.prospect_id }}）</el-descriptions-item>
+            <el-descriptions-item :label="$t('结算月份')">{{ detail.rule_month }} · v{{ detail.version }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('有效合计')">{{ fmt(detail.gross_amount) }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('商机归属人')">
+              {{ detail.owner_user_name || '-' }} · {{ fmt(detail.owner_amount) }}（{{ fmt(detail.owner_rate) }}%）
+            </el-descriptions-item>
+            <el-descriptions-item :label="$t('线索归属人')">
+              {{ detail.lead_user_name || '-' }} · {{ fmt(detail.lead_amount) }}（{{ fmt(detail.lead_rate) }}%）
+            </el-descriptions-item>
+            <el-descriptions-item :label="$t('订单构成')">
+              {{ $t('项目 {p} / 零售 {r} / 共 {n} 单', { p: detail.project_order_count, r: detail.retail_order_count, n: detail.order_count }) }}
+            </el-descriptions-item>
+          </el-descriptions>
+
+          <div class="section-title records-title">{{ $t('关联订单与计入金额') }}</div>
+          <el-table :data="detail.order_snapshot" size="small" border max-height="260">
+            <el-table-column prop="order_no" :label="$t('订单号')" min-width="140" />
+            <el-table-column prop="order_kind" :label="$t('类型')" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.order_kind === 'project' ? 'warning' : 'primary'">
+                  {{ row.order_kind === 'project' ? $t('项目订单') : $t('零售订单') }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="status" :label="$t('状态')" width="100" />
+            <el-table-column prop="total_amount" :label="$t('订单总额')" width="100" align="right">
+              <template #default="{ row }">{{ fmt(row.total_amount) }}</template>
+            </el-table-column>
+            <el-table-column prop="refunded_amount" :label="$t('已退款')" width="90" align="right">
+              <template #default="{ row }">{{ fmt(row.refunded_amount) }}</template>
+            </el-table-column>
+            <el-table-column prop="effective_amount" :label="$t('计入金额')" width="100" align="right">
+              <template #default="{ row }"><strong>{{ fmt(row.effective_amount) }}</strong></template>
+            </el-table-column>
+            <el-table-column prop="exclude_reason" :label="$t('说明')" min-width="120">
+              <template #default="{ row }">{{ row.exclude_reason ? $t(row.exclude_reason) : '-' }}</template>
+            </el-table-column>
+          </el-table>
+
+          <div class="section-title records-title">{{ $t('计算过程日志') }}</div>
+          <el-timeline class="calc-log">
+            <el-timeline-item
+              v-for="(step, index) in (detail.calc_log.steps || [])" :key="index"
+              :timestamp="step.step" placement="top"
+            >
+              <pre class="calc-json">{{ JSON.stringify(step, null, 2) }}</pre>
+            </el-timeline-item>
+          </el-timeline>
+
+          <el-collapse class="records-title">
+            <el-collapse-item :title="$t('规则快照（历史版本永久保留）')">
+              <pre class="calc-json">{{ JSON.stringify(detail.rule_snapshot, null, 2) }}</pre>
+            </el-collapse-item>
+          </el-collapse>
+        </template>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -424,6 +685,12 @@ onMounted(async () => {
 .row-actions { display: flex; align-items: center; gap: 8px; }
 .rule-hint { margin-top: 10px; font-size: 12px; line-height: 1.6; }
 .history-order { margin-bottom: 10px; }
+.settle-hint { flex: 1 1 260px; font-size: 12px; line-height: 1.6; }
+.calc-log { max-height: 300px; overflow: auto; padding-right: 8px; }
+.calc-json {
+  margin: 0; padding: 8px; background: #f7f8fa; border-radius: 6px;
+  font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all;
+}
 @media (max-width: 768px) {
   .form-row { grid-template-columns: 1fr; }
 }

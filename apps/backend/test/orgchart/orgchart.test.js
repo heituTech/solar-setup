@@ -104,6 +104,15 @@ test('orgChart：销售员仅见本店簇，不见跨门店角色', async () => 
   assert.equal(result.cross_roles.length, 0, '销售员不见跨门店角色');
 });
 
+test('orgChart：销售员标注直属上级为店长（上下级从属）', async () => {
+  const result = await service.orgChart(db, fx.admin);
+  const storeA = result.stores.find((s) => s.id === 1);
+  const clerk = storeA.members.find((m) => m.role === 'store_clerk');
+  const manager = storeA.members.find((m) => m.role === 'store_manager');
+  assert.equal(clerk.manager_id, Number(manager.id), '销售员上级应为店长');
+  assert.equal(manager.manager_id, null, '店长无门店内上级');
+});
+
 // ---------------- 销售数据概览 ----------------
 
 test('salesOverview：管理员可见所有销售员及其数据簇', async () => {
@@ -191,5 +200,73 @@ test('updateCrossStoreLinks：非管理员被拒绝', async () => {
       user_id: elecUserId, store_ids: [1, 2],
     }),
     'forbidden'
+  );
+});
+
+// ---------------- 员工门店归属调整（组织从属） ----------------
+
+test('setMemberStore：管理员可将销售员调整到其他门店并留痕', async () => {
+  const result = await service.setMemberStore(db, fx.admin, {
+    user_id: salesPerson2.id, store_id: 2,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.changed, true);
+  const [rows] = await db.query('SELECT store_id FROM users WHERE id = ?', [salesPerson2.id]);
+  assert.equal(Number(rows[0].store_id), 2);
+  const [audits] = await db.query(
+    "SELECT action FROM audit_logs WHERE module='org-chart' AND entity='member_store' AND entity_id = ?",
+    [salesPerson2.id]
+  );
+  assert.ok(audits.length >= 1, '调整归属必须留痕');
+  // 还原，避免影响后续用例
+  await db.query('UPDATE users SET store_id = 1 WHERE id = ?', [salesPerson2.id]);
+});
+
+test('setMemberStore：目标门店已有店长时拒绝（每店仅一名店长）', async () => {
+  const [mgr2] = await db.query(
+    "INSERT INTO users (username, password_hash, name, role, status, store_id) VALUES ('mgr2','x','店长B','store_manager','active',2)"
+  );
+  await expectError(
+    service.setMemberStore(db, fx.admin, { user_id: storeManager.id, store_id: 2 }),
+    'store_manager_exists'
+  );
+  await db.query('DELETE FROM users WHERE id = ?', [mgr2.insertId]);
+});
+
+test('setMemberStore：非管理员被拒绝，且不能调整工程师', async () => {
+  await expectError(
+    service.setMemberStore(db, storeManager, { user_id: salesPerson2.id, store_id: 2 }),
+    'forbidden'
+  );
+  await expectError(
+    service.setMemberStore(db, fx.admin, { user_id: elecUserId, store_id: 1 }),
+    'invalid_member'
+  );
+});
+
+// ---------------- 解除工程师门店覆盖 ----------------
+
+test('unlinkCrossStore：管理员可解除单个门店覆盖并留痕', async () => {
+  // 先确保工程师覆盖门店1与门店2
+  await service.updateCrossStoreLinks(db, fx.admin, { user_id: elecUserId, store_ids: [1, 2] });
+  const result = await service.unlinkCrossStore(db, fx.admin, { user_id: elecUserId, store_id: 2 });
+  assert.equal(result.ok, true);
+  const [links] = await db.query('SELECT store_id FROM user_stores WHERE user_id = ?', [elecUserId]);
+  assert.deepEqual(links.map((l) => Number(l.store_id)), [1]);
+  const [audits] = await db.query(
+    "SELECT action FROM audit_logs WHERE module='org-chart' AND action='unlink' AND entity_id = ?",
+    [elecUserId]
+  );
+  assert.ok(audits.length >= 1, '解除覆盖必须留痕');
+});
+
+test('unlinkCrossStore：非管理员被拒绝，且不能解除普通员工', async () => {
+  await expectError(
+    service.unlinkCrossStore(db, storeManager, { user_id: elecUserId, store_id: 1 }),
+    'forbidden'
+  );
+  await expectError(
+    service.unlinkCrossStore(db, fx.admin, { user_id: salesPerson1.id, store_id: 1 }),
+    'invalid_cross_role_user'
   );
 });

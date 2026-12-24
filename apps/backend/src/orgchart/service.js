@@ -48,11 +48,17 @@ async function orgChart(db, user) {
      ORDER BY us.user_id, us.store_id`
   );
 
-  // 按门店分组
+  // 按门店分组，并标注上下级从属（销售员的直属上级为本店店长）
   const storeMap = new Map(stores.map((s) => [s.id, { ...s, members: [] }]));
   for (const u of storeUsers) {
     const store = storeMap.get(Number(u.store_id));
     if (store) store.members.push(u);
+  }
+  for (const store of storeMap.values()) {
+    const manager = store.members.find((m) => m.role === 'store_manager');
+    for (const member of store.members) {
+      member.manager_id = member.role === 'store_clerk' && manager ? Number(manager.id) : null;
+    }
   }
   // 跨门店关联映射
   const crossStoreMap = new Map();
@@ -273,9 +279,99 @@ async function updateCrossStoreLinks(db, user, body = {}) {
   });
 }
 
+/**
+ * 调整门店固定成员（店长/销售员）的门店归属（拖拽到其他门店簇）。
+ * 仅系统管理员可操作；不涉及账号、权限等其他字段。
+ */
+async function setMemberStore(db, user, body = {}) {
+  if (user.role !== 'admin') fail('forbidden', 403);
+
+  const memberId = Number(body.user_id);
+  const storeId = Number(body.store_id);
+  if (!memberId) badRequest('invalid_user_id');
+  if (!storeId) badRequest('invalid_store_id');
+
+  const [members] = await db.query(
+    `SELECT id, name, role, store_id FROM users
+     WHERE id = ? AND role IN ('store_manager', 'store_clerk') AND status = 'active'`,
+    [memberId]
+  );
+  if (!members.length) badRequest('invalid_member');
+  const member = members[0];
+
+  const [stores] = await db.query(
+    "SELECT id, name FROM stores WHERE id = ? AND status = 'active'",
+    [storeId]
+  );
+  if (!stores.length) badRequest('store_not_found');
+
+  if (Number(member.store_id) === storeId) {
+    return { ok: true, changed: false, user_id: memberId, store_id: storeId };
+  }
+
+  return withTransaction(db, async (conn) => {
+    if (member.role === 'store_manager') {
+      // 每个门店至多一名店长：目标门店已有店长时拒绝
+      const [existing] = await conn.query(
+        "SELECT id, name FROM users WHERE role = 'store_manager' AND status = 'active' AND store_id = ? AND id <> ? LIMIT 1",
+        [storeId, memberId]
+      );
+      if (existing.length) badRequest('store_manager_exists');
+    }
+
+    await conn.query('UPDATE users SET store_id = ? WHERE id = ?', [storeId, memberId]);
+    await record(conn, {
+      module: 'org-chart', entity: 'member_store', entityId: memberId, action: 'update',
+      actor: { id: user.id, name: user.name },
+      before: { store_id: Number(member.store_id) || null },
+      after: { store_id: storeId, store_name: stores[0].name, member_name: member.name },
+    });
+    return {
+      ok: true, changed: true, user_id: memberId, store_id: storeId, store_name: stores[0].name,
+    };
+  });
+}
+
+/**
+ * 解除工程师/Captain 与单个门店的覆盖关联（拖拽到删除区）。
+ * 仅系统管理员可操作。
+ */
+async function unlinkCrossStore(db, user, body = {}) {
+  if (user.role !== 'admin') fail('forbidden', 403);
+
+  const uid = Number(body.user_id);
+  const storeId = Number(body.store_id);
+  if (!uid) badRequest('invalid_user_id');
+  if (!storeId) badRequest('invalid_store_id');
+
+  const [targets] = await db.query(
+    `SELECT id, name FROM users WHERE id = ?
+     AND role IN ('electrical_engineer', 'structural_engineer', 'construction_captain')
+     AND status = 'active'`,
+    [uid]
+  );
+  if (!targets.length) badRequest('invalid_cross_role_user');
+
+  return withTransaction(db, async (conn) => {
+    const [result] = await conn.query(
+      'DELETE FROM user_stores WHERE user_id = ? AND store_id = ?',
+      [uid, storeId]
+    );
+    if (!result.affectedRows) badRequest('link_not_found');
+    await record(conn, {
+      module: 'org-chart', entity: 'cross_store_links', entityId: uid, action: 'unlink',
+      actor: { id: user.id, name: user.name },
+      before: { user_id: uid, store_id: storeId },
+    });
+    return { ok: true, user_id: uid, store_id: storeId };
+  });
+}
+
 module.exports = {
   orgChart,
   salesOverview,
   reassignOwner,
   updateCrossStoreLinks,
+  setMemberStore,
+  unlinkCrossStore,
 };

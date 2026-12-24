@@ -58,3 +58,4 @@ coverage/
 
 # ============ OS / 系统 ============
 $RECYCLE.BIN/
+.tmp_deploy/

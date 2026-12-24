@@ -158,6 +158,15 @@ async function salesOverview(db, user, query = {}) {
     orderParams
   );
 
+  // 按销售员聚合 customers（客户档案无状态字段，随线索/商机/订单一起做类型筛选）
+  const [customers] = await db.query(
+    `SELECT id, code, name, phone, owner_user_id, store_id
+     FROM customers
+     WHERE owner_user_id IS NOT NULL AND owner_user_id IN (?)
+     ORDER BY id`,
+    [salesIds.length ? salesIds : [0]]
+  );
+
   // 组装：每个销售员一个簇
   const clusters = salesMen.map((sales) => {
     const sid = Number(sales.id);
@@ -166,6 +175,7 @@ async function salesOverview(db, user, query = {}) {
       leads: leads.filter((l) => Number(l.owner_user_id) === sid),
       prospects: prospects.filter((p) => Number(p.owner_user_id) === sid),
       orders: orders.filter((o) => Number(o.created_by) === sid),
+      customers: customers.filter((c) => Number(c.owner_user_id) === sid),
     };
   });
 
@@ -176,6 +186,7 @@ async function salesOverview(db, user, query = {}) {
       leads: leads.length,
       prospects: prospects.length,
       orders: orders.length,
+      customers: customers.length,
     },
   };
 }

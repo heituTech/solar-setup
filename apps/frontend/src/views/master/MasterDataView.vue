@@ -52,10 +52,11 @@ const CONFIGS = {
   },
   engineers: {
     label: '工程师', api: 'engineers',
+    // 与班组列表保持同一套列宽规则：编码/状态等短列固定，名称列 minWidth 自适应铺满
     columns: [
-      { prop: 'code', label: '编码', width: 100 }, { prop: 'name', label: '姓名', width: 120 },
-      { prop: 'type', label: '类型', width: 110 }, { prop: 'phone', label: '电话', width: 140 },
-      { prop: 'status', label: '状态', width: 90 },
+      { prop: 'code', label: '编码', width: 100 }, { prop: 'name', label: '姓名', minWidth: 160 },
+      { prop: 'type', label: '类型', width: 120 }, { prop: 'phone', label: '电话', width: 150 },
+      { prop: 'status', label: '状态', width: 100 },
     ],
     fields: [
       { key: 'name', label: '姓名', required: true },

@@ -1,0 +1,281 @@
+'use strict';
+
+/**
+ * 员工信息管理（独立模块，与账号管理分离）
+ *
+ * 实体层级：Solarhub总部 → 门店
+ * - 门店固定角色：store_manager(店长)、store_clerk(销售员)，归属单一门店
+ * - 跨门店角色：electrical_engineer(电气工程师)、structural_engineer(结构工程师)、
+ *   construction_captain(Captain)，通过 user_stores 关联多门店
+ *
+ * 本模块仅做员工信息的可视化组织管理与数据概览，不涉及账号密码等管理功能。
+ */
+
+const { withTransaction } = require('../common/db');
+const { record } = require('../common/audit');
+const { badRequest, notFound, fail } = require('../common/http');
+
+/**
+ * 组织架构图数据：门店簇 + 跨门店角色节点 + 关联连线
+ */
+async function orgChart(db, user) {
+  const isAdmin = user.role === 'admin';
+  // 门店固定角色（店长 + 销售员）
+  const [storeUsers] = await db.query(
+    `SELECT id, name, role, store_id, phone, email, status
+     FROM users
+     WHERE role IN ('store_manager', 'store_clerk') AND status = 'active'
+     ORDER BY store_id, role, id`
+  );
+  // 跨门店角色（工程师 + Captain）
+  const [crossUsers] = await db.query(
+    `SELECT id, name, role, phone, email, status
+     FROM users
+     WHERE role IN ('electrical_engineer', 'structural_engineer', 'construction_captain')
+       AND status = 'active'
+     ORDER BY role, id`
+  );
+  // 门店列表
+  const [stores] = await db.query(
+    "SELECT id, code, name FROM stores WHERE status = 'active' ORDER BY id"
+  );
+  // 跨门店关联
+  const [userStores] = await db.query(
+    `SELECT us.user_id, us.store_id, s.name AS store_name
+     FROM user_stores us
+     JOIN stores s ON s.id = us.store_id
+     WHERE s.status = 'active'
+     ORDER BY us.user_id, us.store_id`
+  );
+
+  // 按门店分组
+  const storeMap = new Map(stores.map((s) => [s.id, { ...s, members: [] }]));
+  for (const u of storeUsers) {
+    const store = storeMap.get(Number(u.store_id));
+    if (store) store.members.push(u);
+  }
+  // 跨门店关联映射
+  const crossStoreMap = new Map();
+  for (const row of userStores) {
+    if (!crossStoreMap.has(Number(row.user_id))) crossStoreMap.set(Number(row.user_id), []);
+    crossStoreMap.get(Number(row.user_id)).push({ store_id: Number(row.store_id), store_name: row.store_name });
+  }
+  for (const u of crossUsers) {
+    u.store_links = crossStoreMap.get(Number(u.id)) || [];
+  }
+
+  // 店长只能看到自己门店的数据
+  if (!isAdmin) {
+    if (user.role === 'store_manager' && user.store_id) {
+      const storeId = Number(user.store_id);
+      const filteredStores = stores.filter((s) => s.id === storeId);
+      const filteredStoreMap = new Map(filteredStores.map((s) => [s.id, { ...s, members: (storeMap.get(s.id) || { members: [] }).members }]));
+      return {
+        stores: [...filteredStoreMap.values()],
+        cross_roles: crossUsers, // 工程师/Captain 信息对店长只读可见
+      };
+    }
+    // 销售员等普通角色：也只看本店
+    if (user.store_id) {
+      const storeId = Number(user.store_id);
+      const store = storeMap.get(storeId);
+      return {
+        stores: store ? [store] : [],
+        cross_roles: [],
+      };
+    }
+  }
+
+  return {
+    stores: [...storeMap.values()],
+    cross_roles: crossUsers,
+  };
+}
+
+/**
+ * 销售数据概览：每个销售员 → lead/prospect/order 节点
+ */
+async function salesOverview(db, user, query = {}) {
+  const isAdmin = user.role === 'admin';
+  const { lead_status, prospect_status, order_status } = query;
+
+  // 确定可见的销售员范围
+  let salesFilter = '';
+  const salesParams = [];
+  if (!isAdmin && user.store_id) {
+    salesFilter = 'store_id = ?';
+    salesParams.push(Number(user.store_id));
+  }
+
+  // 销售员列表
+  let salesMen;
+  if (salesFilter) {
+    [salesMen] = await db.query(
+      `SELECT id, name, store_id FROM users WHERE role = 'store_clerk' AND status = 'active' AND ${salesFilter} ORDER BY id`,
+      salesParams
+    );
+  } else {
+    [salesMen] = await db.query(
+      "SELECT id, name, store_id FROM users WHERE role = 'store_clerk' AND status = 'active' ORDER BY id"
+    );
+  }
+  const salesIds = salesMen.map((s) => Number(s.id));
+  const salesMap = new Map(salesMen.map((s) => [Number(s.id), s]));
+
+  // 按销售员聚合 leads
+  let leadWhere = 'owner_user_id IS NOT NULL AND owner_user_id IN (?)';
+  const leadParams = [salesIds.length ? salesIds : [0]];
+  if (lead_status) { leadWhere += ' AND status = ?'; leadParams.push(lead_status); }
+  const [leads] = await db.query(
+    `SELECT id, lead_no, contact_name AS name, status, owner_user_id, store_id
+     FROM leads WHERE ${leadWhere} ORDER BY id`,
+    leadParams
+  );
+
+  // 按销售员聚合 prospects
+  let prospectWhere = 'owner_user_id IS NOT NULL AND owner_user_id IN (?)';
+  const prospectParams = [salesIds.length ? salesIds : [0]];
+  if (prospect_status) { prospectWhere += ' AND status = ?'; prospectParams.push(prospect_status); }
+  const [prospects] = await db.query(
+    `SELECT id, prospect_no, name, status, owner_user_id, store_id
+     FROM prospects WHERE ${prospectWhere} ORDER BY id`,
+    prospectParams
+  );
+
+  // 按销售员聚合 orders
+  let orderWhere = 'created_by IS NOT NULL AND created_by IN (?)';
+  const orderParams = [salesIds.length ? salesIds : [0]];
+  if (order_status) { orderWhere += ' AND status = ?'; orderParams.push(order_status); }
+  const [orders] = await db.query(
+    `SELECT id, order_no, customer_name, status, total_amount, created_by, store_id
+     FROM sales_orders WHERE ${orderWhere} ORDER BY id`,
+    orderParams
+  );
+
+  // 组装：每个销售员一个簇
+  const clusters = salesMen.map((sales) => {
+    const sid = Number(sales.id);
+    return {
+      sales_person: sales,
+      leads: leads.filter((l) => Number(l.owner_user_id) === sid),
+      prospects: prospects.filter((p) => Number(p.owner_user_id) === sid),
+      orders: orders.filter((o) => Number(o.created_by) === sid),
+    };
+  });
+
+  return {
+    sales_persons: salesMen,
+    clusters,
+    totals: {
+      leads: leads.length,
+      prospects: prospects.length,
+      orders: orders.length,
+    },
+  };
+}
+
+/**
+ * 拖拽调整 lead/prospect 的 owner（仅店长/管理员）
+ */
+async function reassignOwner(db, user, body = {}) {
+  const { entity_type, entity_id, new_owner_id } = body;
+  if (!['lead', 'prospect'].includes(entity_type)) badRequest('invalid_entity_type');
+  const entityId = Number(entity_id);
+  const newOwnerId = Number(new_owner_id);
+  if (!entityId || !newOwnerId) badRequest('invalid_params');
+
+  // 权限：仅店长或管理员可调整
+  if (!['admin', 'store_manager'].includes(user.role)) fail('forbidden', 403);
+
+  // 验证新 owner 是销售员
+  const [owners] = await db.query(
+    "SELECT id, name, role, store_id FROM users WHERE id = ? AND role = 'store_clerk' AND status = 'active'",
+    [newOwnerId]
+  );
+  if (!owners.length) badRequest('invalid_owner');
+  const newOwner = owners[0];
+
+  // 店长只能调整本门店的
+  if (user.role === 'store_manager' && user.store_id && Number(newOwner.store_id) !== Number(user.store_id)) {
+    badRequest('cross_store_forbidden');
+  }
+
+  const table = entity_type === 'lead' ? 'leads' : 'prospects';
+  const idField = entity_type === 'lead' ? 'id' : 'id';
+
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(`SELECT * FROM ${table} WHERE ${idField} = ? LIMIT 1`, [entityId]);
+    if (!rows.length) notFound(`${entity_type}_not_found`);
+    const before = rows[0];
+
+    // 店长只能调整本门店的实体
+    if (user.role === 'store_manager' && user.store_id && Number(before.store_id) !== Number(user.store_id)) {
+      fail('forbidden', 403);
+    }
+
+    await conn.query(
+      `UPDATE ${table} SET owner_user_id = ?, owner_user_name = ? WHERE ${idField} = ?`,
+      [newOwnerId, newOwner.name, entityId]
+    );
+
+    await record(conn, {
+      module: 'org-chart', entity: entity_type, entityId, action: 'reassign_owner',
+      actor: { id: user.id, name: user.name },
+      before: { owner_user_id: before.owner_user_id, owner_user_name: before.owner_user_name },
+      after: { owner_user_id: newOwnerId, owner_user_name: newOwner.name },
+    });
+
+    return { ok: true, entity_type, entity_id, new_owner_id: newOwnerId, new_owner_name: newOwner.name };
+  });
+}
+
+/**
+ * 调整工程师/Captain 的门店关联（拖拽连线）
+ */
+async function updateCrossStoreLinks(db, user, body = {}) {
+  // 仅管理员可调整跨门店关联（先验证权限，再验证参数）
+  if (user.role !== 'admin') fail('forbidden', 403);
+
+  const { user_id, store_ids } = body;
+  const uid = Number(user_id);
+  if (!uid) badRequest('invalid_user_id');
+
+  // 验证目标用户是跨门店角色
+  const [targets] = await db.query(
+    `SELECT id, name, role FROM users WHERE id = ?
+     AND role IN ('electrical_engineer', 'structural_engineer', 'construction_captain')
+     AND status = 'active'`,
+    [uid]
+  );
+  if (!targets.length) badRequest('invalid_cross_role_user');
+
+  const storeIds = Array.isArray(store_ids) ? [...new Set(store_ids.map(Number).filter(Boolean))] : [];
+  if (!storeIds.length) badRequest('store_ids_required');
+
+  // 验证门店有效
+  const [stores] = await db.query(
+    `SELECT id FROM stores WHERE status = 'active' AND id IN (${storeIds.map(() => '?').join(',')})`,
+    storeIds
+  );
+  if (stores.length !== storeIds.length) badRequest('store_not_found');
+
+  return withTransaction(db, async (conn) => {
+    await conn.query('DELETE FROM user_stores WHERE user_id = ?', [uid]);
+    for (const sid of storeIds) {
+      await conn.query('INSERT IGNORE INTO user_stores (user_id, store_id) VALUES (?,?)', [uid, sid]);
+    }
+    await record(conn, {
+      module: 'org-chart', entity: 'cross_store_links', entityId: uid, action: 'update',
+      actor: { id: user.id, name: user.name },
+      after: { user_id: uid, store_ids: storeIds },
+    });
+    return { ok: true, user_id: uid, store_ids: storeIds };
+  });
+}
+
+module.exports = {
+  orgChart,
+  salesOverview,
+  reassignOwner,
+  updateCrossStoreLinks,
+};

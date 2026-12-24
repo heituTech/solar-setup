@@ -24,4 +24,5 @@ module.exports = (app) => {
   require('../src/aftersales/routes').mount(router, app);
   require('../src/notification/routes').mount(router, app);
   require('../src/agent/routes').mount(router, app);
+  require('../src/orgchart/routes').mount(router, app);
 };

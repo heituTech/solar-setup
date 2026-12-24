@@ -41,6 +41,7 @@ const routes = [
       { path: 'roles', name: 'roles', component: () => import('@/views/auth/RolesView.vue'), meta: { title: '权限管理', roles: ['admin'], perm: 'page:roles' } },
       { path: 'agent', component: () => import('@/views/agent/AgentView.vue'), meta: { title: 'AI 助手', perm: 'page:agent' } },
       { path: 'notifications', component: () => import('@/views/notification/NotificationsView.vue'), meta: { title: '消息中心', perm: 'page:notifications' } },
+      { path: 'org-chart', component: () => import('@/views/orgchart/OrgChartView.vue'), meta: { title: '员工信息管理', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:org-chart' } },
     ],
   },
   { path: '/:pathMatch(.*)*', redirect: '/dashboard' },

@@ -54,6 +54,7 @@ const PAGE_CATALOG = [
   { code: 'page:supplier', module: 'supplier', name: '供应商产品', roles: ['supplier'] },
   { code: 'page:agent', module: 'agent', name: 'AI 助手', roles: null, exclude: ['supplier'] },
   { code: 'page:notifications', module: 'notifications', name: '消息中心', roles: null, exclude: ['supplier'] },
+  { code: 'page:org-chart', module: 'org-chart', name: '员工信息管理', roles: ['admin', 'store_manager', 'store_clerk'] },
 ];
 
 // 页面级角色排除：供应商账号只有自己的产品页
@@ -187,7 +188,7 @@ const MODULE_LABELS = {
   auth: '账号与权限', master: '主数据', pdm: '产品管理', product: '产品管理', supplier: '供应商产品', project: '项目/客户', sales: '销售', promotions: '促销', procurement: '采购管理',
   inventory: '库存', finance: '财务', targets: '门店目标', aftersales: '售后', notification: '消息',
   'order-simulator': '订单模拟器',
-  agent: 'AI 助手', common: '公共',
+  agent: 'AI 助手', common: '公共', 'org-chart': '员工信息',
 };
 
 /** 启动时同步目录：页面来自 PAGE_CATALOG，接口来自路由表。 */

@@ -105,6 +105,11 @@ async function setSaleStatus(ctx) {
   ctx.body = await service.setSaleStatus(ctx.app.db, ctx.params.id, body.sale_status, ctx.state.user);
 }
 
+async function batchSetSaleStatus(ctx) {
+  const body = ctx.request.body || {};
+  ctx.body = await service.batchSetSaleStatus(ctx.app.db, body, ctx.state.user);
+}
+
 async function deleteProduct(ctx) {
   ctx.body = await service.deleteProduct(ctx.app.db, ctx.params.id, ctx.state.user);
 }
@@ -232,6 +237,8 @@ function mount(router, app) {
   router.post('/pv/api/erp/pdm/products/:id/status', app.auth, roles('admin'), setStatus);
   // 在售状态（商品上下架状态）统一由产品管理模块维护
   router.post('/pv/api/erp/pdm/products/:id/sale-status', app.auth, roles('admin'), setSaleStatus);
+  // 批量上下架：按供应商或品牌维度批量维护在售状态（产品管理专属）
+  router.post('/pv/api/erp/pdm/products/batch-sale-status', app.auth, roles('admin'), batchSetSaleStatus);
   router.delete('/pv/api/erp/pdm/products/:id', app.auth,
     roles('admin', 'store_manager', 'store_clerk'), deleteProduct);
 }

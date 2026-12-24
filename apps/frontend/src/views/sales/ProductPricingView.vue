@@ -1,13 +1,16 @@
 <script setup>
-import { computed, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { get, put } from '@/api/client';
 import { money } from '@/utils/format';
+import { MATERIAL_TAGS } from '@/utils/materialCategory';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
 
 const tableRef = ref(null);
-const filters = reactive({ keyword: '', status: '' });
+// 与产品主数据页面完全一致的筛选维度：关键字 / 分类 / 分类标签 / 状态 / 在售状态
+const filters = reactive({ keyword: '', category: '', material_tag: '', status: '', sale_status: '' });
+const options = ref({ product_categories: [] });
 const dialog = ref(false);
 const saving = ref(false);
 const current = ref(null);
@@ -23,9 +26,22 @@ const previewSale = computed(() => {
   return Math.round((cost / (1 - rate / 100)) * 100) / 100;
 });
 
+async function loadOptions() {
+  try {
+    const data = await get('/master/options');
+    options.value = { product_categories: (data && data.product_categories) || [] };
+  } catch (error) {
+    options.value = { product_categories: [] };
+  }
+}
+onMounted(loadOptions);
+
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const query = new URLSearchParams({ page, page_size, keyword: filters.keyword });
+  if (filters.category) query.set('category', filters.category);
+  if (filters.material_tag) query.set('material_tag', filters.material_tag);
   if (filters.status) query.set('status', filters.status);
+  if (filters.sale_status) query.set('sale_status', filters.sale_status);
   if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
   return get(`/sales/product-pricing?${query.toString()}`);
 }
@@ -76,11 +92,22 @@ async function save() {
       :title="$t('成本价自动同步采购管理；在此配置毛利率或固定毛利额后，系统自动核算并确认销售价。')" />
 
     <div class="filters">
-      <el-input v-model="filters.keyword" :placeholder="$t('编码 / 产品名称 / 品牌 / 型号')" clearable
-        style="width:260px" @keyup.enter="load" />
-      <el-select v-model="filters.status" :placeholder="$t('状态')" clearable style="width:120px" @change="load">
+      <el-input v-model="filters.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:220px"
+        @keyup.enter="load" />
+      <el-select v-model="filters.category" :placeholder="$t('分类')" clearable style="width:140px" @change="load">
+        <el-option v-for="item in options.product_categories.filter((c) => !['package', 'combination'].includes(c.value))"
+          :key="item.value" :label="$t(item.label)" :value="item.value" />
+      </el-select>
+      <el-select v-model="filters.material_tag" :placeholder="$t('分类标签')" clearable style="width:140px" @change="load">
+        <el-option v-for="item in MATERIAL_TAGS" :key="item.value" :label="$t(item.label)" :value="item.value" />
+      </el-select>
+      <el-select v-model="filters.status" :placeholder="$t('状态')" clearable style="width:110px" @change="load">
         <el-option :label="$t('启用')" value="active" />
         <el-option :label="$t('停用')" value="inactive" />
+      </el-select>
+      <el-select v-model="filters.sale_status" :placeholder="$t('在售状态')" clearable style="width:120px" @change="load">
+        <el-option :label="$t('上架在售')" value="on_sale" />
+        <el-option :label="$t('已下架')" value="off_sale" />
       </el-select>
       <el-button @click="load">{{ $t('查询') }}</el-button>
     </div>

@@ -7,7 +7,14 @@ const {
 } = require('./helpers');
 const service = require('../../src/procurement/service');
 
-const TODAY = '2026-12-23';
+// 报价默认有效期以“当天”为基准，避免用例随日期漂移失效
+function formatDate(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+const NOW = new Date();
+const TODAY = formatDate(NOW);
+const DEFAULT_VALID_UNTIL = formatDate(new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() + 30));
 let db;
 let fx;
 let app;
@@ -147,7 +154,7 @@ test('createQuote validates input, computes sale price and supports idempotency'
 
   const defaults = await createValid({ valid_from: undefined, valid_until: undefined, title: '', payment_terms: '', delivery_place: null, remark: '' });
   assert.equal(defaults.valid_from, TODAY);
-  assert.equal(defaults.valid_until, '2027-01-22');
+  assert.equal(defaults.valid_until, DEFAULT_VALID_UNTIL);
   assert.equal(defaults.title, null);
   assert.equal(defaults.payment_terms, null);
   assert.equal(defaults.delivery_place, null);

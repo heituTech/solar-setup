@@ -298,7 +298,14 @@ async function listPricing(db, query = {}) {
     params.push(like, like, like, like);
   }
   if (query.category) { where.push('p.category = ?'); params.push(query.category); }
+  if (query.material_tag) { where.push('p.material_tag = ?'); params.push(query.material_tag); }
   if (query.status) { where.push('p.status = ?'); params.push(query.status); }
+  if (query.sale_status) {
+    const saleStatus = str(query.sale_status, { max: 20 });
+    if (!['on_sale', 'off_sale'].includes(saleStatus)) badRequest('invalid_sale_status');
+    where.push('p.sale_status = ?');
+    params.push(saleStatus);
+  }
   const clause = `WHERE ${where.join(' AND ')}`;
   const order = sortClause(query, {
     code: 'p.code',
@@ -308,7 +315,9 @@ async function listPricing(db, query = {}) {
     model: 'p.model',
     cost_price: 'sp.cost_price',
     sale_price: 'sp.sale_price',
+    material_tag: 'p.material_tag',
     status: 'p.status',
+    sale_status: 'p.sale_status',
     updated_at: 'sp.updated_at',
   }, 'p.id DESC');
   const [[{ total }]] = await db.query(
@@ -318,7 +327,7 @@ async function listPricing(db, query = {}) {
   );
   const [rows] = await db.query(
     `SELECT sp.*, p.code, p.name, p.category, p.brand, p.model, p.unit, p.status,
-            s.name AS supplier_name
+            p.sale_status, p.material_tag, s.name AS supplier_name
      FROM products p
      JOIN sales_product_pricing sp ON sp.product_id = p.id
      LEFT JOIN suppliers s ON s.id = p.supplier_id

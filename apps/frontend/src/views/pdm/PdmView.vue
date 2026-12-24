@@ -466,6 +466,52 @@ async function toggleSaleStatus(row) {
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
 
+// ---------------- 批量上下架（按供应商 / 品牌维度） ----------------
+const batchDialog = ref(false);
+const batchSaving = ref(false);
+const batchForm = reactive({ dimension: 'supplier', supplier_id: null, brand: '', sale_status: 'on_sale' });
+const brandOptions = computed(() => [...new Set((options.value.products || [])
+  .map((item) => (item.brand || '').trim()).filter(Boolean))].sort());
+
+function openBatchSaleStatus(saleStatus) {
+  batchForm.dimension = 'supplier';
+  batchForm.supplier_id = null;
+  batchForm.brand = '';
+  batchForm.sale_status = saleStatus;
+  batchDialog.value = true;
+}
+
+async function submitBatchSaleStatus() {
+  const payload = { sale_status: batchForm.sale_status };
+  if (batchForm.dimension === 'supplier') {
+    if (!batchForm.supplier_id) return ElMessage.warning(t('请选择供应商'));
+    payload.supplier_id = batchForm.supplier_id;
+  } else {
+    if (!batchForm.brand) return ElMessage.warning(t('请选择品牌'));
+    payload.brand = batchForm.brand;
+  }
+  const actionLabel = batchForm.sale_status === 'on_sale' ? t('上架') : t('下架');
+  try {
+    await ElMessageBox.confirm(
+      t('确认按所选维度批量{action}全部产品？', { action: actionLabel }),
+      t('提示'), { confirmButtonText: t('确认执行'), cancelButtonText: t('取消'), type: 'warning' }
+    );
+  } catch (error) { return undefined; }
+  batchSaving.value = true;
+  try {
+    const res = await post('/pdm/products/batch-sale-status', payload);
+    ElMessage.success(t('批量{action}完成，共影响 {count} 个产品', { action: actionLabel, count: res.affected }));
+    batchDialog.value = false;
+    await loadProducts();
+    await loadOptions();
+  } catch (error) {
+    ElMessage.error(error.message || t('操作失败'));
+  } finally {
+    batchSaving.value = false;
+  }
+  return undefined;
+}
+
 // ---------------- 套餐 ----------------
 const PACKAGE_GROUPS = [
   { key: 'product', label: '产品' },
@@ -1078,6 +1124,10 @@ onMounted(loadOptions);
         <el-button v-else-if="active === 'combinations'" type="primary" @click="openComboCreate">+ {{ $t('新增产品组合') }}</el-button>
         <el-button v-else-if="active === 'services'" type="primary" @click="openProductCreate('service')">+ {{ $t('新增服务') }}</el-button>
       </template>
+      <template v-if="active === 'products' && canMaintain">
+        <el-button @click="openBatchSaleStatus('on_sale')">{{ $t('批量上架') }}</el-button>
+        <el-button @click="openBatchSaleStatus('off_sale')">{{ $t('批量下架') }}</el-button>
+      </template>
     </div>
 
     <el-tabs v-model="active" type="border-card">
@@ -1087,6 +1137,38 @@ onMounted(loadOptions);
       <el-tab-pane :label="$t('服务组合')" name="service_packages" />
       <el-tab-pane :label="$t('套餐')" name="packages" />
     </el-tabs>
+
+    <!-- 批量上下架：按供应商维度或品牌维度 -->
+    <el-dialog v-model="batchDialog" :title="batchForm.sale_status === 'on_sale' ? $t('批量上架') : $t('批量下架')" width="520px">
+      <el-form label-width="120px">
+        <el-form-item :label="$t('操作类型')">
+          <el-tag :type="batchForm.sale_status === 'on_sale' ? 'success' : 'info'">
+            {{ batchForm.sale_status === 'on_sale' ? $t('上架在售') : $t('已下架') }}
+          </el-tag>
+        </el-form-item>
+        <el-form-item :label="$t('批量维度')">
+          <el-radio-group v-model="batchForm.dimension">
+            <el-radio value="supplier">{{ $t('按供应商') }}</el-radio>
+            <el-radio value="brand">{{ $t('按品牌') }}</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="batchForm.dimension === 'supplier'" :label="$t('供应商')" required>
+          <el-select v-model="batchForm.supplier_id" filterable :placeholder="$t('请选择供应商')" style="width:100%">
+            <el-option v-for="item in options.suppliers" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-else :label="$t('品牌')" required>
+          <el-select v-model="batchForm.brand" filterable allow-create :placeholder="$t('请选择品牌')" style="width:100%">
+            <el-option v-for="item in brandOptions" :key="item" :label="item" :value="item" />
+          </el-select>
+        </el-form-item>
+        <div class="muted">{{ $t('批量操作仅影响所选维度下的物料产品在售状态，不影响启用/停用状态与价格。') }}</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" :loading="batchSaving" @click="submitBatchSaleStatus">{{ $t('确认执行') }}</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 产品 / 服务 -->
     <template v-if="active === 'products' || active === 'services'">

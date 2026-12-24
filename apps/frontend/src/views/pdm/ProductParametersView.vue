@@ -284,7 +284,7 @@ onMounted(async () => {
         <el-row :gutter="12">
           <el-col :xs="24" :sm="12">
             <el-form-item :label="$t('参数标识')" required>
-              <el-input v-model="defForm.code" maxlength="80" placeholder="例如 inverter__rated_kw" />
+              <el-input v-model="defForm.code" maxlength="80" :placeholder="$t('例如 inverter__rated_kw')" />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="12">

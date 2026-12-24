@@ -46,4 +46,5 @@ export default {
   报价对比结果: 'Comparison Result',
   无效报价已自动剔除: 'Invalid quotes excluded automatically',
   首轮采购报价单: 'First round quote',
+  '默认 30': 'Default 30',
 };

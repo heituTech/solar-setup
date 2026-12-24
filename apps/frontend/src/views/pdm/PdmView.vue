@@ -1546,15 +1546,15 @@ onMounted(loadOptions);
             <el-input-number v-model="productForm.sale_price" :min="0" :precision="2" style="width:220px" />
           </el-form-item>
           <template v-else>
-            <el-form-item label="光伏板价格比例">
+            <el-form-item :label="$t('光伏板价格比例')">
               <el-input-number v-model="productForm.service_ratio_module" :min="0" :max="100" :precision="2" style="width:180px" />
               <span class="muted" style="margin-left:8px">%</span>
             </el-form-item>
-            <el-form-item label="逆变器价格比例">
+            <el-form-item :label="$t('逆变器价格比例')">
               <el-input-number v-model="productForm.service_ratio_inverter" :min="0" :max="100" :precision="2" style="width:180px" />
               <span class="muted" style="margin-left:8px">%</span>
             </el-form-item>
-            <el-form-item label="电池价格比例">
+            <el-form-item :label="$t('电池价格比例')">
               <el-input-number v-model="productForm.service_ratio_battery" :min="0" :max="100" :precision="2" style="width:180px" />
               <span class="muted" style="margin-left:8px">%</span>
             </el-form-item>

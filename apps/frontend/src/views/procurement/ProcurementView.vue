@@ -521,12 +521,12 @@ onMounted(async () => {
             <el-option v-for="item in options.suppliers" :key="item.id" :value="item.id" :label="supplierLabel(item)" />
           </el-select>
           <el-select v-model="quoteFilters.category" :placeholder="$t('产品品类')" clearable style="width:150px" @change="reloadQuotes">
-            <el-option label="逆变器" value="inverter" />
-            <el-option label="光伏组件" value="module" />
-            <el-option label="电池" value="battery" />
-            <el-option label="支架" value="bracket" />
-            <el-option label="线缆" value="cable" />
-            <el-option label="配电箱" value="distribution_box" />
+            <el-option :label="$t('逆变器')" value="inverter" />
+            <el-option :label="$t('光伏组件')" value="module" />
+            <el-option :label="$t('电池')" value="battery" />
+            <el-option :label="$t('支架')" value="bracket" />
+            <el-option :label="$t('线缆')" value="cable" />
+            <el-option :label="$t('配电箱')" value="distribution_box" />
           </el-select>
           <el-select v-model="quoteFilters.status" :placeholder="$t('状态')" clearable style="width:120px" @change="reloadQuotes">
             <el-option v-for="(label, value) in STATUS_LABEL" :key="value" :value="value" :label="$t(label)" />
@@ -612,12 +612,12 @@ onMounted(async () => {
             <el-option v-for="item in options.suppliers" :key="item.id" :value="item.id" :label="supplierLabel(item)" />
           </el-select>
           <el-select v-model="compareFilters.category" :placeholder="$t('产品品类')" clearable style="width:150px" @change="loadCompareCandidates">
-            <el-option label="逆变器" value="inverter" />
-            <el-option label="光伏组件" value="module" />
-            <el-option label="电池" value="battery" />
-            <el-option label="支架" value="bracket" />
-            <el-option label="线缆" value="cable" />
-            <el-option label="配电箱" value="distribution_box" />
+            <el-option :label="$t('逆变器')" value="inverter" />
+            <el-option :label="$t('光伏组件')" value="module" />
+            <el-option :label="$t('电池')" value="battery" />
+            <el-option :label="$t('支架')" value="bracket" />
+            <el-option :label="$t('线缆')" value="cable" />
+            <el-option :label="$t('配电箱')" value="distribution_box" />
           </el-select>
           <el-button @click="loadCompareCandidates">{{ $t('查询') }}</el-button>
           <el-button type="primary" :loading="compareLoading" @click="runCompare('selected')">{{ $t('对比选中') }}</el-button>
@@ -765,7 +765,7 @@ onMounted(async () => {
             </el-select>
           </el-form-item>
           <el-form-item :label="$t('报价毛利率(%)')">
-            <el-input-number v-model="quoteForm.gross_margin_rate" :min="0" :max="99.99" :precision="2" controls-position="right" style="width:100%" placeholder="默认 30" />
+            <el-input-number v-model="quoteForm.gross_margin_rate" :min="0" :max="99.99" :precision="2" controls-position="right" style="width:100%" :placeholder="$t('默认 30')" />
           </el-form-item>
           <el-form-item :label="$t('最小起订量')">
             <el-input-number v-model="quoteForm.moq" :min="1" :precision="0" controls-position="right" style="width:100%" />

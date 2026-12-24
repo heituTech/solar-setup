@@ -330,4 +330,8 @@ export default {
   '套餐服务': 'Package Service',
   '服务用途': 'Service Usage',
   '勾选“可零售服务”后可在门店销售选择；勾选“套餐服务”后可在套餐定制中选择': 'Check "Retail Service" to show in Store Sales; check "Package Service" to show in package customization',
+  光伏板价格比例: 'Solar Panel Price Ratio',
+  逆变器价格比例: 'Inverter Price Ratio',
+  电池价格比例: 'Battery Price Ratio',
+  '例如 inverter__rated_kw': 'e.g. inverter__rated_kw',
 };

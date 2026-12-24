@@ -114,6 +114,14 @@ async function list(db, query = {}) {
   const where = [];
   const params = [];
   if (query.role) { where.push('role = ?'); params.push(query.role); }
+  // 门店筛选：包含所属门店账号与多门店服务范围的工程角色
+  if (query.store_id) {
+    const storeId = Number(query.store_id);
+    if (storeId) {
+      where.push('(store_id = ? OR id IN (SELECT user_id FROM user_stores WHERE store_id = ?))');
+      params.push(storeId, storeId);
+    }
+  }
   if (query.supplier_id) { where.push('supplier_id = ?'); params.push(Number(query.supplier_id)); }
   if (query.status) { where.push('status = ?'); params.push(query.status); }
   if (query.keyword) {

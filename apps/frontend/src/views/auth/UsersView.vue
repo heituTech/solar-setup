@@ -9,7 +9,7 @@ import PhoneInput from '@/components/PhoneInput.vue';
 
 const tableRef = ref(null);
 const options = ref({ stores: [], suppliers: [] });
-const filters = reactive({ keyword: '', role: '', supplier_id: '' });
+const filters = reactive({ keyword: '', role: '', store_id: '', supplier_id: '' });
 const dialog = ref(false);
 const editingId = ref(null);
 const editingSupplierId = ref(null);
@@ -52,6 +52,7 @@ const needStore = (role) => ['store_manager', 'store_clerk'].includes(role);
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword, role: filters.role });
+  if (filters.store_id) params.set('store_id', filters.store_id);
   if (filters.supplier_id) params.set('supplier_id', filters.supplier_id);
   if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
   return get(`/auth/users?${params.toString()}`);
@@ -257,6 +258,9 @@ onMounted(async () => { options.value = await get('/master/options'); });
       <el-input v-model="filters.keyword" :placeholder="$t('账号 / 姓名 / 电话')" clearable style="width:220px" @keyup.enter="load" />
       <el-select v-model="filters.role" :placeholder="$t('角色')" clearable style="width:160px" @change="load">
         <el-option v-for="role in ROLES" :key="role.value" :value="role.value" :label="role.label" />
+      </el-select>
+      <el-select v-model="filters.store_id" :placeholder="$t('门店')" clearable filterable style="width:200px" @change="load">
+        <el-option v-for="store in options.stores" :key="store.id" :value="store.id" :label="store.name" />
       </el-select>
       <el-select v-model="filters.supplier_id" :placeholder="$t('供应商')" clearable filterable style="width:240px" @change="load">
         <el-option v-for="item in options.suppliers" :key="item.id" :value="item.id"

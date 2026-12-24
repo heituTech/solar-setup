@@ -292,7 +292,7 @@ async function listPricing(db, query = {}) {
      WHERE p.product_type = 'material'
        AND NOT EXISTS (SELECT 1 FROM sales_product_pricing sp WHERE sp.product_id = p.id)`
   );
-  const where = ["p.product_type = 'material'"];
+  const where = ["p.product_type = 'material'", "p.status = 'active'"];
   const params = [];
   if (query.keyword) {
     where.push('(p.code LIKE ? OR p.name LIKE ? OR p.brand LIKE ? OR p.model LIKE ?)');

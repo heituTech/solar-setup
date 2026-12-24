@@ -8,8 +8,8 @@ import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
 
 const tableRef = ref(null);
-// 与产品主数据页面完全一致的筛选维度：关键字 / 分类 / 分类标签 / 状态 / 在售状态
-const filters = reactive({ keyword: '', category: '', material_tag: '', status: '', sale_status: '' });
+// 与产品主数据页面一致的筛选维度：关键字 / 分类 / 分类标签 / 在售状态（停用产品不展示）
+const filters = reactive({ keyword: '', category: '', material_tag: '', sale_status: '' });
 const options = ref({ product_categories: [] });
 const dialog = ref(false);
 const saving = ref(false);
@@ -40,7 +40,6 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
   const query = new URLSearchParams({ page, page_size, keyword: filters.keyword });
   if (filters.category) query.set('category', filters.category);
   if (filters.material_tag) query.set('material_tag', filters.material_tag);
-  if (filters.status) query.set('status', filters.status);
   if (filters.sale_status) query.set('sale_status', filters.sale_status);
   if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
   return get(`/sales/product-pricing?${query.toString()}`);
@@ -100,10 +99,6 @@ async function save() {
       </el-select>
       <el-select v-model="filters.material_tag" :placeholder="$t('分类标签')" clearable style="width:140px" @change="load">
         <el-option v-for="item in MATERIAL_TAGS" :key="item.value" :label="$t(item.label)" :value="item.value" />
-      </el-select>
-      <el-select v-model="filters.status" :placeholder="$t('状态')" clearable style="width:110px" @change="load">
-        <el-option :label="$t('启用')" value="active" />
-        <el-option :label="$t('停用')" value="inactive" />
       </el-select>
       <el-select v-model="filters.sale_status" :placeholder="$t('在售状态')" clearable style="width:120px" @change="load">
         <el-option :label="$t('上架在售')" value="on_sale" />

@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * 全局产品状态校验测试：
- * 验证「已下架(sale_status=off_sale)」「已停用(status=inactive)」产品在
- * 门店开单、项目工单报价、产品选择列表中对普通销售角色不可见/不可添加，
- * 仅管理员可绕过（且留痕），历史单据不受影响。
+ * 全局产品状态校验测试（收紧版）：
+ * - 停用产品(status=inactive)：所有角色(含管理员)均不可见/不可添加，无任何例外
+ * - 已下架产品(sale_status=off_sale)：普通销售不可选，管理员可绕过并留痕
+ * - 筛选器仅保留「是否上架」维度
  */
 
 const test = require('node:test');
@@ -29,7 +29,6 @@ test.before(async () => {
   await ensureTestDatabase();
   db = createTestPool();
   fx = await seedFixtures(db);
-  // 门店店员：仅本店，无管理员权限
   const [clerkRes] = await db.query(
     "INSERT INTO users (username, password_hash, name, role, status, store_id) VALUES ('clerk_s','x','门店店员甲','store_clerk','active',1)"
   );
@@ -38,9 +37,7 @@ test.before(async () => {
   );
   storeClerk = { id: clerkRes.insertId, name: '门店店员甲', role: 'store_clerk', store_id: 1 };
   storeManager = { id: mgrRes.insertId, name: '店长甲', role: 'store_manager', store_id: 1 };
-  // 测试门店
   await db.query("INSERT IGNORE INTO stores (id, code, name, region, status) VALUES (1,'ST001','测试门店','CN','active')");
-  // 为测试产品补齐门店价、销售定价等必要字段
   await db.query("UPDATE products SET sale_status='on_sale', status='active', material_tag='main_material' WHERE code LIKE 'PPRD%'");
 });
 
@@ -75,15 +72,24 @@ test('isProductSellable：在售+启用为可售，任一受限即不可售', ()
   assert.equal(productAvailability.isProductSellable({ sale_status: 'off_sale', status: 'inactive' }), false);
 });
 
-test('canBypassInactive：仅 admin 可绕过', () => {
-  assert.equal(productAvailability.canBypassInactive({ role: 'admin' }), true);
-  assert.equal(productAvailability.canBypassInactive({ role: 'store_clerk' }), false);
-  assert.equal(productAvailability.canBypassInactive({ role: 'store_manager' }), false);
+test('canBypassOffSale：仅 admin 可绕过已下架（停用产品不适用）', () => {
+  assert.equal(productAvailability.canBypassOffSale({ role: 'admin' }), true);
+  assert.equal(productAvailability.canBypassOffSale({ role: 'store_clerk' }), false);
+  assert.equal(productAvailability.canBypassOffSale({ role: 'store_manager' }), false);
+});
+
+test('inspectProduct：停用产品 hard=true，已下架产品 hard=false', () => {
+  assert.deepEqual(productAvailability.inspectProduct({ sale_status: 'on_sale', status: 'inactive' }),
+    { blocked: true, reason: 'inactive', hard: true });
+  assert.deepEqual(productAvailability.inspectProduct({ sale_status: 'off_sale', status: 'active' }),
+    { blocked: true, reason: 'off_sale', hard: false });
+  assert.deepEqual(productAvailability.inspectProduct({ sale_status: 'on_sale', status: 'active' }),
+    { blocked: false, reason: null, hard: false });
 });
 
 // ---------------- 产品选择列表：listProducts active_only 过滤 ----------------
 
-test('listProducts active_only=1 普通角色默认仅返回在售且启用产品', async () => {
+test('listProducts active_only=1 普通角色默认仅返回在售且启用产品（不含停用）', async () => {
   await db.query("UPDATE products SET sale_status='off_sale', status='active' WHERE code='PPRD002'");
   await db.query("UPDATE products SET sale_status='on_sale', status='inactive' WHERE code='PPRD004'");
   const result = await pdm.listProducts(db, { active_only: '1', keyword: 'PPRD' }, storeClerk);
@@ -91,17 +97,18 @@ test('listProducts active_only=1 普通角色默认仅返回在售且启用产�
   assert.deepEqual(codes, ['PPRD001', 'PPRD003']);
 });
 
-test('listProducts active_only=1 管理员 include_inactive=1 可查看全部（含已下架/停用）', async () => {
+test('listProducts active_only=1 管理员也不可见停用产品（无任何例外）', async () => {
   await db.query("UPDATE products SET sale_status='off_sale', status='active' WHERE code='PPRD002'");
   await db.query("UPDATE products SET sale_status='on_sale', status='inactive' WHERE code='PPRD004'");
+  // 管理员显式传 sale_status=off_sale 试图查看已下架产品，但停用产品仍不可见
   const result = await pdm.listProducts(db, {
-    active_only: '1', include_inactive: '1', keyword: 'PPRD',
+    active_only: '1', sale_status: 'off_sale', keyword: 'PPRD',
   }, fx.admin);
   const codes = result.items.map((r) => r.code).sort();
-  assert.deepEqual(codes, ['PPRD001', 'PPRD002', 'PPRD003', 'PPRD004']);
+  assert.deepEqual(codes, ['PPRD002'], '管理员应见已下架但启用的产品，停用产品不可见');
 });
 
-test('listProducts active_only=1 管理员未传 include_inactive 仍默认隐藏已下架/停用', async () => {
+test('listProducts active_only=1 管理员默认仅见在售产品', async () => {
   await db.query("UPDATE products SET sale_status='off_sale', status='active' WHERE code='PPRD002'");
   await db.query("UPDATE products SET sale_status='on_sale', status='inactive' WHERE code='PPRD004'");
   const result = await pdm.listProducts(db, { active_only: '1', keyword: 'PPRD' }, fx.admin);
@@ -109,7 +116,7 @@ test('listProducts active_only=1 管理员未传 include_inactive 仍默认隐�
   assert.deepEqual(codes, ['PPRD001', 'PPRD003']);
 });
 
-test('listProducts 不传 active_only 时（产品主数据管理页）不过滤，管理员可见全部', async () => {
+test('listProducts 不传 active_only（产品主数据管理页）管理员可见全部', async () => {
   await db.query("UPDATE products SET sale_status='off_sale', status='active' WHERE code='PPRD002'");
   await db.query("UPDATE products SET sale_status='on_sale', status='inactive' WHERE code='PPRD004'");
   const result = await pdm.listProducts(db, { keyword: 'PPRD' }, fx.admin);
@@ -119,15 +126,17 @@ test('listProducts 不传 active_only 时（产品主数据管理页）不过滤
 
 // ---------------- /master/options 产品下拉过滤 ----------------
 
-test('master.options 普通角色不返回已下架产品，管理员例外', async () => {
-  await db.query("UPDATE products SET sale_status='off_sale' WHERE code='PPRD002'");
-  await db.query("UPDATE products SET status='active', sale_status='on_sale' WHERE code='PPRD004'");
+test('master.options 普通角色不返回已下架产品，管理员可见已下架但停用产品全员不可见', async () => {
+  await db.query("UPDATE products SET sale_status='off_sale', status='active' WHERE code='PPRD002'");
+  await db.query("UPDATE products SET sale_status='on_sale', status='inactive' WHERE code='PPRD004'");
   const clerkOpts = await master.options(db, storeClerk);
   const clerkCodes = clerkOpts.products.map((p) => p.code).filter((c) => c.startsWith('PPRD')).sort();
   assert.ok(!clerkCodes.includes('PPRD002'), '普通角色不应见已下架产品');
+  assert.ok(!clerkCodes.includes('PPRD004'), '普通角色不应见停用产品');
   const adminOpts = await master.options(db, fx.admin);
   const adminCodes = adminOpts.products.map((p) => p.code).filter((c) => c.startsWith('PPRD')).sort();
-  assert.ok(adminCodes.includes('PPRD002'), '管理员应见已下架产品');
+  assert.ok(adminCodes.includes('PPRD002'), '管理员应见已下架但启用的产品');
+  assert.ok(!adminCodes.includes('PPRD004'), '管理员也不应见停用产品');
 });
 
 // ---------------- 门店开单：createOrder 状态拦截 ----------------
@@ -154,9 +163,19 @@ test('createOrder 普通销售添加已停用产品被拒绝 product_inactive', 
   );
 });
 
+test('createOrder 管理员添加已停用产品也被拒绝（无任何例外）', async () => {
+  await db.query("UPDATE products SET status='inactive' WHERE code='PPRD001'");
+  await expectError(
+    sales.createOrder(db, {
+      store_id: 1, items: [{ product_id: fx.products.PPRD001, qty: 1 }],
+      customer_name: '管理员也不能加停用产品', customer_phone: '13800000001',
+    }, fx.admin),
+    'product_inactive'
+  );
+});
+
 test('createOrder 管理员添加已下架产品放行并写审计留痕', async () => {
   await db.query("UPDATE products SET sale_status='off_sale' WHERE code='PPRD001'");
-  // 先为门店建档一个客户档案（店长名下），再用该客户开单，贴近真实流程
   const customer = await project.createCustomer(db, {
     store_id: 1, name: '管理员特殊单客户', phone: '13800000001', source: 'store',
     owner_user_id: storeManager.id,
@@ -167,9 +186,9 @@ test('createOrder 管理员添加已下架产品放行并写审计留痕', async
   }, fx.admin);
   assert.ok(result.id);
   const [audits] = await db.query(
-    "SELECT action FROM audit_logs WHERE module='product' AND action='bypass_inactive_product'"
+    "SELECT action FROM audit_logs WHERE module='product' AND action='bypass_offsale_product'"
   );
-  assert.equal(audits.length, 1, '管理员绕过必须留痕');
+  assert.equal(audits.length, 1, '管理员绕过已下架必须留痕');
 });
 
 test('createOrder 在售启用产品正常开单不受影响', async () => {

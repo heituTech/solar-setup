@@ -264,14 +264,17 @@ async function createIssue(db, payload, user) {
       const amount = qty(item.qty);
       const [products] = await conn.query('SELECT * FROM products WHERE id = ? LIMIT 1', [productId]);
       if (!products.length) badRequest('product_not_found');
-      // 全局产品状态校验：已下架/已停用产品仅管理员可绕过领料，普通人员一律拒绝
+      // 全局产品状态校验：停用产品任何人一律拒绝；已下架产品普通人员拒绝、管理员可绕过并留痕
       const check = productAvailability.inspectProduct(products[0]);
       if (check.blocked) {
-        if (!productAvailability.canBypassInactive(user)) {
-          if (check.reason === 'off_sale') badRequest('product_off_sale');
+        if (check.hard) {
+          // 停用产品：无任何例外
           badRequest('product_inactive');
         }
-        // 管理员绕过：留痕
+        if (!productAvailability.canBypassOffSale(user)) {
+          badRequest('product_off_sale');
+        }
+        // 管理员绕过已下架产品：留痕
         await productAvailability.recordBypass(conn, products[0], {
           user, context: 'material_issue', entityId: inserted.insertId, entityType: 'material_issue',
         });

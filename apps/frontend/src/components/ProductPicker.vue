@@ -29,9 +29,9 @@ const visible = computed({
 });
 
 const filters = reactive({ type: 'material', keyword: '', category: '', sale_status: '' });
-// 管理员例外开关：勾选后显示已下架/已停用产品，用于特殊场景手动选用（后端会留痕）
-const showInactive = ref(false);
-const canShowInactive = computed(() => auth.isAdmin);
+// 管理员例外开关：勾选后显示已下架产品（用于特殊场景手动选用，后端留痕）。停用产品任何角色均不可见。
+const showOffSale = ref(false);
+const canShowOffSale = computed(() => auth.isAdmin);
 const tableRef = ref(null);
 const selectedRow = ref(null);
 const categories = ref([]);
@@ -89,11 +89,14 @@ function fetchRows({ page, page_size, sort_by, sort_order }) {
     const tag = materialTagForRole(auth.role);
     if (tag) query.set('material_tag', tag);
   }
-  // 产品选择列表默认仅见「在售且启用」产品；已下架/已停用默认隐藏
+  // 产品选择列表默认仅见「在售且启用」产品；停用产品任何角色均不可见
   query.set('active_only', '1');
-  if (filters.sale_status) query.set('sale_status', filters.sale_status);
-  // 管理员勾选「显示已下架/停用产品」时触发例外（后端接口拦截 + 留痕）
-  if (showInactive.value && canShowInactive.value) query.set('include_inactive', '1');
+  // 管理员勾选「显示已下架产品」时，覆盖在售状态筛选为已下架（后端接口拦截 + 留痕）
+  if (showOffSale.value && canShowOffSale.value) {
+    query.set('sale_status', 'off_sale');
+  } else if (filters.sale_status) {
+    query.set('sale_status', filters.sale_status);
+  }
   if (props.serviceUsage) query.set('service_usage', props.serviceUsage);
   if (sort_by && sort_order) {
     query.set('sort_by', sort_by);
@@ -118,7 +121,7 @@ watch([() => filters.type, () => filters.category], () => {
   selectedRow.value = null;
 }, { flush: 'sync' });
 watch(() => filters.sale_status, reload, { flush: 'sync' });
-watch(showInactive, reload, { flush: 'sync' });
+watch(showOffSale, reload, { flush: 'sync' });
 watch(() => props.modelValue, (open) => {
   if (!open) return;
   clearTimeout(timer);
@@ -130,7 +133,7 @@ watch(() => props.modelValue, (open) => {
   // 打开时按已选明细决定默认分类；产品页签才展示分类筛选
   filters.category = filters.type === 'material' ? defaultCategory() : '';
   filters.sale_status = '';
-  showInactive.value = false;
+  showOffSale.value = false;
   muted = false;
   selectedRow.value = null;
   // 首次打开或分类变化由 ScrollTable 挂载/重建时自动加载；否则按最新筛选条件重新查询
@@ -183,8 +186,8 @@ onMounted(async () => {
         <el-option :label="$t('已下架')" value="off_sale" />
         <el-option :label="$t('全部')" value="" />
       </el-select>
-      <el-checkbox v-if="canShowInactive" v-model="showInactive" style="margin-left:4px">
-        {{ $t('显示已停用产品') }}
+      <el-checkbox v-if="canShowOffSale" v-model="showOffSale" style="margin-left:4px">
+        {{ $t('显示已下架产品') }}
       </el-checkbox>
       <el-input v-model="filters.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:240px" />
     </div>
@@ -208,13 +211,10 @@ onMounted(async () => {
       <el-table-column prop="sale_price" :label="$t('售价')" width="110" align="right" sortable="custom">
         <template #default="{ row }">{{ money(row.sale_price) }}</template>
       </el-table-column>
-      <el-table-column prop="status" :label="$t('状态')" width="140" sortable="custom">
+      <el-table-column prop="sale_status" :label="$t('状态')" width="100" sortable="custom">
         <template #default="{ row }">
-          <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
-            {{ row.status === 'active' ? $t('启用') : $t('停用') }}
-          </el-tag>
-          <el-tag v-if="row.sale_status === 'off_sale'" size="small" type="warning" style="margin-left:4px">
-            {{ $t('已下架') }}
+          <el-tag size="small" :type="row.sale_status === 'on_sale' ? 'success' : 'warning'">
+            {{ row.sale_status === 'on_sale' ? $t('上架在售') : $t('已下架') }}
           </el-tag>
         </template>
       </el-table-column>

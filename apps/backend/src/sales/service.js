@@ -109,12 +109,15 @@ async function createOrder(db, payload, user) {
   // 零售订单可添加产品、产品组合，以及已勾选“可零售服务”的服务；不允许服务包、套餐
   const isRetailProductAllowed = (product) => ['material', 'combination'].includes(product.product_type)
     || (product.product_type === 'service' && Number(product.service_retail_enabled) === 1);
-  // 全局产品状态校验：已下架/已停用产品仅管理员可绕过添加，普通销售一律拒绝
+  // 全局产品状态校验：停用产品(任何人含管理员一律拒绝)；已下架产品普通销售拒绝、管理员可绕过并留痕
   const sellableCheck = productAvailability.inspectBatch(products, user);
-  for (const blocked of sellableCheck.blocked) {
+  for (const hard of sellableCheck.hardBlocked) {
+    if (hard.reason === 'inactive') badRequest('product_inactive');
+    badRequest('product_not_found');
+  }
+  for (const blocked of sellableCheck.bypassableBlocked) {
     if (!blocked.allowBypass) {
-      if (blocked.reason === 'off_sale') badRequest('product_off_sale');
-      badRequest('product_inactive');
+      badRequest('product_off_sale');
     }
   }
   for (const item of items) {
@@ -347,8 +350,8 @@ async function createOrder(db, payload, user) {
       },
     });
 
-    // 管理员绕过已下架/停用产品的留痕记录
-    for (const blocked of sellableCheck.blocked) {
+    // 管理员绕过已下架产品的留痕记录（停用产品无绕过）
+    for (const blocked of sellableCheck.bypassableBlocked) {
       if (blocked.allowBypass) {
         await productAvailability.recordBypass(conn, blocked.product, {
           user, context: 'sales_order', entityId: inserted.insertId, entityType: 'sales_order',

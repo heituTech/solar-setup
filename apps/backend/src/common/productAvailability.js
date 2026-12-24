@@ -3,11 +3,11 @@
 /**
  * 全局统一的产品可售性（在售/启用）校验规则。
  *
- * 业务管控：产品状态为「已下架(sale_status=off_sale)」或「已停用(status=inactive)」时，
- * 普通销售人员在门店开单、项目工单报价/领料等环节默认不可选择添加。
- *
- * 例外机制：仅管理员(admin)可在前端手动触发显示并添加此类产品，
- * 操作全程留痕（audit_logs），便于审计回溯。
+ * 核心规则（销售系统全局）：
+ * - 停用产品（status=inactive）：在销售系统所有场景完全不可见、不可添加，
+ *   对所有用户（含管理员）一律拒绝，无任何例外入口。
+ * - 已下架产品（sale_status=off_sale）：普通销售不可选；仅管理员(admin)可在特殊
+ *   场景手动选用（保留「是否上架」作为唯一产品状态筛选维度），操作全程留痕。
  *
  * 历史单据不受影响：已开单/已报价的明细快照在落库时已固化编码、名称、价格，
  * 后续产品下架/停用不影响历史单据的查看与编辑。
@@ -19,48 +19,57 @@ function isProductSellable(product) {
   return product.sale_status === 'on_sale' && product.status === 'active';
 }
 
-/** 是否拥有绕过已下架/停用产品的特殊权限（当前 = 系统管理员） */
-function canBypassInactive(user) {
+/** 是否可绕过「已下架」限制（当前 = 系统管理员）。停用产品不适用绕过。 */
+function canBypassOffSale(user) {
   return Boolean(user) && user.role === 'admin';
 }
 
 /**
  * 校验单个产品是否处于「已下架或已停用」状态，返回描述对象。
- * - 若产品在售且启用，返回 { blocked: false }。
- * - 若产品已下架/停用，返回 { blocked: true, reason: 'off_sale'|'inactive' }。
- *
- * 本函数不直接抛错，由调用方在合适时机（进入事务后）统一处理拦截与留痕。
+ * - 在售且启用：{ blocked: false }
+ * - 已下架：{ blocked: true, reason: 'off_sale', hard: false }（管理员可绕过）
+ * - 已停用：{ blocked: true, reason: 'inactive', hard: true }（任何人不可绕过）
  */
 function inspectProduct(product) {
-  if (!product) return { blocked: true, reason: 'missing' };
-  if (product.sale_status === 'off_sale') return { blocked: true, reason: 'off_sale' };
-  if (product.status === 'inactive') return { blocked: true, reason: 'inactive' };
-  return { blocked: false, reason: null };
+  if (!product) return { blocked: true, reason: 'missing', hard: true };
+  if (product.status === 'inactive') {
+    return { blocked: true, reason: 'inactive', hard: true };
+  }
+  if (product.sale_status === 'off_sale') {
+    return { blocked: true, reason: 'off_sale', hard: false };
+  }
+  return { blocked: false, reason: null, hard: false };
 }
 
 /**
  * 对一批产品做可售性校验。
- * 返回 { sellable: [...], blocked: [{ product, reason, allowBypass }] }
- * 其中 allowBypass 表示当前用户是否有权绕过该受限产品。
+ * 返回 { sellable, blocked, hardBlocked, bypassableBlocked }：
+ * - hardBlocked：停用产品，任何人一律拒绝（含管理员）
+ * - bypassableBlocked：已下架产品，仅管理员可绕过
  */
 function inspectBatch(products, user) {
   const sellable = [];
   const blocked = [];
-  const allowBypass = canBypassInactive(user);
+  const hardBlocked = [];
+  const bypassableBlocked = [];
+  const allowBypass = canBypassOffSale(user);
   for (const product of products) {
     const result = inspectProduct(product);
-    if (result.blocked) {
-      blocked.push({ product, reason: result.reason, allowBypass });
-    } else {
+    if (!result.blocked) {
       sellable.push(product);
+      continue;
     }
+    const entry = { product, reason: result.reason, hard: result.hard, allowBypass: result.hard ? false : allowBypass };
+    blocked.push(entry);
+    if (result.hard) hardBlocked.push(entry);
+    else bypassableBlocked.push(entry);
   }
-  return { sellable, blocked, allowBypass };
+  return { sellable, blocked, hardBlocked, bypassableBlocked, allowBypass };
 }
 
 /**
- * 在事务内写入一条「管理员绕过已下架/停用产品」的留痕审计。
- * 调用方须保证已通过 inspectBatch 确认当前用户是 admin。
+ * 在事务内写入一条「管理员绕过已下架产品」的留痕审计。
+ * （停用产品不存在绕过，因此无对应留痕）
  */
 async function recordBypass(conn, product, opts) {
   const { record } = require('./audit');
@@ -71,7 +80,7 @@ async function recordBypass(conn, product, opts) {
     module: 'product',
     entity: entityType,
     entityId: Number(entityId) || 0,
-    action: 'bypass_inactive_product',
+    action: 'bypass_offsale_product',
     actor: { id: user.id, name: user.name },
     after: {
       context,
@@ -87,7 +96,7 @@ async function recordBypass(conn, product, opts) {
 
 module.exports = {
   isProductSellable,
-  canBypassInactive,
+  canBypassOffSale,
   inspectProduct,
   inspectBatch,
   recordBypass,

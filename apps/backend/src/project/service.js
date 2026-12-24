@@ -3557,12 +3557,15 @@ async function createQuote(db, projectId, payload, user) {
       `SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds
     );
     const productMap = new Map(products.map((product) => [Number(product.id), product]));
-    // 全局产品状态校验：已下架/已停用产品仅管理员可绕过，普通销售报价一律拒绝
+    // 全局产品状态校验：停用产品(任何人含管理员一律拒绝)；已下架产品普通销售拒绝、管理员可绕过并留痕
     const sellableCheck = productAvailability.inspectBatch(products, user);
-    for (const blocked of sellableCheck.blocked) {
+    for (const hard of sellableCheck.hardBlocked) {
+      if (hard.reason === 'inactive') badRequest('product_inactive');
+      badRequest('product_not_found');
+    }
+    for (const blocked of sellableCheck.bypassableBlocked) {
       if (!blocked.allowBypass) {
-        if (blocked.reason === 'off_sale') badRequest('product_off_sale');
-        badRequest('product_inactive');
+        badRequest('product_off_sale');
       }
     }
     const snapshotIds = products
@@ -3632,8 +3635,8 @@ async function createQuote(db, projectId, payload, user) {
       actor: { id: user.id, name: user.name },
       after: { quote_no: quoteNo, final_amount: finalAmount, payment_terms: paymentTerms },
     });
-    // 管理员绕过已下架/停用产品的留痕记录
-    for (const blocked of sellableCheck.blocked) {
+    // 管理员绕过已下架产品的留痕记录（停用产品无绕过）
+    for (const blocked of sellableCheck.bypassableBlocked) {
       if (blocked.allowBypass) {
         await productAvailability.recordBypass(conn, blocked.product, {
           user, context: 'project_quote', entityId: inserted.insertId, entityType: 'quote',

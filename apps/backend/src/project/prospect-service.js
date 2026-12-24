@@ -311,6 +311,7 @@ async function updateProspect(db, id, payload, user) {
   const sets = [];
   const params = [];
   let ownerChanged = false;
+  let previousOwnerId = prospect.owner_user_id ? Number(prospect.owner_user_id) : null;
   if (payload.name !== undefined) {
     sets.push('name = ?');
     params.push(str(payload.name, { required: true, max: 120, field: 'name' }));
@@ -348,6 +349,7 @@ async function updateProspect(db, id, payload, user) {
   if (payload.owner_user_id !== undefined) {
     const owner = await resolveProspectOwner(db, payload, user, prospect);
     ownerChanged = Number(owner.id) !== Number(prospect.owner_user_id || 0);
+    if (ownerChanged) previousOwnerId = prospect.owner_user_id ? Number(prospect.owner_user_id) : null;
     sets.push('owner_user_id = ?', 'owner_user_name = ?');
     params.push(owner.id, owner.name);
   }
@@ -373,7 +375,7 @@ async function updateProspect(db, id, payload, user) {
     await withTransaction(db, (conn) => recomputeCustomerTier(conn, prospect.customer_id));
   }
   const [latest] = await db.query('SELECT * FROM prospects WHERE id = ?', [prospect.id]);
-  return latest[0];
+  return { ...latest[0], owner_changed: ownerChanged, previous_owner_user_id: previousOwnerId };
 }
 
 /**

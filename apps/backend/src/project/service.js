@@ -1626,6 +1626,10 @@ async function reviewLeadClaimRequest(db, id, approve, payload, user) {
       requested_by: Number(request.requested_by),
       requested_by_name: request.requested_by_name,
       store_id: Number(request.store_id),
+      provider_user_id: lead.provider_user_id || null,
+      created_by: lead.created_by || null,
+      owner_user_id: approve ? Number(request.requested_by) : (lead.owner_user_id ? Number(lead.owner_user_id) : null),
+      owner_user_name: approve ? request.requested_by_name : lead.owner_user_name,
     };
   });
 }
@@ -2217,6 +2221,7 @@ async function updateLead(db, id, payload, user) {
   let storeChanged = false;
   let ownerAssigned = false;
   let assignedClerkId = null;
+  let previousOwnerId = null;
   if (payload.store_id !== undefined && Number(payload.store_id) !== Number(lead.store_id)) {
     if (!isAdmin(user)) fail('lead_store_change_forbidden', 403);
     const newStoreId = Number(payload.store_id || 0);
@@ -2235,6 +2240,7 @@ async function updateLead(db, id, payload, user) {
       ? null : Number(payload.owner_user_id);
     const currentOwnerId = lead.owner_user_id ? Number(lead.owner_user_id) : null;
     if (requestedOwnerId !== currentOwnerId) {
+      previousOwnerId = currentOwnerId;
       // 线索不存在移交：已有负责人的线索不可改派或退回；仅未分配线索可由店长/管理员分配
       if (currentOwnerId) fail('lead_transfer_forbidden', 409);
       if (user.role === 'store_clerk' || (!isAdmin(user) && user.role !== 'store_manager')) {
@@ -2290,6 +2296,8 @@ async function updateLead(db, id, payload, user) {
     return afterRows[0];
   });
   if (assignedClerkId) updated.owner_assigned_clerk_id = assignedClerkId;
+  updated.owner_changed = ownerAssigned;
+  updated.previous_owner_user_id = previousOwnerId;
   return updated;
 }
 

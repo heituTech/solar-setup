@@ -305,6 +305,7 @@ async function decideApproval(db, bizType, bizId, action, payload, user) {
 
   const approve = action === 'approve';
   let stage = null;
+  let detail = null;
   if (bizType === 'customer_delete') {
     const result = await projectService.reviewCustomerDeleteRequest(db, id, approve, payload || {}, user);
     stage = result.stage || null;
@@ -319,7 +320,7 @@ async function decideApproval(db, bizType, bizId, action, payload, user) {
     if (approve) await inventoryService.approveIssue(db, id, user);
     else await inventoryService.rejectIssue(db, id, payload || {}, user);
   } else if (bizType === 'lead_claim') {
-    await projectService.reviewLeadClaimRequest(db, id, approve, payload || {}, user);
+    detail = await projectService.reviewLeadClaimRequest(db, id, approve, payload || {}, user);
   } else if (bizType === 'prospect_loss') {
     await prospectService.reviewProspectLoss(db, id, approve, payload || {}, user);
   } else if (bizType === 'structural_quote') {
@@ -334,6 +335,7 @@ async function decideApproval(db, bizType, bizId, action, payload, user) {
     biz_no: meta.biz_no,
     status: approve ? 'approved' : 'rejected',
     stage,
+    detail,
     requested_by: meta.requested_by ? Number(meta.requested_by) : null,
     store_id: meta.store_id ? Number(meta.store_id) : null,
   };

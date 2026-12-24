@@ -1069,7 +1069,7 @@ async function setSaleStatus(db, id, saleStatus, user) {
       before: { sale_status: before.sale_status }, after: { sale_status: next },
     });
   });
-  return { id: Number(id), sale_status: next };
+  return { id: Number(id), sale_status: next, name: before.name, code: before.code };
 }
 
 /**

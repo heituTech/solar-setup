@@ -2,6 +2,7 @@
 
 const { roles } = require('../common/auth');
 const service = require('./service');
+const notificationEvents = require('../notification/events');
 
 const BASE = '/pv/api/erp/sales/product-pricing';
 const guard = roles('admin', 'store_manager');
@@ -22,7 +23,16 @@ function mount(router, app) {
     ctx.body = await service.getPricing(ctx.app.db, ctx.params.productId);
   });
   router.put(`${BASE}/:productId`, app.auth, guard, async (ctx) => {
-    ctx.body = await service.updatePricing(ctx.app.db, ctx.params.productId, bodyOf(ctx), ctx.state.user);
+    const result = await service.updatePricing(ctx.app.db, ctx.params.productId, bodyOf(ctx), ctx.state.user);
+    if (result.price_changed) {
+      await notificationEvents.notifyProductPriceChanged(ctx.app, {
+        product: result,
+        oldPrice: result.previous_sale_price,
+        newPrice: result.sale_price,
+        operator: ctx.state.user,
+      });
+    }
+    ctx.body = result;
   });
 }
 

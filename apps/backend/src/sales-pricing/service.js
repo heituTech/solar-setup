@@ -354,6 +354,7 @@ async function updatePricing(db, productId, body = {}, user = {}) {
       'SELECT * FROM sales_product_pricing WHERE product_id = ? LIMIT 1 FOR UPDATE', [id]
     );
     const config = parsePricingBody(body, pricingRows[0] || {});
+    const previousSalePrice = roundMoney(product.sale_price);
     await conn.query(
       `UPDATE sales_product_pricing
        SET margin_mode = ?, margin_rate = ?, margin_amount = ?, updated_by = ?, updated_by_name = ?
@@ -366,7 +367,12 @@ async function updatePricing(db, productId, body = {}, user = {}) {
       action: 'configure',
       reason: '销售毛利配置变更，自动核算并确认销售价',
     });
-    return { ...result, remark: body.remark ? str(body.remark, { max: 255, field: 'remark' }) : null };
+    return {
+      ...result,
+      previous_sale_price: previousSalePrice,
+      price_changed: Math.abs(Number(result.sale_price || 0) - previousSalePrice) >= 0.01,
+      remark: body.remark ? str(body.remark, { max: 255, field: 'remark' }) : null,
+    };
   });
 }
 

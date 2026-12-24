@@ -7,11 +7,13 @@ const projectService = require('./service');
 const prospectService = require('./prospect-service');
 const commissionService = require('./commission-service');
 const prospectCommissionService = require('./prospect-commission-service');
+const commissionRulePolicyService = require('./commission-rule-policy-service');
 const refundService = require('./refund-service');
 const financeService = require('../finance/service');
 const inventoryService = require('../inventory/service');
 const dashboardService = require('../dashboard/service');
 const notificationService = require('../notification/service');
+const notificationEvents = require('../notification/events');
 
 const storeTeam = roles('store_manager', 'store_clerk');
 const managers = roles('store_manager');
@@ -246,13 +248,13 @@ async function updateLead(ctx) {
     ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
   );
   ctx.body = lead;
-  // 店长把线索分配给店员时通知对应店员
-  if (ctx.state.user.role === 'store_manager' && lead.owner_assigned_clerk_id) {
-    await notificationService.dispatch(ctx.app, {
-      userIds: [lead.owner_assigned_clerk_id],
-      title: '线索已分配给你',
-      content: `店长已将线索「${lead.contact_name}」（${lead.lead_no}）分配给你，请及时跟进。`,
-      type: 'lead', bizType: 'lead', bizId: lead.id,
+  // 线索 Owner 变更（店长/管理员分配）：通知新负责人、线索提供人、创建人等全部干系人
+  if (lead.owner_changed) {
+    await notificationEvents.notifyLeadOwnerChanged(ctx.app, {
+      lead,
+      oldOwnerId: lead.previous_owner_user_id || null,
+      newOwner: { id: lead.owner_user_id, name: lead.owner_user_name },
+      operator: ctx.state.user,
     });
   }
 }
@@ -419,9 +421,44 @@ async function getUserHandoverSummary(ctx) {
 }
 
 async function transferUserOwnership(ctx) {
-  ctx.body = await projectService.transferUserOwnership(
+  const result = await projectService.transferUserOwnership(
     ctx.app.db, ctx.request.body || {}, ctx.state.user
   );
+  // 离职/调岗批量移交：通知移交双方（线索/商机/客户归属批量变更）
+  if (result?.from?.id && result?.to?.id) {
+    const t = result.transferred || {};
+    const counts = `线索 ${t.leads ?? 0} 条、商机 ${t.prospects ?? 0} 个、客户 ${t.customers ?? 0} 个`;
+    await notificationService.dispatch(ctx.app, {
+      userIds: [result.from.id, result.to.id],
+      title: '客户资源批量移交完成',
+      content: `操作人 ${ctx.state.user.name} 已将 ${result.from.name} 名下资源（${counts}）批量移交给 ${result.to.name}，相关线索/商机 Owner 已统一变更，请做好交接。`,
+      type: 'system', bizType: 'user_handover', bizId: result.from.id,
+    });
+  }
+  ctx.body = result;
+}
+
+async function listCommissionPolicies(ctx) {
+  ctx.body = await commissionRulePolicyService.listPolicies(ctx.app.db, ctx.query, ctx.state.user);
+}
+async function createCommissionPolicy(ctx) {
+  ctx.body = await commissionRulePolicyService.createPolicy(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+  ctx.status = 201;
+}
+async function updateCommissionPolicy(ctx) {
+  ctx.body = await commissionRulePolicyService.updatePolicy(
+    ctx.app.db, Number(ctx.params.id), ctx.request.body || {}, ctx.state.user
+  );
+}
+async function deleteCommissionPolicy(ctx) {
+  ctx.body = await commissionRulePolicyService.deletePolicy(ctx.app.db, Number(ctx.params.id), ctx.state.user);
+}
+async function runMonthlyCommissionJob(ctx) {
+  const scheduledJobs = require('../common/scheduled-jobs');
+  ctx.body = await scheduledJobs.runMonthlyCommissionJob(ctx.app, {
+    rule_month: (ctx.request.body || {}).rule_month,
+    triggeredBy: ctx.state.user,
+  });
 }
 
 async function listProspects(ctx) {
@@ -453,6 +490,16 @@ async function updateProspect(ctx) {
       type: 'approval', bizType: 'prospect_loss', bizId: result.loss_request_id,
     });
     ctx.status = 202;
+  }
+  // 商机 Owner 变更：通知新/旧负责人、来源线索提供人、创建人等全部干系人
+  if (result && result.owner_changed) {
+    await notificationEvents.notifyProspectOwnerChanged(ctx.app, {
+      prospect: result,
+      oldOwnerId: result.previous_owner_user_id || null,
+      newOwner: { id: result.owner_user_id, name: result.owner_user_name },
+      operator: ctx.state.user,
+      reason: ctx.request.body?.transfer_reason || '',
+    });
   }
   ctx.body = result;
 }
@@ -1158,6 +1205,14 @@ function mount(router, app) {
   // 提成规则按月配置；店长可仲裁贡献分配，所有调整保留前后快照
   router.get('/pv/api/erp/project/commission-rules', app.auth, storeTeam, getCommissionRule);
   router.put('/pv/api/erp/project/commission-rules', app.auth, roles('admin'), putCommissionRule);
+
+  // 提成规则策略（长期/临时优先级、启停）：店长/店员仅查看本门店，维护仅管理员
+  router.get('/pv/api/erp/project/commission-rule-policies', app.auth, storeTeam, listCommissionPolicies);
+  router.post('/pv/api/erp/project/commission-rule-policies', app.auth, roles('admin'), createCommissionPolicy);
+  router.patch('/pv/api/erp/project/commission-rule-policies/:id', app.auth, roles('admin'), updateCommissionPolicy);
+  router.delete('/pv/api/erp/project/commission-rule-policies/:id', app.auth, roles('admin'), deleteCommissionPolicy);
+  // 手动触发月度提成结算+账单通知（定时任务每月最后一天 23:59 自动执行；管理员可补跑）
+  router.post('/pv/api/erp/project/commission-jobs/run-monthly', app.auth, roles('admin'), runMonthlyCommissionJob);
   router.get('/pv/api/erp/project/commissions', app.auth, storeTeam, listCommissionRecords);
   router.post('/pv/api/erp/project/commissions/:id/adjust', app.auth, managers, adjustCommission);
   router.get('/pv/api/erp/project/commissions/:id/adjustments', app.auth, storeTeam, listCommissionAdjustments);

@@ -259,7 +259,19 @@ async function reassignOwner(db, user, body = {}) {
       after: { owner_user_id: newOwnerId, owner_user_name: newOwner.name },
     });
 
-    return { ok: true, entity_type, entity_id, new_owner_id: newOwnerId, new_owner_name: newOwner.name };
+    return {
+      ok: true, entity_type, entity_id,
+      new_owner_id: newOwnerId, new_owner_name: newOwner.name,
+      old_owner_id: before.owner_user_id ? Number(before.owner_user_id) : null,
+      old_owner_name: before.owner_user_name || null,
+      store_id: Number(before.store_id),
+      label: entity_type === 'lead' ? (before.contact_name || before.lead_no || `#${entityId}`) : (before.name || before.prospect_no || `#${entityId}`),
+      biz_no: entity_type === 'lead' ? before.lead_no : before.prospect_no,
+      lead_id: entity_type === 'prospect' ? (before.lead_id || null) : null,
+      provider_user_id: entity_type === 'lead' ? (before.provider_user_id || null) : null,
+      created_by: before.created_by || null,
+      status: before.status || null,
+    };
   });
 }
 

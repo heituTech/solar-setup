@@ -53,9 +53,17 @@ module.exports = (app) => {
     };
     runReminders();
     app.surveyAppointmentReminderTimer = setInterval(runReminders, 60 * 60 * 1000);
+
+    // 系统定时任务：通知每日清理、月末月度提成批量结算+账单通知（内部幂等+执行日志+失败告警）
+    const scheduledJobs = require('./src/common/scheduled-jobs');
+    app.scheduledJobsTimer = scheduledJobs.startScheduledJobs(app);
   });
 
   app.beforeClose(async () => {
     if (app.surveyAppointmentReminderTimer) clearInterval(app.surveyAppointmentReminderTimer);
+    if (app.scheduledJobsTimer) {
+      const scheduledJobs = require('./src/common/scheduled-jobs');
+      scheduledJobs.stopScheduledJobs();
+    }
   });
 };

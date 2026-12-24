@@ -5,6 +5,7 @@ import { get, post, put } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
+import CommissionRulePoliciesPanel from './CommissionRulePoliciesPanel.vue';
 
 const auth = useAuthStore();
 const now = new Date();
@@ -480,6 +481,10 @@ async function openDetail(row) {
             </template>
           </el-table-column>
         </ScrollTable>
+      </el-tab-pane>
+
+      <el-tab-pane :label="$t('历史提成规则')" name="policies" lazy>
+        <CommissionRulePoliciesPanel :stores="stores" />
       </el-tab-pane>
     </el-tabs>
 

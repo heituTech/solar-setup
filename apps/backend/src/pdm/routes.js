@@ -7,6 +7,7 @@ const { notFound } = require('../common/http');
 const { buildPackagePdfFile } = require('./package-pdf');
 const service = require('./service');
 const parameters = require('./parameters');
+const notificationEvents = require('../notification/events');
 
 // 非管理员隐藏成本相关字段：cost_price / component_cost_price / bom_cost / margin / cost
 // margin 与 bom_cost 可反推出进价，随成本一并隐藏；components 与分页 items 递归处理
@@ -102,12 +103,20 @@ async function setStatus(ctx) {
 
 async function setSaleStatus(ctx) {
   const body = ctx.request.body || {};
-  ctx.body = await service.setSaleStatus(ctx.app.db, ctx.params.id, body.sale_status, ctx.state.user);
+  const result = await service.setSaleStatus(ctx.app.db, ctx.params.id, body.sale_status, ctx.state.user);
+  await notificationEvents.notifyProductSaleStatus(ctx.app, {
+    product: result, saleStatus: result.sale_status, operator: ctx.state.user,
+  });
+  ctx.body = result;
 }
 
 async function batchSetSaleStatus(ctx) {
   const body = ctx.request.body || {};
-  ctx.body = await service.batchSetSaleStatus(ctx.app.db, body, ctx.state.user);
+  const result = await service.batchSetSaleStatus(ctx.app.db, body, ctx.state.user);
+  await notificationEvents.notifyProductBatchSaleStatus(ctx.app, {
+    saleStatus: result.sale_status, affected: result.affected, scope: result.scope, operator: ctx.state.user,
+  });
+  ctx.body = result;
 }
 
 async function batchSetStatus(ctx) {

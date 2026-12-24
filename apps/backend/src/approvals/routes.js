@@ -3,6 +3,7 @@
 const { roles } = require('../common/auth');
 const service = require('./service');
 const notificationService = require('../notification/service');
+const notificationEvents = require('../notification/events');
 
 const BIZ_LABELS = {
   customer_delete: '客户删除申请',
@@ -35,6 +36,21 @@ async function decide(ctx, action) {
       type: 'approval',
       bizType: result.biz_type,
       bizId: result.biz_id,
+    });
+  }
+  // 线索认领审批通过 = 线索 Owner 变更：额外通知新负责人之外的干系人（提供人/创建人）
+  if (action === 'approve' && result.biz_type === 'lead_claim' && result.detail?.lead_id) {
+    const d = result.detail;
+    await notificationEvents.notifyLeadOwnerChanged(ctx.app, {
+      lead: {
+        id: d.lead_id, lead_no: d.lead_no, contact_name: d.contact_name, store_id: d.store_id,
+        provider_user_id: d.provider_user_id, created_by: d.created_by,
+        owner_user_id: d.owner_user_id, owner_user_name: d.owner_user_name, status: 'assigned',
+      },
+      oldOwnerId: null,
+      newOwner: { id: d.requested_by, name: d.requested_by_name },
+      operator: ctx.state.user,
+      reason: '线索认领审批通过',
     });
   }
   ctx.body = result;

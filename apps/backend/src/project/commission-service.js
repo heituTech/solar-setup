@@ -32,7 +32,17 @@ async function ruleFor(db, storeId, ruleMonth = currentMonth()) {
     'SELECT * FROM commission_rules WHERE store_id = ? AND rule_month = ? LIMIT 1',
     [storeId, ruleMonth]
   );
-  return rows.length ? rows[0] : { store_id: storeId, rule_month: ruleMonth, ...DEFAULT_RULE };
+  const base = rows.length ? rows[0] : { store_id: storeId, rule_month: ruleMonth, ...DEFAULT_RULE };
+  // 提成规则策略（长期/临时优先级）覆盖月度规则：生效中的临时规则优先，过期回退长期规则。
+  // 策略模块异常不得影响订单确认/结算主流程。
+  try {
+    const policyService = require('./commission-rule-policy-service');
+    const overrides = await policyService.resolvePolicyOverrides(db, storeId, ruleMonth);
+    if (overrides) return { ...base, ...overrides };
+  } catch {
+    // 策略表未迁移或查询异常时回退月度规则/默认规则，不阻断计提
+  }
+  return base;
 }
 
 async function ruleStore(db, user, requestedStoreId) {

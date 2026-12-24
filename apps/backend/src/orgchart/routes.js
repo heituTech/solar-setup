@@ -2,6 +2,7 @@
 
 const { roles } = require('../common/auth');
 const service = require('./service');
+const notificationEvents = require('../notification/events');
 
 async function orgChart(ctx) {
   ctx.body = await service.orgChart(ctx.app.db, ctx.state.user);
@@ -12,8 +13,32 @@ async function salesOverview(ctx) {
 }
 
 async function reassignOwner(ctx) {
-  ctx.body = await service.reassignOwner(ctx.app.db, ctx.state.user, ctx.request.body || {});
+  const result = await service.reassignOwner(ctx.app.db, ctx.state.user, ctx.request.body || {});
   ctx.status = 200;
+  ctx.body = result;
+  // 任务树拖拽改派线索/商机 Owner：通知全部干系人
+  if (result && result.ok) {
+    const operator = ctx.state.user;
+    if (result.entity_type === 'lead') {
+      await notificationEvents.notifyLeadOwnerChanged(ctx.app, {
+        lead: result,
+        oldOwnerId: result.old_owner_id,
+        oldOwnerName: result.old_owner_name,
+        newOwner: { id: result.new_owner_id, name: result.new_owner_name },
+        operator,
+        reason: '任务树拖拽改派',
+      });
+    } else if (result.entity_type === 'prospect') {
+      await notificationEvents.notifyProspectOwnerChanged(ctx.app, {
+        prospect: result,
+        oldOwnerId: result.old_owner_id,
+        oldOwnerName: result.old_owner_name,
+        newOwner: { id: result.new_owner_id, name: result.new_owner_name },
+        operator,
+        reason: '任务树拖拽改派',
+      });
+    }
+  }
 }
 
 async function updateCrossLinks(ctx) {

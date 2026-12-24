@@ -125,4 +125,14 @@ async function markAllRead(app, user) {
   return { updated: result.affectedRows };
 }
 
-module.exports = { dispatch, list, unreadCount, markRead, markAllRead, resolveUserIds };
+/** 定时清理：物理删除创建时间超过 retentionDays 天的全部历史通知（默认 30 天）。 */
+async function deleteExpired(app, retentionDays = 30) {
+  const days = Math.max(1, Number(retentionDays) || 30);
+  const [result] = await app.db.query(
+    `DELETE FROM notifications WHERE created_at < DATE_SUB(NOW(), INTERVAL ? DAY)`,
+    [days]
+  );
+  return { deleted: Number(result.affectedRows) || 0, retention_days: days };
+}
+
+module.exports = { dispatch, list, unreadCount, markRead, markAllRead, deleteExpired, resolveUserIds };

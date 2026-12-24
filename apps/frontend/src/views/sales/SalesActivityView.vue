@@ -197,14 +197,15 @@ function render() {
     maxX = Math.max(maxX, node.x);
     maxY = Math.max(maxY, node.y);
   });
-  const contentW = maxY + 390;
+  const hasVisibleLeaves = root.descendants().some((d) => d.data.kind === 'leaf');
+  const contentW = maxY + (hasVisibleLeaves ? 390 : 150);
   const contentH = Math.max(1, maxX - minX + 40);
   const narrow = width <= 480;
   const fitScale = Math.min(1, (width - 16) / contentW, (height - 16) / contentH);
-  // 窄屏全量适配会让文字过小：保底可读缩放并从左上开始，允许横向拖拽 / 双指缩放查看
-  const scale = narrow ? Math.max(fitScale, 0.7) : fitScale;
-  const tx = narrow ? 8 : (width - contentW * scale) / 2;
-  const ty = narrow ? 12 : (height - contentH * scale) / 2;
+  // 窄屏：折叠态完整居中展示；展开叶子后全量适配过小，保底缩放并从左上开始，允许拖拽 / 双指平移
+  const scale = narrow && hasVisibleLeaves ? Math.max(fitScale, 0.5) : fitScale;
+  const tx = narrow ? Math.max(8, (width - contentW * scale) / 2) : (width - contentW * scale) / 2;
+  const ty = narrow ? Math.max(12, (height - contentH * scale) / 2) : (height - contentH * scale) / 2;
   const fitTransform = zoomIdentity
     .translate(tx, ty)
     .scale(scale);

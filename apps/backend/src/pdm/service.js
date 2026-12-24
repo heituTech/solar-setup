@@ -1102,6 +1102,44 @@ async function batchSetSaleStatus(db, body = {}, user = {}) {
   });
 }
 
+/**
+ * 批量维护启用状态：按供应商维度或品牌维度，对物料产品批量启用/停用。
+ * 归属产品管理模块。
+ */
+async function batchSetStatus(db, body = {}, user = {}) {
+  const next = str(body.status, { max: 20 }) || '';
+  if (!STATUS_ENUM.includes(next)) badRequest('invalid_status');
+  const supplierId = body.supplier_id === undefined || body.supplier_id === null || body.supplier_id === ''
+    ? null : Number(body.supplier_id);
+  const brand = body.brand === undefined || body.brand === null ? '' : String(body.brand).trim();
+  if (supplierId !== null && (!Number.isInteger(supplierId) || supplierId < 1)) badRequest('invalid_supplier_id');
+  if (!supplierId && !brand) badRequest('batch_scope_required');
+  const where = ["p.product_type = 'material'", 'p.status <> ?'];
+  const params = [next];
+  if (supplierId) { where.push('p.supplier_id = ?'); params.push(supplierId); }
+  if (brand) { where.push('p.brand = ?'); params.push(brand); }
+  const actor = { id: user && user.id, name: user && user.name };
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      `SELECT p.id FROM products p WHERE ${where.join(' AND ')}`, params
+    );
+    if (!rows.length) return { status: next, affected: 0, scope: { supplier_id: supplierId, brand: brand || null } };
+    const ids = rows.map((row) => Number(row.id));
+    await conn.query('UPDATE products SET status = ? WHERE id IN (?)', [next, ids]);
+    await record(conn, {
+      module: 'pdm',
+      entity: 'product',
+      entityId: ids[0],
+      action: next === 'active' ? 'batch_activate' : 'batch_deactivate',
+      actor,
+      before: { status: next === 'active' ? 'inactive' : 'active' },
+      after: { status: next },
+      remark: `批量${next === 'active' ? '启用' : '停用'} ${ids.length} 个产品；维度：${supplierId ? `供应商#${supplierId}` : ''}${supplierId && brand ? ' + ' : ''}${brand ? `品牌 ${brand}` : ''}`,
+    });
+    return { status: next, affected: ids.length, scope: { supplier_id: supplierId, brand: brand || null } };
+  });
+}
+
 // 产品删除阻断：按引用来源归类，并补充可供管理员定位业务数据的摘要信息
 const PRODUCT_DELETE_BLOCKER_KINDS = {
   'stocks.product_id': 'stock',
@@ -2219,7 +2257,7 @@ async function deleteServicePackage(db, id, user) {
 
 module.exports = {
   listProducts, getProduct, createProduct, updateProduct,
-  saveBom, saveCombination, setStatus, setSaleStatus, batchSetSaleStatus, deleteProduct,
+  saveBom, saveCombination, setStatus, setSaleStatus, batchSetSaleStatus, batchSetStatus, deleteProduct,
   listPackages, listCombinations, expandPackage, packageSnapshot,
   requestPublish, reviewPublishRequest, setPackageStatus,
   listServicePackages, getServicePackage, createServicePackage,

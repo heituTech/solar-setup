@@ -25,6 +25,7 @@ test.before(async () => {
 
 test.beforeEach(async () => {
   await db.query("UPDATE products SET sale_status = 'on_sale'");
+  await db.query("UPDATE products SET status = 'active' WHERE code LIKE 'PPRD%'");
   await truncateProcurementTables(db);
 });
 
@@ -68,6 +69,36 @@ test('batchSetSaleStatus 参数校验：非法状态与缺失维度', async () =
   await expectError(pdm.batchSetSaleStatus(db, { sale_status: 'bad', brand: '测牌' }, fx.admin), 'invalid_sale_status', 400);
   await expectError(pdm.batchSetSaleStatus(db, { sale_status: 'on_sale' }, fx.admin), 'batch_scope_required', 400);
   await expectError(pdm.batchSetSaleStatus(db, { sale_status: 'on_sale', supplier_id: 'x' }, fx.admin), 'invalid_supplier_id', 400);
+});
+
+test('batchSetStatus 按品牌维度批量停用且不影响在售状态', async () => {
+  const result = await pdm.batchSetStatus(db, { status: 'inactive', brand: '测牌' }, fx.admin);
+  assert.equal(result.status, 'inactive');
+  assert.equal(result.affected, 4);
+  const [rows] = await db.query("SELECT status, sale_status, COUNT(*) cnt FROM products WHERE brand = '测牌' GROUP BY status, sale_status");
+  assert.deepEqual(rows, [{ status: 'inactive', sale_status: 'on_sale', cnt: 4 }]);
+});
+
+test('batchSetStatus 按供应商维度批量启用且范围精确', async () => {
+  await db.query("UPDATE products SET status = 'inactive' WHERE code LIKE 'PPRD%'");
+  const result = await pdm.batchSetStatus(db, { status: 'active', supplier_id: fx.suppliers.PSUP002 }, fx.admin);
+  assert.equal(result.affected, 2);
+  const [onRows] = await db.query("SELECT code FROM products WHERE status = 'active' AND code LIKE 'PPRD%' ORDER BY code");
+  assert.deepEqual(onRows.map((r) => r.code), ['PPRD003', 'PPRD004']);
+});
+
+test('batchSetStatus 幂等与审计', async () => {
+  await pdm.batchSetStatus(db, { status: 'inactive', brand: '测牌' }, fx.admin);
+  const again = await pdm.batchSetStatus(db, { status: 'inactive', brand: '测牌' }, fx.admin);
+  assert.equal(again.affected, 0);
+  const [audit] = await db.query("SELECT action FROM audit_logs WHERE module = 'pdm' AND action = 'batch_deactivate'");
+  assert.equal(audit.length, 1);
+});
+
+test('batchSetStatus 参数校验：非法状态与缺失维度', async () => {
+  await expectError(pdm.batchSetStatus(db, { status: 'on_sale', brand: '测牌' }, fx.admin), 'invalid_status', 400);
+  await expectError(pdm.batchSetStatus(db, { status: 'active' }, fx.admin), 'batch_scope_required', 400);
+  await expectError(pdm.batchSetStatus(db, { status: 'active', supplier_id: 0 }, fx.admin), 'invalid_supplier_id', 400);
 });
 
 test('listPricing 支持分类标签与在售状态筛选（与产品主数据一致）', async () => {

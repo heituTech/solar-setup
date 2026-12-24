@@ -466,23 +466,30 @@ async function toggleSaleStatus(row) {
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
 
-// ---------------- 批量上下架（按供应商 / 品牌维度） ----------------
+// ---------------- 批量操作（上下架 / 启用停用，按供应商或品牌维度） ----------------
 const batchDialog = ref(false);
 const batchSaving = ref(false);
-const batchForm = reactive({ dimension: 'supplier', supplier_id: null, brand: '', sale_status: 'on_sale' });
+// field: sale_status（在售状态，上下架） | status（启用状态）
+const batchForm = reactive({ dimension: 'supplier', supplier_id: null, brand: '', field: 'sale_status', value: 'on_sale' });
 const brandOptions = computed(() => [...new Set((options.value.products || [])
   .map((item) => (item.brand || '').trim()).filter(Boolean))].sort());
+const batchActionLabel = computed(() => {
+  if (batchForm.field === 'status') return batchForm.value === 'active' ? t('启用') : t('停用');
+  return batchForm.value === 'on_sale' ? t('上架') : t('下架');
+});
+const batchDialogTitle = computed(() => t('批量{action}', { action: batchActionLabel.value }));
 
-function openBatchSaleStatus(saleStatus) {
+function openBatch(field, value) {
   batchForm.dimension = 'supplier';
   batchForm.supplier_id = null;
   batchForm.brand = '';
-  batchForm.sale_status = saleStatus;
+  batchForm.field = field;
+  batchForm.value = value;
   batchDialog.value = true;
 }
 
-async function submitBatchSaleStatus() {
-  const payload = { sale_status: batchForm.sale_status };
+async function submitBatch() {
+  const payload = { [batchForm.field]: batchForm.value };
   if (batchForm.dimension === 'supplier') {
     if (!batchForm.supplier_id) return ElMessage.warning(t('请选择供应商'));
     payload.supplier_id = batchForm.supplier_id;
@@ -490,7 +497,7 @@ async function submitBatchSaleStatus() {
     if (!batchForm.brand) return ElMessage.warning(t('请选择品牌'));
     payload.brand = batchForm.brand;
   }
-  const actionLabel = batchForm.sale_status === 'on_sale' ? t('上架') : t('下架');
+  const actionLabel = batchActionLabel.value;
   try {
     await ElMessageBox.confirm(
       t('确认按所选维度批量{action}全部产品？', { action: actionLabel }),
@@ -499,7 +506,10 @@ async function submitBatchSaleStatus() {
   } catch (error) { return undefined; }
   batchSaving.value = true;
   try {
-    const res = await post('/pdm/products/batch-sale-status', payload);
+    const endpoint = batchForm.field === 'status'
+      ? '/pdm/products/batch-status'
+      : '/pdm/products/batch-sale-status';
+    const res = await post(endpoint, payload);
     ElMessage.success(t('批量{action}完成，共影响 {count} 个产品', { action: actionLabel, count: res.affected }));
     batchDialog.value = false;
     await loadProducts();
@@ -1125,8 +1135,10 @@ onMounted(loadOptions);
         <el-button v-else-if="active === 'services'" type="primary" @click="openProductCreate('service')">+ {{ $t('新增服务') }}</el-button>
       </template>
       <template v-if="active === 'products' && canMaintain">
-        <el-button @click="openBatchSaleStatus('on_sale')">{{ $t('批量上架') }}</el-button>
-        <el-button @click="openBatchSaleStatus('off_sale')">{{ $t('批量下架') }}</el-button>
+        <el-button @click="openBatch('sale_status', 'on_sale')">{{ $t('批量上架') }}</el-button>
+        <el-button @click="openBatch('sale_status', 'off_sale')">{{ $t('批量下架') }}</el-button>
+        <el-button @click="openBatch('status', 'active')">{{ $t('批量启用') }}</el-button>
+        <el-button @click="openBatch('status', 'inactive')">{{ $t('批量停用') }}</el-button>
       </template>
     </div>
 
@@ -1138,13 +1150,16 @@ onMounted(loadOptions);
       <el-tab-pane :label="$t('套餐')" name="packages" />
     </el-tabs>
 
-    <!-- 批量上下架：按供应商维度或品牌维度 -->
-    <el-dialog v-model="batchDialog" :title="batchForm.sale_status === 'on_sale' ? $t('批量上架') : $t('批量下架')" width="520px">
+    <!-- 批量操作（上下架 / 启用停用）：按供应商维度或品牌维度 -->
+    <el-dialog v-model="batchDialog" :title="batchDialogTitle" width="520px">
       <el-form label-width="120px">
         <el-form-item :label="$t('操作类型')">
-          <el-tag :type="batchForm.sale_status === 'on_sale' ? 'success' : 'info'">
-            {{ batchForm.sale_status === 'on_sale' ? $t('上架在售') : $t('已下架') }}
+          <el-tag :type="batchForm.value === 'on_sale' || batchForm.value === 'active' ? 'success' : 'info'">
+            {{ batchActionLabel }}
           </el-tag>
+          <span class="muted" style="margin-left:10px">
+            {{ batchForm.field === 'status' ? $t('产品启用状态') : $t('产品在售状态') }}
+          </span>
         </el-form-item>
         <el-form-item :label="$t('批量维度')">
           <el-radio-group v-model="batchForm.dimension">
@@ -1162,11 +1177,11 @@ onMounted(loadOptions);
             <el-option v-for="item in brandOptions" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
-        <div class="muted">{{ $t('批量操作仅影响所选维度下的物料产品在售状态，不影响启用/停用状态与价格。') }}</div>
+        <div class="muted">{{ $t('批量操作仅影响所选维度下的物料产品，不改变价格与库存数据。') }}</div>
       </el-form>
       <template #footer>
         <el-button @click="batchDialog = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" :loading="batchSaving" @click="submitBatchSaleStatus">{{ $t('确认执行') }}</el-button>
+        <el-button type="primary" :loading="batchSaving" @click="submitBatch">{{ $t('确认执行') }}</el-button>
       </template>
     </el-dialog>
 

@@ -106,34 +106,28 @@ function stageBlockers(bundle) {
     survey: [
       !(appointment && appointment.status === 'confirmed') && 'survey_appointment_not_confirmed',
       !bundle.survey && 'survey_not_submitted',
-      !compliance && 'compliance_not_checked',
-      compliance && compliance.needs_permission && compliance.permission_status !== 'approved' && 'compliance_permission_pending',
+      // 合规性（产权/土地硬卡/物业许可）已改为销售线下确认 + 节点提醒，不再阻塞勘测提交与阶段流转
       solution && solution.status !== 'confirmed' && 'solution_not_confirmed',
       !(preparation && preparation.schedule_confirmed_at) && 'construction_schedule_not_confirmed',
     ].filter(Boolean),
     quote_contract: [
+      // 项目订单报价审批保留；合同签署与定金确认作为开单/收款主链保留
       !quotes.some((quote) => quote.status === 'approved') && 'quote_not_approved',
       !(contract && contract.status === 'signed') && 'contract_not_signed',
       !payments.deposit && 'deposit_not_confirmed',
     ].filter(Boolean),
     construction: [
       !construction && 'construction_not_started',
-      !(briefing && briefing.status === 'confirmed') && 'safety_briefing_not_confirmed',
-      assemblyList.some((item) => !item.factory_test_passed) && 'factory_test_not_passed',
-      missingChecks.length > 0 && 'commissioning_not_passed',
-      changes.some((row) => row.status === 'pending_customer') && 'change_order_pending',
+      // 安全交底/出厂测试/调试试运行/变更单确认已简化为节点提醒，不再阻塞阶段
       !['constructed', 'accepted', 'grid_connected', 'settled'].includes(status) && 'construction_not_completed',
     ].filter(Boolean),
     acceptance: [
-      !(acceptance && acceptance.result === 'passed') && 'acceptance_not_passed',
-      !(training && training.customer_confirmed_at) && 'customer_training_not_confirmed',
+      // 竣工验收记录与客户培训改为线下完成 + 提醒；工具返还模块尚未上线，阻塞一并移除
       !payments.all && 'full_payment_not_confirmed',
       status !== 'settled' && 'project_not_settled',
-      loans.some((loan) => !loan.returned_at) && 'tools_not_returned',
     ].filter(Boolean),
     aftersales: [
-      followups.length === 0 && 'followups_not_scheduled',
-      followups.some((row) => row.status !== 'done') && 'followups_pending',
+      // 售后回访改为提醒事项，不再作为售后阶段完成的强制阻塞
     ].filter(Boolean),
   };
   return result;

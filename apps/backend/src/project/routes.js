@@ -1187,15 +1187,15 @@ function mount(router, app) {
   router.post('/pv/api/erp/project/projects/:id/compliance',
     app.auth, roles('store_manager', 'store_clerk', 'structural_engineer'), saveComplianceCheck);
 
-  router.get('/pv/api/erp/project/projects/:id/structural-quote', app.auth, roles('store_manager', 'electrical_engineer', 'structural_engineer'), getStructuralQuote);
-  router.put('/pv/api/erp/project/projects/:id/structural-quote', app.auth, roles('structural_engineer'), saveStructuralQuote);
-  router.post('/pv/api/erp/project/projects/:id/structural-quote/submit', app.auth, roles('structural_engineer'), submitStructuralQuote);
+  router.get('/pv/api/erp/project/projects/:id/structural-quote', app.auth, roles('store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'), getStructuralQuote);
+  router.put('/pv/api/erp/project/projects/:id/structural-quote', app.auth, roles('store_manager', 'store_clerk', 'structural_engineer'), saveStructuralQuote);
+  router.post('/pv/api/erp/project/projects/:id/structural-quote/submit', app.auth, roles('store_manager', 'store_clerk', 'structural_engineer'), submitStructuralQuote);
   router.post('/pv/api/erp/project/projects/:id/structural-quote/approve', app.auth, roles('store_manager'), approveStructuralQuote);
   router.post('/pv/api/erp/project/projects/:id/structural-quote/reject', app.auth, roles('store_manager'), rejectStructuralQuote);
 
   router.get('/pv/api/erp/project/projects/:id/electrical-quote', app.auth, roles('store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'), getElectricalQuote);
-  router.put('/pv/api/erp/project/projects/:id/electrical-quote', app.auth, roles('electrical_engineer'), saveElectricalQuote);
-  router.post('/pv/api/erp/project/projects/:id/electrical-quote/submit', app.auth, roles('electrical_engineer'), submitElectricalQuote);
+  router.put('/pv/api/erp/project/projects/:id/electrical-quote', app.auth, roles('store_manager', 'store_clerk', 'electrical_engineer'), saveElectricalQuote);
+  router.post('/pv/api/erp/project/projects/:id/electrical-quote/submit', app.auth, roles('store_manager', 'store_clerk', 'electrical_engineer'), submitElectricalQuote);
   router.post('/pv/api/erp/project/projects/:id/electrical-quote/approve', app.auth, managers, approveElectricalQuote);
   router.post('/pv/api/erp/project/projects/:id/electrical-quote/reject', app.auth, managers, rejectElectricalQuote);
 

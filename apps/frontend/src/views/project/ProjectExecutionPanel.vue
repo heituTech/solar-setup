@@ -76,7 +76,10 @@ const GROUPS = [
 const electricalForm = reactive({ labor: [], purchased_material: [], inventory_material: [], remark: '' });
 const canEditElectrical = computed(() => {
   if (!['created', 'surveying', 'surveyed', 'quoted'].includes(project.value.status)) return false;
-  return auth.role === 'admin' || (auth.role === 'electrical_engineer' && isAssigned('electrical'));
+  if (auth.role === 'admin') return true;
+  // 销售代录：同店店长/店员可代为录入与提交电气辅材报价（审批仍仅店长）
+  if (['store_manager', 'store_clerk'].includes(auth.role)) return true;
+  return auth.role === 'electrical_engineer' && isAssigned('electrical');
 });
 const electricalStatusType = computed(() => ({ draft: 'info', pending: 'warning', approved: 'success', rejected: 'danger' }[electricalQuote.value?.status] || 'info'));
 function syncElectrical() {
@@ -368,9 +371,9 @@ watch(() => props.detail, () => {
 
 <template>
   <el-tabs type="card">
-    <el-tab-pane :label="$t('电气工程报价')" name="electrical">
+    <el-tab-pane :label="$t('电气辅材报价')" name="electrical">
       <el-alert type="info" :closable="false" show-icon class="mb12"
-        :title="$t('电气工程师录入完整 BOM 与人天报价，店长审批后自动并入方案报价。')" />
+        :title="$t('电气工程师负责提交电气辅材类报价（完整 BOM 与人天）；工程师可委托项目销售人员代为录入。提交后由店长审批，通过后自动并入项目总报价。')" />
       <div class="page-header">
         <div>
           <el-tag :type="electricalStatusType">{{ $t({ draft: '草稿', pending: '待店长审批', approved: '已通过', rejected: '已驳回' }[electricalQuote?.status] || '草稿') }}</el-tag>

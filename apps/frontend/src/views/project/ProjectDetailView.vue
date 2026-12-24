@@ -28,6 +28,9 @@ const survey = computed(() => detail.value?.survey || null);
 const surveyAppointment = computed(() => detail.value?.survey_appointment || null);
 const solutionConfirmation = computed(() => detail.value?.solution_confirmation || null);
 const structuralQuote = computed(() => detail.value?.structural_quote || null);
+const electricalQuote = computed(() => detail.value?.electrical_quote || null);
+// 三类报价实时汇总（销售主材+售后 / 结构与施工 / 电气辅材），由后端 quote_summary 聚合
+const quoteSummary = computed(() => detail.value?.quote_summary || null);
 const quotes = computed(() => detail.value?.quotes || []);
 const contract = computed(() => detail.value?.contract || null);
 const plans = computed(() => detail.value?.payment_plans || []);
@@ -410,6 +413,8 @@ const structuralForm = reactive({ labor: [], purchased_material: [], inventory_m
 const canEditStructural = computed(() => {
   if (!STRUCTURAL_EDIT_STATUS.includes(project.value.status)) return false;
   if (auth.role === 'admin') return true;
+  // 销售代录：同店店长/店员可代为录入与提交（审批仍仅店长）
+  if (['store_manager', 'store_clerk'].includes(auth.role)) return true;
   if (auth.role !== 'structural_engineer') return false;
   const assigned = assignedEngineers.value.some(
     (item) => item.role_type === 'structural' && Number(item.user_id) === Number(auth.user?.id)
@@ -427,6 +432,17 @@ const structuralStatusLabel = computed(() => {
 const structuralStatusType = computed(() => ({
   draft: 'info', pending: 'warning', approved: 'success', rejected: 'danger',
 }[structuralQuote.value?.status] || 'info'));
+
+// 汇总面板使用的纯状态文案函数（支持任意来源报价行，不依赖当前已加载报价对象）
+function quoteStatusLabelText(status) {
+  return t({ draft: '草稿', pending: '待审批', approved: '已通过', rejected: '已驳回' }[status] || '草稿');
+}
+function structuralStatusLabelText(status) {
+  return t({ draft: '草稿', pending: '待店长审批', submitted: '待店长审批', approved: '已通过', rejected: '已驳回' }[status] || '草稿');
+}
+function electricalStatusLabelText(status) {
+  return t({ draft: '草稿', pending: '待店长审批', submitted: '待店长审批', approved: '已通过', rejected: '已驳回' }[status] || '草稿');
+}
 
 function syncStructuralForm() {
   const items = structuralQuote.value?.items || [];
@@ -990,6 +1006,8 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
         <el-tab-pane :label="$t('勘测')" name="survey">
           <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
             :title="$t('工程师录入现场勘测信息并上传照片，提交后进入方案报价环节。')" />
+          <el-alert type="warning" :closable="false" show-icon style="margin-bottom:12px"
+            :title="$t('合规性（含是否存在土地硬卡、场地/屋顶产权、物业或业主书面许可等）由销售人员在线下自行与客户确认；系统不再做合规校验、录入或审批拦截，请确认无硬性障碍后再推进。')" />
           <el-card shadow="never" style="margin-bottom:16px">
             <template #header>{{ $t('需求确认单与电话初筛') }}</template>
             <el-alert type="warning" :closable="false" show-icon style="margin-bottom:12px"
@@ -1044,21 +1062,11 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
             </el-form>
           </el-card>
           <el-card shadow="never" style="margin-bottom:16px">
-            <template #header>{{ $t('合规核查（产权与许可）') }}</template>
-            <el-form label-position="top">
-              <el-row :gutter="12">
-                <el-col :xs="24" :sm="8"><el-form-item :label="$t('产权归属')"><el-select v-model="complianceForm.ownership_type" style="width:100%"><el-option :label="$t('业主自有')" value="owner" /><el-option :label="$t('物业共有')" value="property" /><el-option :label="$t('第三方产权')" value="third_party" /><el-option :label="$t('待确认')" value="unknown" /></el-select></el-form-item></el-col>
-                <el-col :xs="24" :sm="6"><el-form-item :label="$t('需物业/业主书面许可')"><el-switch v-model="complianceForm.needs_permission" /></el-form-item></el-col>
-                <el-col :xs="24" :sm="10"><el-form-item :label="$t('许可状态')"><el-select v-model="complianceForm.permission_status" style="width:100%"><el-option :label="$t('无需许可')" value="none" /><el-option :label="$t('待取得')" value="pending" /><el-option :label="$t('已取得')" value="approved" /></el-select></el-form-item></el-col>
-              </el-row>
-              <el-form-item :label="$t('许可文件')">
-                <FileUploader biz-type="project" :biz-id="id" accept="image/*,application/pdf" :button-text="$t('上传许可文件')" @uploaded="onComplianceFile" />
-                <a v-if="complianceForm.permission_file_id" :href="fileUrl(complianceForm.permission_file_id)" target="_blank" style="margin-left:8px">{{ $t('查看') }}</a>
-              </el-form-item>
-              <el-form-item :label="$t('核查备注')"><el-input v-model="complianceForm.note" /></el-form-item>
-              <el-button type="primary" size="small" @click="saveCompliance">{{ $t('保存合规核查') }}</el-button>
-              <span class="muted" style="margin-left:8px">{{ $t('勘测提交前必须完成合规留档。') }}</span>
-            </el-form>
+            <template #header>{{ $t('合规事项线下确认（系统提醒）') }}</template>
+            <el-alert type="warning" :closable="false" show-icon
+              :title="$t('合规性事项由销售人员自行与客户线下确认，系统不再做合规录入、留档或审批拦截。')"
+              :description="$t('请在勘测/签约前完成线下核实，包括但不限于：是否存在土地硬卡（如建设用地/农用地/租赁地性质、耕地或生态红线等限制）、屋顶/场地产权归属、物业或业主书面许可、并网与用电合规要求等；确认无硬性障碍后再推进开单与施工。')" />
+            <div class="muted" style="margin-top:8px">{{ $t('如项目此前已填写过合规记录，可在「审计日志」中查看历史留档。') }}</div>
           </el-card>
           <el-card shadow="never" style="margin-bottom:16px">
             <template #header>{{ $t('勘测预约与到场') }}</template>
@@ -1178,10 +1186,10 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
           </el-form>
         </el-tab-pane>
 
-        <el-tab-pane v-if="['admin', 'store_manager', 'electrical_engineer', 'structural_engineer'].includes(auth.role)"
-          :label="$t('结构工程报价')" name="structural">
+        <el-tab-pane v-if="['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'].includes(auth.role)"
+          :label="$t('结构与施工报价')" name="structural">
           <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-            :title="$t('结构工程师录入建造人工、外购材料与库存材料，提交店长审批；审批通过后自动并入方案报价。店长仅审批，不可修改。')" />
+            :title="$t('结构工程师负责提交施工及结构材料类报价（建造人工、外购结构材料、库存材料）；工程师可委托项目销售人员代为录入。提交后由店长审批，通过后自动并入项目总报价。')" />
           <div class="page-header" style="margin:0 0 10px">
             <div>
               <template v-if="structuralQuote">
@@ -1268,7 +1276,49 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
           </el-form>
         </el-tab-pane>
 
-        <el-tab-pane :label="$t('方案报价')" name="quote">
+        <el-tab-pane :label="$t('项目总报价')" name="quote">
+          <el-card shadow="never" class="quote-summary-card">
+            <template #header>
+              <div class="quote-summary-head">
+                <span>{{ $t('项目总报价汇总（三类报价自动整合）') }}</span>
+                <strong class="quote-summary-total">{{ money(quoteSummary?.combined_amount || 0) }}</strong>
+              </div>
+            </template>
+            <el-row :gutter="12">
+              <el-col :xs="24" :sm="8">
+                <div class="quote-summary-item">
+                  <div class="qs-title">{{ $t('销售报价：三大主材 + 售后服务') }}</div>
+                  <div class="qs-amount">{{ money(quoteSummary?.sales_main?.amount || 0) }}</div>
+                  <el-tag size="small" :type="quoteSummary?.sales_main?.status === 'approved' ? 'success' : 'info'">
+                    {{ quoteSummary?.sales_main ? quoteStatusLabelText(quoteSummary.sales_main.status) : $t('未提交') }}
+                  </el-tag>
+                  <div class="muted qs-hint">{{ $t('销售人员负责录入（光伏组件/逆变器/电池等主材及售后服务）') }}</div>
+                </div>
+              </el-col>
+              <el-col :xs="24" :sm="8">
+                <div class="quote-summary-item">
+                  <div class="qs-title">{{ $t('结构与施工报价') }}</div>
+                  <div class="qs-amount">{{ money(quoteSummary?.structural?.amount || 0) }}</div>
+                  <el-tag size="small" :type="quoteSummary?.structural?.status === 'approved' ? 'success' : 'info'">
+                    {{ quoteSummary?.structural ? structuralStatusLabelText(quoteSummary.structural.status) : $t('未提交') }}
+                  </el-tag>
+                  <div class="muted qs-hint">{{ $t('结构工程师负责，可委托销售代录') }}</div>
+                </div>
+              </el-col>
+              <el-col :xs="24" :sm="8">
+                <div class="quote-summary-item">
+                  <div class="qs-title">{{ $t('电气辅材报价') }}</div>
+                  <div class="qs-amount">{{ money(quoteSummary?.electrical?.amount || 0) }}</div>
+                  <el-tag size="small" :type="quoteSummary?.electrical?.status === 'approved' ? 'success' : 'info'">
+                    {{ quoteSummary?.electrical ? electricalStatusLabelText(quoteSummary.electrical.status) : $t('未提交') }}
+                  </el-tag>
+                  <div class="muted qs-hint">{{ $t('电气工程师负责，可委托销售代录') }}</div>
+                </div>
+              </el-col>
+            </el-row>
+            <el-alert type="info" :closable="false" show-icon style="margin-top:10px"
+              :title="$t('三类报价分别提交、店长审批通过后自动并入统一项目总报价单；此处实时汇总各来源报价金额，最终以审批通过的方案报价与合同为准。')" />
+          </el-card>
           <el-card v-if="solutionConfirmation" shadow="never" style="margin-bottom:14px">
             <template #header>{{ $t('勘测后方案推荐与客户确认') }}</template>
             <el-alert type="info" :closable="false" show-icon style="margin-bottom:10px"
@@ -1782,6 +1832,12 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
 </template>
 
 <style scoped>
+.quote-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.quote-summary-total { font-size: 22px; color: var(--el-color-primary); }
+.quote-summary-item { height: 100%; padding: 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; background: var(--el-fill-color-lighter); display: flex; flex-direction: column; gap: 6px; }
+.qs-title { font-size: 13px; font-weight: 600; color: #303133; }
+.qs-amount { font-size: 18px; font-weight: 700; color: #303133; }
+.qs-hint { font-size: 12px; line-height: 1.5; }
 .stage-track { display: flex; align-items: stretch; overflow-x: auto; padding-bottom: 4px; }
 .stage-block { display: flex; align-items: center; }
 .stage-item { display: flex; gap: 8px; min-width: 168px; max-width: 240px; padding: 10px 12px; border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-fill-color-lighter); }

@@ -2691,6 +2691,41 @@ async function getProjectBundle(db, id, user) {
   const [stageRows] = await db.query(
     'SELECT * FROM project_stage_controls WHERE project_id = ? ORDER BY id', [id]
   );
+  // 三类报价实时汇总：销售主材+售后（销售自建主报价，排除工程师审批合并生成的报价行，避免重复计算）
+  const [salesQuoteRows] = await db.query(
+    `SELECT q.id, q.quote_no, q.version, q.status, q.total_amount, q.final_amount, q.created_at
+     FROM quotes q
+     WHERE q.project_id = ?
+       AND q.id NOT IN (
+         SELECT merged_quote_id FROM structural_quotes
+         WHERE project_id = ? AND merged_quote_id IS NOT NULL
+         UNION
+         SELECT merged_quote_id FROM electrical_quotes
+         WHERE project_id = ? AND merged_quote_id IS NOT NULL
+       )
+     ORDER BY q.version DESC, q.id DESC LIMIT 1`,
+    [id, id, id]
+  );
+  const salesQuoteSummary = salesQuoteRows[0] || null;
+  const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+  const quoteSummary = {
+    sales_main: salesQuoteSummary
+      ? { ...salesQuoteSummary, amount: round2(salesQuoteSummary.final_amount || salesQuoteSummary.total_amount) }
+      : null,
+    structural: structuralQuote
+      ? { id: structuralQuote.id, status: structuralQuote.status, version: structuralQuote.version, amount: round2(structuralQuote.total_amount) }
+      : null,
+    electrical: electricalQuote
+      ? { id: electricalQuote.id, status: electricalQuote.status, version: electricalQuote.version, amount: round2(electricalQuote.total_amount) }
+      : null,
+    // 三类来源报价金额直接相加（各自由不同角色独立录入，不存在交叉合并行）
+    combined_amount: round2(
+      (salesQuoteSummary ? Number(salesQuoteSummary.final_amount || salesQuoteSummary.total_amount) : 0)
+      + (structuralQuote ? Number(structuralQuote.total_amount) : 0)
+      + (electricalQuote ? Number(electricalQuote.total_amount) : 0)
+    ),
+    currency: 'USD',
+  };
   const bundle = {
     project,
     customer: customers[0] || null,
@@ -2702,6 +2737,7 @@ async function getProjectBundle(db, id, user) {
     solution_confirmation: solutions[0] || null,
     structural_quote: structuralQuote,
     electrical_quote: electricalQuote,
+    quote_summary: quoteSummary,
     quotes,
     project_packages: projectPackages.map((row) => projectPackageView(row, user)),
     contract: contracts[0] || null,
@@ -3463,8 +3499,7 @@ async function submitSurvey(db, projectId, user) {
       || Number(project.surveyor_id) === Number(user.id);
     if (!assigned) fail('surveyor_forbidden', 403);
   }
-  // 勘测提交前必须完成产权/物业许可合规留档
-  await assertComplianceChecked(db, projectId);
+  // 合规性（产权/土地硬卡/物业许可）已改为销售线下确认 + 节点提醒，勘测提交不再强制合规留档/许可审批
   return withTransaction(db, async (conn) => {
     const [rows] = await conn.query('SELECT * FROM surveys WHERE project_id = ? LIMIT 1', [projectId]);
     if (!rows.length) badRequest('survey_required');
@@ -3714,6 +3749,8 @@ function normalizeStructuralItem(item, index) {
 
 function assertStructuralEditor(project, user) {
   if (user.role === 'admin') return;
+  // 销售代录：同店店长/店员可代为录入与提交结构/施工报价（审批仍仅店长），门店数据范围由 getProject 校验
+  if (['store_manager', 'store_clerk'].includes(user.role)) return;
   const assigned = (project.engineers || []).some(
     (item) => Number(item.user_id) === Number(user.id) && item.role_type === 'structural'
   );
@@ -3992,6 +4029,8 @@ async function reviewStructuralQuote(db, projectId, approve, payload, user) {
 // ---------------------------------------------------------------------------
 function assertElectricalEditor(project, user) {
   if (user.role === 'admin') return;
+  // 销售代录：同店店长/店员可代为录入与提交电气辅材报价（审批仍仅店长）
+  if (['store_manager', 'store_clerk'].includes(user.role)) return;
   const assigned = (project.engineers || []).some(
     (item) => Number(item.user_id) === Number(user.id) && item.role_type === 'electrical'
   );
@@ -4478,11 +4517,7 @@ async function startConstruction(db, projectId, payload, user) {
     || Number(preparations[0].captain_confirmed_by) !== Number(project.captain_user_id)) {
     fail('construction_preparation_confirmation_required', 409);
   }
-  // 高空作业与用电安全交底必须留档确认后才允许正式开工
-  const [briefings] = await db.query(
-    'SELECT * FROM project_safety_briefings WHERE project_id = ? LIMIT 1', [projectId]
-  );
-  if (!briefings.length || briefings[0].status !== 'confirmed') fail('safety_briefing_required', 409);
+  // 安全交底已简化为节点提醒（线下完成即可），不再作为正式开工的系统硬门禁；交底记录功能保留
   const { captainId, captainName, crewId } = await resolveConstructionCaptain(db, {
     captain_user_id: project.captain_user_id, crew_id: project.crew_id,
   }, project);
@@ -4538,13 +4573,7 @@ async function completeConstruction(db, projectId, payload, user) {
   const project = await getProject(db, projectId, user);
   assertStatus(project, [STATUS.CONSTRUCTING]);
   if (isCaptain(user) && Number(project.captain_user_id) !== Number(user.id)) fail('captain_forbidden', 403);
-  // 现场变更未取得客户书面确认前不允许报完工
-  const [pendingChanges] = await db.query(
-    "SELECT id FROM project_change_orders WHERE project_id = ? AND status = 'pending_customer'", [projectId]
-  );
-  if (pendingChanges.length) {
-    fail('change_order_confirmation_required', 409, { pending: pendingChanges.length });
-  }
+  // 现场变更单的客户确认已简化为节点提醒：存在待确认变更时仍可报完工，由销售/队长线下跟进；变更单确认流程保留
   return withTransaction(db, async (conn) => {
     await conn.query(
       "UPDATE constructions SET status = 'completed', progress = 100, end_date = ? WHERE project_id = ?",
@@ -5237,18 +5266,8 @@ async function createAcceptance(db, projectId, payload, user) {
   if (result === 'passed') {
     if (!checklist.length || checklist.some((item) => !item.passed)) badRequest('acceptance_checklist_not_passed');
     if (!signatureFileId) badRequest('acceptance_customer_signature_required');
-    // 先检测后签字：现场接线、逆变器、电池三类调试必须全部合格
-    const [checks] = await db.query(
-      'SELECT check_type, result FROM project_commissioning_checks WHERE project_id = ?', [projectId]
-    );
-    const passedTypes = new Set(checks.filter((row) => row.result === 'passed').map((row) => row.check_type));
-    const missing = ['wiring', 'inverter', 'battery', 'anti_backflow'].filter((type) => !passedTypes.has(type));
-    if (missing.length) fail('commissioning_passed_required', 409, { missing });
-    // 所有已登记的电气装配项（配电箱、汇流箱、控制柜等）出厂测试合格才允许验收
-    const [pendingAssemblies] = await db.query(
-      'SELECT COUNT(*) AS total FROM project_assembly_tasks WHERE project_id = ? AND factory_test_passed = 0', [projectId]
-    );
-    if (Number(pendingAssemblies[0].total) > 0) fail('factory_test_required', 409);
+    // 调试试运行（接线/逆变器/电池/防逆流）与装配项出厂测试已简化为节点提醒，
+    // 由施工/电气人员线下确认；系统不再作为验收提交的跨模块硬门禁。记录与测试数据仍保留可追溯。
   }
 
   return withTransaction(db, async (conn) => {
@@ -5305,12 +5324,7 @@ async function settleProject(db, projectId, payload, user) {
     'SELECT result FROM acceptances WHERE project_id = ? LIMIT 1', [projectId]
   );
   if (!acceptances.length || acceptances[0].result !== 'passed') fail('acceptance_required_for_settlement', 409);
-  const [trainings] = await db.query(
-    'SELECT customer_confirmed_at FROM project_customer_trainings WHERE project_id = ? LIMIT 1', [projectId]
-  );
-  if (!trainings.length || !trainings[0].customer_confirmed_at) {
-    fail('customer_training_confirmation_required', 409);
-  }
+  // 客户培训确认已简化为售后/验收节点提醒，不再作为结清的系统硬门禁；培训记录功能保留
   const gate = await getPaymentGate(db, projectId);
   if (!gate.plans.length) fail('payment_plan_required', 409);
   if (!gate.all_paid) {

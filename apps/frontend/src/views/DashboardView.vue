@@ -27,6 +27,7 @@ const progressStatus = (value) => (Number(value) >= 100 ? 'success' : Number(val
 const cards = computed(() => data.value.cards || []);
 const charts = computed(() => data.value.charts || []);
 const lists = computed(() => data.value.lists || []);
+const cardColumns = computed(() => Math.min(6, Math.max(1, cards.value.length)));
 // PC 端同排面板等宽：图表 4 个时默认 2×2（超宽屏由 CSS 升为 1×4），2/3 个时均分一行；
 // 列表 3 个三列、2 个两列。手机/窄屏由 CSS 统一降为单列。
 const chartColumns = computed(() => Math.min(4, Math.max(1, charts.value.length)));
@@ -93,7 +94,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div class="cards">
+    <div class="cards" :class="`cards-grid--c${cardColumns}`">
       <el-card v-for="item in cards" :key="item.key" shadow="never" :class="`stat-card tone-${item.tone}`">
         <div class="muted">{{ $t(item.label) }}</div>
         <div class="card-value">{{ formatValue(item.value, item.format) }}</div>
@@ -253,6 +254,17 @@ onMounted(async () => {
 .stat-card.tone-danger { border-left: 3px solid #f56c6c; }
 .stat-card.tone-success { border-left: 3px solid #67c23a; }
 .stat-card.tone-primary { border-left: 3px solid #409eff; }
+
+/* 统计卡按数量成排，避免末行留下不规则空位；窄屏沿用全局两列 */
+@media (min-width: 768px) {
+  .cards.cards-grid--c4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .cards.cards-grid--c5,
+  .cards.cards-grid--c6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (min-width: 1600px) {
+  .cards.cards-grid--c5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .cards.cards-grid--c6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
 
 /* PC 端面板网格：同排卡片等宽、等高，间距统一，保持整洁 */
 .panel-grid {

@@ -6,6 +6,11 @@ import {
 import { get } from '@/api/client';
 import { t } from '@/i18n';
 import { ElMessage } from 'element-plus';
+import {
+  LEAD_STATUS as LEAD_STATUS_MAP,
+  PROSPECT_STATUS as PROSPECT_STATUS_MAP,
+  ORDER_STATUS as ORDER_STATUS_MAP,
+} from '@/utils/format';
 
 const loading = ref(false);
 const data = ref({ clusters: [], totals: {} });
@@ -24,31 +29,16 @@ const leadStatus = ref('');
 const prospectStatus = ref('');
 const orderStatus = ref('');
 
-const LEAD_STATUS = [
-  { value: '', label: '全部' },
-  { value: 'new', label: '新建' },
-  { value: 'claimed', label: '已认领' },
-  { value: 'converted', label: '已转化' },
-];
-const PROSPECT_STATUS = [
-  { value: '', label: '全部' },
-  { value: 'new', label: '新建' },
-  { value: 'following', label: '跟进中' },
-  { value: 'quoted', label: '已报价' },
-  { value: 'won', label: '已成交' },
-  { value: 'lost', label: '已流失' },
-];
-const ORDER_STATUS = [
-  { value: '', label: '全部' },
-  { value: 'draft', label: '草稿' },
-  { value: 'confirmed', label: '已确认' },
-  { value: 'completed', label: '已完成' },
-  { value: 'cancelled', label: '已取消' },
-];
+// 状态选项与系统其他页面保持同一套枚举（见 utils/format.js）
+const toStatusOptions = (map) => [{ value: '', label: '全部' }]
+  .concat(Object.entries(map).map(([value, label]) => ({ value, label })));
+const LEAD_STATUS = toStatusOptions(LEAD_STATUS_MAP);
+const PROSPECT_STATUS = toStatusOptions(PROSPECT_STATUS_MAP);
+const ORDER_STATUS = toStatusOptions(ORDER_STATUS_MAP);
 const STATUS_TEXT = {
-  lead: Object.fromEntries(LEAD_STATUS.map((item) => [item.value, item.label])),
-  prospect: Object.fromEntries(PROSPECT_STATUS.map((item) => [item.value, item.label])),
-  order: Object.fromEntries(ORDER_STATUS.map((item) => [item.value, item.label])),
+  lead: LEAD_STATUS_MAP,
+  prospect: PROSPECT_STATUS_MAP,
+  order: ORDER_STATUS_MAP,
 };
 
 const svgRef = ref(null);
@@ -154,8 +144,17 @@ function textWidth(text) {
   return measureCtx.measureText(text).width;
 }
 
-function fitLabel(label, maxChars = 32) {
-  return label.length > maxChars ? `${label.slice(0, maxChars)}…` : label;
+function fitLabel(label, maxWidth = 320) {
+  if (textWidth(label) <= maxWidth) return label;
+  // 按像素宽度二分截断，避免中英文混排时按字符截断浪费空间
+  let low = 0;
+  let high = label.length;
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    if (textWidth(`${label.slice(0, mid)}…`) <= maxWidth) low = mid;
+    else high = mid - 1;
+  }
+  return `${label.slice(0, low)}…`;
 }
 
 function render() {
@@ -197,7 +196,7 @@ function render() {
     maxX = Math.max(maxX, node.x);
     maxY = Math.max(maxY, node.y);
   });
-  const contentW = maxY + 300;
+  const contentW = maxY + 390;
   const contentH = Math.max(1, maxX - minX + 40);
   const scale = Math.min(1, (width - 16) / contentW, (height - 16) / contentH);
   const fitTransform = zoomIdentity

@@ -6,10 +6,11 @@ const {
   fail, badRequest, notFound, conflict, pageParams, paged, sortClause, str,
 } = require('../common/http');
 const projectService = require('../project/service');
+const prospectService = require('../project/prospect-service');
 const inventoryService = require('../inventory/service');
 const pdmService = require('../pdm/service');
 
-const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote', 'package_publish'];
+const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote', 'package_publish', 'prospect_loss'];
 const APPROVER_ROLES = ['store_manager', 'admin'];
 
 const UNION_SQL = `
@@ -92,6 +93,16 @@ const UNION_SQL = `
   FROM package_publish_requests r
   LEFT JOIN products p ON p.id = r.product_id
   LEFT JOIN stores s ON s.id = r.store_id
+  UNION ALL
+  SELECT 'prospect_loss', r.id, pr.prospect_no, pr.name,
+         CONCAT('商机流失申请：', COALESCE(r.reason, '-')),
+         NULL, r.prospect_id, r.requested_by, r.requested_by_name, r.store_id, s.name,
+         r.status, r.created_at,
+         CASE WHEN r.status = 'pending' THEN 'pending'
+              WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END
+  FROM prospect_loss_requests r
+  JOIN prospects pr ON pr.id = r.prospect_id
+  LEFT JOIN stores s ON s.id = r.store_id
 `;
 
 function scopeClause(user) {
@@ -124,6 +135,7 @@ function canDecide(user, row, flow) {
 function detailPath(row) {
   if (row.biz_type === 'quote' && row.project_id) return `/projects/${row.project_id}`;
   if (row.biz_type === 'material_issue' && row.project_id) return `/projects/${row.project_id}`;
+  if (row.biz_type === 'prospect_loss') return '/prospects';
   if (row.customer_id) return `/customers?customer_id=${row.customer_id}`;
   return '';
 }
@@ -218,6 +230,16 @@ async function approvalMeta(db, bizType, bizId) {
     if (!rows.length) notFound('approval_not_found');
     return { ...rows[0], biz_no: rows[0].lead_no, title: rows[0].contact_name };
   }
+  if (bizType === 'prospect_loss') {
+    const [rows] = await db.query(
+      `SELECT r.*, pr.prospect_no, pr.name AS prospect_name
+       FROM prospect_loss_requests r
+       JOIN prospects pr ON pr.id = r.prospect_id
+       WHERE r.id = ? LIMIT 1`, [bizId]
+    );
+    if (!rows.length) notFound('approval_not_found');
+    return { ...rows[0], biz_no: rows[0].prospect_no, title: rows[0].prospect_name };
+  }
   if (bizType === 'quote') {
     const [rows] = await db.query(
       `SELECT q.*, p.store_id, p.project_no FROM quotes q
@@ -298,6 +320,8 @@ async function decideApproval(db, bizType, bizId, action, payload, user) {
     else await inventoryService.rejectIssue(db, id, payload || {}, user);
   } else if (bizType === 'lead_claim') {
     await projectService.reviewLeadClaimRequest(db, id, approve, payload || {}, user);
+  } else if (bizType === 'prospect_loss') {
+    await prospectService.reviewProspectLoss(db, id, approve, payload || {}, user);
   } else if (bizType === 'structural_quote') {
     await projectService.reviewStructuralQuote(db, meta.project_id, approve, payload || {}, user);
   } else if (bizType === 'package_publish') {

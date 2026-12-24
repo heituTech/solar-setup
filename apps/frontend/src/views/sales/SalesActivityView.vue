@@ -350,7 +350,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="page sales-tree-view">
     <div class="toolbar">
-      <span class="title">{{ $t('销售数据概览') }}</span>
+      <span class="title">{{ $t('任务树') }}</span>
       <el-checkbox-group v-model="activeTypes" size="small" class="type-filters">
         <el-checkbox-button v-for="type in TYPE_KEYS" :key="type" :value="type">
           {{ $t(TYPE_META[type].label) }}

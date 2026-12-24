@@ -11,7 +11,7 @@ const routes = [
     children: [
       { path: 'dashboard', component: () => import('@/views/DashboardView.vue'), meta: { title: '概览', perm: 'page:dashboard' } },
       { path: 'sales', component: () => import('@/views/sales/SalesOrdersView.vue'), meta: { title: '门店销售', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' } },
-      { path: 'sales/activity', component: () => import('@/views/sales/SalesActivityView.vue'), meta: { title: '销售数据概览', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' } },
+      { path: 'sales/activity', component: () => import('@/views/sales/SalesActivityView.vue'), meta: { title: '任务树', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' } },
       { path: 'promotions', name: 'promotions', component: () => import('@/views/promotions/PromotionsView.vue'), meta: { title: '促销管理', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:promotions' } },
       { path: 'procurement/quotes', name: 'procurement-quotes', component: () => import('@/views/procurement/ProcurementView.vue'), meta: { title: '经销商报价', tab: 'quotes', roles: ['admin', 'procurement_specialist'], perm: 'page:procurement' } },
       { path: 'procurement/compare', name: 'procurement-compare', component: () => import('@/views/procurement/ProcurementView.vue'), meta: { title: '报价对比', tab: 'compare', roles: ['admin', 'procurement_specialist'], perm: 'page:procurement' } },

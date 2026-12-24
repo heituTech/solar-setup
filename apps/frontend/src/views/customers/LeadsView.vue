@@ -587,6 +587,7 @@ onMounted(async () => {
       <el-checkbox v-model="filters.unassigned" @change="load">{{ $t('仅看待认领') }}</el-checkbox>
       <el-checkbox v-model="filters.convertible" @change="load">{{ $t('仅看可转商机') }}</el-checkbox>
       <el-button @click="load">{{ $t('查询') }}</el-button>
+      <span class="muted" style="font-size:12px">{{ $t('默认隐藏已流失线索，可在状态筛选中选择「流失线索」单独查询；线索流失可直接生效') }}</span>
     </div>
 
     <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)">

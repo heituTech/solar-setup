@@ -441,9 +441,38 @@ async function getProspect(ctx) {
 }
 
 async function updateProspect(ctx) {
-  ctx.body = await prospectService.updateProspect(
+  const result = await prospectService.updateProspect(
     ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
   );
+  // 店员提交商机流失 → 已转店长审批申请，通知本店店长
+  if (result && result.loss_approval_required) {
+    await notificationService.dispatch(ctx.app, {
+      roles: ['store_manager'], storeId: result.store_id,
+      title: '商机流失申请（待店长审批）',
+      content: `${ctx.state.user.name} 申请将商机「${result.name || result.prospect_no || ctx.params.id}」标记为已流失${ctx.request.body?.lost_reason ? `，原因：${ctx.request.body.lost_reason}` : ''}`,
+      type: 'approval', bizType: 'prospect_loss', bizId: result.loss_request_id,
+    });
+    ctx.status = 202;
+  }
+  ctx.body = result;
+}
+
+async function requestProspectLoss(ctx) {
+  const result = await prospectService.updateProspect(
+    ctx.app.db, ctx.params.id,
+    { status: 'lost', lost_reason: ctx.request.body?.reason || ctx.request.body?.lost_reason },
+    ctx.state.user
+  );
+  if (result && result.loss_approval_required) {
+    await notificationService.dispatch(ctx.app, {
+      roles: ['store_manager'], storeId: result.store_id,
+      title: '商机流失申请（待店长审批）',
+      content: `${ctx.state.user.name} 申请将商机「${result.name || result.prospect_no || ctx.params.id}」标记为已流失${ctx.request.body?.reason ? `，原因：${ctx.request.body.reason}` : ''}`,
+      type: 'approval', bizType: 'prospect_loss', bizId: result.loss_request_id,
+    });
+    ctx.status = 202;
+  }
+  ctx.body = result;
 }
 
 async function winProspect(ctx) {
@@ -1160,7 +1189,7 @@ function mount(router, app) {
   router.patch('/pv/api/erp/project/prospects/:id', app.auth, storeTeam, updateProspect);
   router.patch('/pv/api/erp/project/prospects/:id/quiz', app.auth, storeTeam, updateProspectQuiz);
   router.post('/pv/api/erp/project/prospects/:id/win', app.auth, storeTeam, winProspect);
-  router.post('/pv/api/erp/project/prospects/:id/lose', app.auth, storeTeam, setProspectStatus('lost'));
+  router.post('/pv/api/erp/project/prospects/:id/lose', app.auth, storeTeam, requestProspectLoss);
   router.post('/pv/api/erp/project/prospects/:id/hold', app.auth, storeTeam, setProspectStatus('on_hold'));
 
   router.get('/pv/api/erp/project/projects', app.auth, listProjects);

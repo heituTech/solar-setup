@@ -868,10 +868,11 @@ export default {
   '该手机号已存在客户档案{detail}，请勿重复添加': 'This phone number already exists in customer profile{detail}; do not add it again',
   该手机号已被其他账号使用: 'This phone number is already used by another account',
 
-  // ---- 销售数据概览（d3 商机树）----
-  加载销售概览失败: 'Failed to load sales overview',
+  // ---- 任务树（d3 商机树，原销售数据概览）----
+  加载销售概览失败: 'Failed to load task tree',
   销售团队: 'Sales Team',
-  销售数据概览: 'Sales Data Overview',
+  任务树: 'Task Tree',
+  销售数据概览: 'Task Tree',
   线索状态: 'Lead Status',
   商机状态: 'Prospect Status',
   订单状态: 'Order Status',
@@ -926,4 +927,11 @@ export default {
   计入金额: 'Counted Amount',
   计算过程日志: 'Calculation Log',
   '规则快照（历史版本永久保留）': 'Rule Snapshot (historical versions retained permanently)',
+
+  // ---- 商机流失审批 + 列表默认隐藏提示（2026-12）----
+  商机流失审批: 'Prospect Loss Approval',
+  '商机流失申请已提交，等待店长审批': 'Prospect loss request submitted and is pending the store manager’s approval',
+  流失审批中: 'Loss Approval Pending',
+  '默认隐藏已流失商机，可在状态筛选中选择「已流失」单独查询；店员提交流失需店长审批': 'Lost prospects are hidden by default; select "Lost" in the status filter to query them. Clerk-submitted loss requests require store-manager approval.',
+  '默认隐藏已流失线索，可在状态筛选中选择「流失线索」单独查询；线索流失可直接生效': 'Lost leads are hidden by default; select "Lost Lead" in the status filter to query them. Lead loss takes effect immediately without approval.',
 };

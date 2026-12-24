@@ -226,6 +226,8 @@ async function listProspects(db, query, user) {
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
   if (query.status) { where.push('pr.status = ?'); params.push(String(query.status)); }
+  // 默认隐藏已流失商机；显式 status=lost 或 include_lost=1 时可查询
+  else if (String(query.include_lost || '') !== '1') { where.push("pr.status <> 'lost'"); }
   if (query.owner_user_id) { where.push('pr.owner_user_id = ?'); params.push(Number(query.owner_user_id)); }
   if (query.level_id) { where.push('pr.level_id = ?'); params.push(Number(query.level_id)); }
   if (query.store_id && isAdmin(user)) { where.push('pr.store_id = ?'); params.push(Number(query.store_id)); }
@@ -250,7 +252,10 @@ async function listProspects(db, query, user) {
   }, 'pr.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM prospects pr ${clause}`, params);
   const [items] = await db.query(
-    `SELECT pr.*, s.name AS store_name, l.lead_no, c.code AS customer_code, c.address AS customer_address
+    `SELECT pr.*, s.name AS store_name, l.lead_no, c.code AS customer_code, c.address AS customer_address,
+            (SELECT r.id FROM prospect_loss_requests r
+             WHERE r.prospect_id = pr.id AND r.status = 'pending'
+             ORDER BY r.id DESC LIMIT 1) AS pending_loss_request_id
      FROM prospects pr
      LEFT JOIN stores s ON s.id = pr.store_id
      LEFT JOIN leads l ON l.id = pr.lead_id
@@ -296,6 +301,12 @@ async function updateProspect(db, id, payload, user) {
   const adminWin = isAdmin(user)
     && prospectStatusOf(payload.status) === 'won'
     && prospect.status !== 'won';
+
+  // 商机流失审批：门店店员提交「流失」不直接生效，转为店长审批申请；店长/管理员可直接执行
+  const requestedStatus = payload.status !== undefined ? prospectStatusOf(payload.status) : null;
+  if (requestedStatus === 'lost' && prospect.status !== 'lost' && user.role === 'store_clerk') {
+    return createLossRequest(db, prospect, str(payload.lost_reason, { max: 255 }) || null, user);
+  }
 
   const sets = [];
   const params = [];
@@ -363,6 +374,92 @@ async function updateProspect(db, id, payload, user) {
   }
   const [latest] = await db.query('SELECT * FROM prospects WHERE id = ?', [prospect.id]);
   return latest[0];
+}
+
+/**
+ * 商机流失申请（店员提交）：写 prospect_loss_requests，不改变商机状态。
+ * 同一商机存在待审批申请时拒绝重复提交。
+ */
+async function createLossRequest(db, prospect, reason, user) {
+  return withTransaction(db, async (conn) => {
+    const [existing] = await conn.query(
+      "SELECT id FROM prospect_loss_requests WHERE prospect_id = ? AND status = 'pending' LIMIT 1",
+      [prospect.id]
+    );
+    if (existing.length) fail('prospect_loss_request_pending', 409);
+    const [inserted] = await conn.query(
+      `INSERT INTO prospect_loss_requests (prospect_id, store_id, reason, requested_by, requested_by_name)
+       VALUES (?, ?, ?, ?, ?)`,
+      [prospect.id, prospect.store_id, reason, user.id, user.name]
+    );
+    await record(conn, {
+      module: 'project', entity: 'prospect_loss_request', entityId: inserted.insertId,
+      action: 'request', actor: { id: user.id, name: user.name },
+      after: { prospect_id: prospect.id, prospect_no: prospect.prospect_no, reason },
+    });
+    return {
+      ...prospect,
+      loss_approval_required: true,
+      loss_request_id: Number(inserted.insertId),
+      loss_request_status: 'pending',
+    };
+  });
+}
+
+/** 店长/管理员审批商机流失申请；通过后才把商机置为 lost。 */
+async function reviewProspectLoss(db, requestId, approve, payload, user) {
+  const id = Number(requestId);
+  if (!id) badRequest('invalid_approval_id');
+  const [rows] = await db.query('SELECT * FROM prospect_loss_requests WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) notFound('approval_not_found');
+  const request = rows[0];
+  if (request.status !== 'pending') fail('approval_processed', 409);
+  if (user.role !== 'admin') {
+    if (user.role !== 'store_manager' || Number(request.store_id) !== Number(user.store_id)) {
+      fail('approval_forbidden', 403);
+    }
+  }
+  const reviewRemark = str(payload && payload.remark, { max: 255 }) || null;
+
+  if (!approve) {
+    await withTransaction(db, async (conn) => {
+      await conn.query(
+        `UPDATE prospect_loss_requests
+         SET status = 'rejected', reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(), review_remark = ?
+         WHERE id = ?`,
+        [user.id, user.name, reviewRemark, id]
+      );
+      await record(conn, {
+        module: 'project', entity: 'prospect_loss_request', entityId: id,
+        action: 'reject', actor: { id: user.id, name: user.name },
+        before: request, after: { status: 'rejected', review_remark: reviewRemark },
+      });
+    });
+    return { id, status: 'rejected' };
+  }
+
+  const [prospectRows] = await db.query('SELECT * FROM prospects WHERE id = ? LIMIT 1', [request.prospect_id]);
+  if (!prospectRows.length) notFound('prospect_not_found');
+  if (prospectRows[0].status !== 'lost') {
+    // 审批人（店长/管理员）具备写权限；复用统一状态流转以保留 lost_at/lost_reason/审计/客户分层重算
+    await updateProspect(
+      db, request.prospect_id,
+      { status: 'lost', lost_reason: request.reason || reviewRemark || undefined },
+      user
+    );
+  }
+  await db.query(
+    `UPDATE prospect_loss_requests
+     SET status = 'approved', reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(), review_remark = ?
+     WHERE id = ?`,
+    [user.id, user.name, reviewRemark, id]
+  );
+  await record(db, {
+    module: 'project', entity: 'prospect_loss_request', entityId: id,
+    action: 'approve', actor: { id: user.id, name: user.name },
+    before: request, after: { status: 'approved', review_remark: reviewRemark },
+  });
+  return { id, status: 'approved', prospect_id: Number(request.prospect_id) };
 }
 
 /** 商机成交：创建或关联客户，继承归属；客户初始状态待安装。 */
@@ -462,4 +559,6 @@ module.exports = {
   updateProspect,
   updateProspectQuiz,
   winProspect,
+  createLossRequest,
+  reviewProspectLoss,
 };

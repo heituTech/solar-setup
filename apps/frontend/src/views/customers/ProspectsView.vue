@@ -194,8 +194,12 @@ async function markStatus(row, status) {
     const payload = { status };
     if (status === 'lost') payload.lost_reason = reason;
     else payload.on_hold_reason = reason;
-    await patch(`/project/prospects/${row.id}`, payload);
-    ElMessage.success(t('已保存'));
+    const result = await patch(`/project/prospects/${row.id}`, payload);
+    if (result?.loss_approval_required) {
+      ElMessage.success(t('商机流失申请已提交，等待店长审批'));
+    } else {
+      ElMessage.success(t('已保存'));
+    }
     await load();
   } catch (error) {
     ElMessage.error(error.message || t('操作失败'));
@@ -236,7 +240,7 @@ onMounted(async () => {
         <el-option v-for="level in levels" :key="level.id" :value="level.id" :label="level.name" />
       </el-select>
       <el-button @click="load">{{ $t('查询') }}</el-button>
-      <span class="level-hint">{{ $t('商机等级由线索问卷总分自动计算') }}</span>
+      <span class="level-hint">{{ $t('默认隐藏已流失商机，可在状态筛选中选择「已流失」单独查询；店员提交流失需店长审批') }}</span>
     </div>
 
     <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 300px)">
@@ -282,8 +286,9 @@ onMounted(async () => {
             size="small" text type="success" @click="win(row)">{{ $t('成交') }}</el-button>
           <el-button v-if="canWrite(row) && !['won', 'lost'].includes(row.status)"
             size="small" text type="warning" @click="markStatus(row, 'on_hold')">{{ $t('暂缓') }}</el-button>
-          <el-button v-if="canWrite(row) && !['won', 'lost'].includes(row.status)"
+          <el-button v-if="canWrite(row) && !['won', 'lost'].includes(row.status) && !row.pending_loss_request_id"
             size="small" text type="danger" @click="markStatus(row, 'lost')">{{ $t('流失') }}</el-button>
+          <el-tag v-if="row.pending_loss_request_id" size="small" type="warning">{{ $t('流失审批中') }}</el-tag>
         </template>
       </el-table-column>
     </ScrollTable>

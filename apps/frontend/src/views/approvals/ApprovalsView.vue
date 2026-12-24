@@ -180,6 +180,7 @@ const BIZ_TYPES = [
   { value: 'quote', label: '报价审批' },
   { value: 'material_issue', label: '领料审批' },
   { value: 'lead_claim', label: '线索认领审批' },
+  { value: 'prospect_loss', label: '商机流失审批' },
   { value: 'structural_quote', label: '结构工程报价审批' },
   { value: 'package_publish', label: '套餐上架审批' },
 ];

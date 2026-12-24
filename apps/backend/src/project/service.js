@@ -1642,6 +1642,8 @@ async function listLeads(db, query, user) {
   const params = [];
   if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
   if (query.status) { where.push('l.status = ?'); params.push(String(query.status)); }
+  // 默认隐藏已流失线索；显式 status=lost_lead 或 include_lost=1 时可手动查询
+  else if (String(query.include_lost || '') !== '1') { where.push("l.status <> 'lost_lead'"); }
   if (query.owner_user_id) { where.push('l.owner_user_id = ?'); params.push(Number(query.owner_user_id)); }
   if (query.provider_user_id) { where.push('l.provider_user_id = ?'); params.push(Number(query.provider_user_id)); }
   if (query.lead_mode) { where.push('l.lead_mode = ?'); params.push(String(query.lead_mode)); }

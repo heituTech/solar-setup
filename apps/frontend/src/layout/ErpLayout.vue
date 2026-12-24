@@ -58,7 +58,7 @@ const MENUS = [
       { path: '/leads', label: '线索管理', icon: Aim, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:leads' },
       { path: '/prospects', label: '商机管理', icon: Opportunity, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:prospects' },
       { path: '/prospect-levels', label: '商机等级', icon: PriceTag, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customer-levels' },
-      { path: '/sales/activity', label: '销售数据概览', icon: TrendCharts, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
+      { path: '/sales/activity', label: '任务树', icon: TrendCharts, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
     ],
   },
   {

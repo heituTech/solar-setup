@@ -69,7 +69,7 @@ async function reject(row) {
     </div>
 
     <el-alert type="info" :closable="false" show-icon class="mb12"
-      :title="$t('审批只更新供货价（成本价），不会修改任何门店的销售价；销售价仍需在 PDM 手动维护。')" />
+      :title="$t('审批只更新供货价（成本价），不会修改任何门店的销售价；销售价请在「销售管理 → 销售定价」中维护。')" />
 
     <div class="filters">
       <el-input v-model="filters.keyword" :placeholder="$t('编码 / 产品名称 / 供应商')" clearable

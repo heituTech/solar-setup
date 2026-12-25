@@ -83,8 +83,8 @@ export default {
   '提交后需管理员审批通过后生效': 'Takes effect only after administrator approval',
   '审批通过后将更新产品供货价（成本价），不会修改任何门店的销售价。确认通过？':
     'Approval updates the supply price (cost price) only and will not change sale prices in any store. Confirm approval?',
-  '审批只更新供货价（成本价），不会修改任何门店的销售价；销售价仍需在 PDM 手动维护。':
-    'Approval only updates the supply price (cost price). Store sale prices are not changed and must be maintained manually in PDM.',
+  '审批只更新供货价（成本价），不会修改任何门店的销售价；销售价请在「销售管理 → 销售定价」中维护。':
+    'Approval only updates the supply price (cost price). Store sale prices are not changed; maintain them under "Sales Management → Sales Pricing".',
   '供应商账号只能查看绑定供应商的产品并维护供货价（成本价），看不到销售价和其他业务模块。':
     'Supplier accounts can only view products of the bound supplier and maintain the supply price (cost price). Sale prices and other modules are not visible.',
   '换绑供应商后，该账号将只能看到新供应商的产品，原供应商数据立即不可见，确认换绑？':

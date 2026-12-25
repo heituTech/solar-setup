@@ -17,6 +17,8 @@ const pdmService = require('../pdm/service');
 const productAvailability = require('../common/productAvailability');
 const stages = require('./stages');
 const commissionService = require('./commission-service');
+const salesRules = require('./sales-rules');
+const settlementRules = require('./settlement-rules');
 
 /** 项目工单状态机（顺序即主链路） */
 const STATUS = {
@@ -2375,11 +2377,13 @@ async function convertLeadToCustomer(db, id, payload, user) {
       const [insertedProspect] = await conn.query(
         `INSERT INTO prospects
          (prospect_no, lead_id, customer_id, store_id, name, phone, email, source, status,
-          owner_user_id, owner_user_name, won_amount, qualified_at, won_at, created_by, created_by_name)
-         VALUES (?,?,?,?,?,?,?,?,'won',?,?,?,NOW(),NOW(),?,?)`,
+          owner_user_id, owner_user_name, converter_user_id, converter_user_name, converted_at,
+          won_amount, qualified_at, won_at, created_by, created_by_name)
+         VALUES (?,?,?,?,?,?,?,?,'won',?,?,?,?,NOW(),?,NOW(),NOW(),?,?)`,
         [prospectNo, current.id, customerId, storeId, customerName || current.contact_name,
           current.phone || null, str(payload.email, { max: 120 }), current.source,
-          ownerId, ownerName, money(payload.won_amount, 0), ownerId, ownerName]
+          ownerId, ownerName, user.id, user.name,
+          money(payload.won_amount, 0), user.id, user.name]
       );
       prospectId = insertedProspect.insertId;
     }
@@ -2452,7 +2456,25 @@ async function listProjects(db, query, user) {
      ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
-  return paged(items, total, page, pageSize);
+  // 异常结清标记：已 settled 但缺少 passed 竣工验收记录（如收款自动结清产生的历史脏数据）
+  const settledIds = items.filter((item) => item.status === STATUS.SETTLED).map((item) => Number(item.id));
+  const acceptedSet = new Set();
+  if (settledIds.length) {
+    const [acceptedRows] = await db.query(
+      `SELECT DISTINCT project_id FROM acceptances
+       WHERE result = 'passed' AND project_id IN (${settledIds.map(() => '?').join(',')})`,
+      settledIds
+    );
+    acceptedRows.forEach((row) => acceptedSet.add(Number(row.project_id)));
+  }
+  const decorated = items.map((item) => ({
+    ...item,
+    settlement_anomaly: settlementRules.isSettlementAnomaly({
+      projectStatus: item.status,
+      acceptancePassed: acceptedSet.has(Number(item.id)),
+    }),
+  }));
+  return paged(decorated, total, page, pageSize);
 }
 
 /** 附加项目指派的工程师（电气/结构可同时存在），供数据权限与前端展示使用。 */
@@ -2800,9 +2822,17 @@ async function createOpportunity(db, payload, user) {
     const [prospects] = await conn.query('SELECT * FROM prospects WHERE id = ? LIMIT 1', [prospectId]);
     if (!prospects.length) notFound('prospect_not_found');
     const prospect = prospects[0];
-    if (storeFilter(user, 'store_id').sql && Number(prospect.store_id) !== Number(user.store_id)) {
-      fail('store_forbidden', 403);
-    }
+    // 绑定权限：仅商机当前归属人(owner)、所属门店店长可在创建项目工单时绑定该商机，admin 兜底
+    const bindPermission = salesRules.canBindProspectOnProjectCreate(user, prospect);
+    if (!bindPermission.allowed) fail(bindPermission.code, 403);
+    // 强约束前置：该商机已存在绑定有效项目订单的工单时，禁止再为其创建项目工单
+    const [orderedProjects] = await conn.query(
+      `SELECT id FROM projects
+       WHERE prospect_id = ? AND sales_order_id IS NOT NULL AND status <> 'cancelled'
+       LIMIT 1`,
+      [prospectId]
+    );
+    if (orderedProjects.length) fail('prospect_already_ordered', 409);
 
     // 优先关联商机已有客户档案；缺失时按线索最新资料同步/建档
     let customer = null;

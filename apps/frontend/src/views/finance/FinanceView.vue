@@ -75,8 +75,12 @@ async function submit() {
 }
 async function confirmReceipt(row) {
   try {
-    await post(`/finance/receipts/${row.id}/confirm`, {});
-    ElMessage.success(t('收款已确认'));
+    const result = await post(`/finance/receipts/${row.id}/confirm`, {});
+    if (result?.settlement_pending) {
+      ElMessage.warning(t('收款已确认，全款收讫；项目尚未竣工验收，验收通过后再结清'));
+    } else {
+      ElMessage.success(t('收款已确认'));
+    }
     await Promise.all([loadReceivables(), loadReceipts(), loadSummary()]);
   } catch (error) { ElMessage.error(receiptError(error)); }
 }

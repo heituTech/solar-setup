@@ -7,10 +7,12 @@ const {
 } = require('../common/http');
 const projectService = require('../project/service');
 const prospectService = require('../project/prospect-service');
+const transferService = require('../project/transfer-service');
+const unboundProjectService = require('../project/unbound-project-service');
 const inventoryService = require('../inventory/service');
 const pdmService = require('../pdm/service');
 
-const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote', 'package_publish', 'prospect_loss'];
+const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote', 'package_publish', 'prospect_loss', 'ownership_transfer', 'project_create'];
 const APPROVER_ROLES = ['store_manager', 'admin'];
 
 const UNION_SQL = `
@@ -103,6 +105,30 @@ const UNION_SQL = `
   FROM prospect_loss_requests r
   JOIN prospects pr ON pr.id = r.prospect_id
   LEFT JOIN stores s ON s.id = r.store_id
+  UNION ALL
+  SELECT 'ownership_transfer' AS biz_type, r.id AS biz_id,
+         COALESCE(r.object_no, CONCAT(r.object_type, '#', r.object_id)) AS biz_no,
+         CONCAT(CASE r.object_type WHEN 'lead' THEN '线索移交审批：' ELSE '商机移交审批：' END,
+                COALESCE(r.from_user_name, '-'), ' → ', COALESCE(r.to_user_name, '-')) AS title,
+         COALESCE(r.reason, CONCAT('操作人 ', COALESCE(r.requested_by_name, '-'), ' 发起')) AS summary,
+         NULL AS customer_id, NULL AS project_id,
+         r.requested_by, r.requested_by_name, r.store_id, s.name AS store_name,
+         r.status AS raw_status, r.created_at,
+         CASE WHEN r.status = 'pending_admin' THEN 'pending'
+              WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END
+  FROM ownership_transfer_requests r
+  LEFT JOIN stores s ON s.id = r.store_id
+  UNION ALL
+  SELECT 'project_create' AS biz_type, r.id AS biz_id,
+         r.request_no AS biz_no, r.customer_name AS title,
+         CONCAT('无商机项目工单申请：', COALESCE(NULLIF(r.requirements, ''), NULLIF(r.remark, ''), '-')) AS summary,
+         NULL AS customer_id, r.created_project_id AS project_id,
+         r.requested_by, r.requested_by_name, r.store_id, s.name AS store_name,
+         r.status AS raw_status, r.created_at,
+         CASE WHEN r.status = 'pending' THEN 'pending'
+              WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END
+  FROM project_create_requests r
+  LEFT JOIN stores s ON s.id = r.store_id
 `;
 
 function scopeClause(user) {
@@ -128,6 +154,8 @@ function canDecide(user, row, flow) {
   if (user.role !== 'store_manager') return false;
   if (Number(row.store_id) !== Number(user.store_id)) return false;
   if (row.biz_type === 'customer_owner') return false;
+  // 店长自移交（销售名下 → 店长本人）必须系统管理员审批，店长不可决策
+  if (row.biz_type === 'ownership_transfer') return false;
   if (row.biz_type === 'customer_delete' && row.raw_status !== 'pending_manager') return false;
   return true;
 }
@@ -135,6 +163,7 @@ function canDecide(user, row, flow) {
 function detailPath(row) {
   if (row.biz_type === 'quote' && row.project_id) return `/projects/${row.project_id}`;
   if (row.biz_type === 'material_issue' && row.project_id) return `/projects/${row.project_id}`;
+  if (row.biz_type === 'project_create') return '/projects';
   if (row.biz_type === 'prospect_loss') return '/prospects';
   if (row.customer_id) return `/customers?customer_id=${row.customer_id}`;
   return '';
@@ -240,6 +269,22 @@ async function approvalMeta(db, bizType, bizId) {
     if (!rows.length) notFound('approval_not_found');
     return { ...rows[0], biz_no: rows[0].prospect_no, title: rows[0].prospect_name };
   }
+  if (bizType === 'ownership_transfer') {
+    const [rows] = await db.query('SELECT * FROM ownership_transfer_requests WHERE id = ? LIMIT 1', [bizId]);
+    if (!rows.length) notFound('approval_not_found');
+    const request = rows[0];
+    return {
+      ...request,
+      biz_no: request.object_no || `${request.object_type}#${request.object_id}`,
+      title: `移交 ${request.from_user_name || '-'} → ${request.to_user_name || '-'}`,
+    };
+  }
+  if (bizType === 'project_create') {
+    const [rows] = await db.query('SELECT * FROM project_create_requests WHERE id = ? LIMIT 1', [bizId]);
+    if (!rows.length) notFound('approval_not_found');
+    const request = rows[0];
+    return { ...request, biz_no: request.request_no, title: request.customer_name };
+  }
   if (bizType === 'quote') {
     const [rows] = await db.query(
       `SELECT q.*, p.store_id, p.project_no FROM quotes q
@@ -295,6 +340,8 @@ async function decideApproval(db, bizType, bizId, action, payload, user) {
     }
     if (Number(meta.store_id) !== Number(user.store_id)) fail('store_forbidden', 403);
     if (bizType === 'customer_owner') fail('approval_forbidden', 403);
+    // 店长自移交（销售名下 → 店长本人）仅系统管理员可审批
+    if (bizType === 'ownership_transfer') fail('approval_forbidden', 403);
     if (bizType === 'customer_delete' && meta.status !== 'pending_manager') {
       fail('approval_forbidden', 403);
     }
@@ -323,6 +370,10 @@ async function decideApproval(db, bizType, bizId, action, payload, user) {
     detail = await projectService.reviewLeadClaimRequest(db, id, approve, payload || {}, user);
   } else if (bizType === 'prospect_loss') {
     await prospectService.reviewProspectLoss(db, id, approve, payload || {}, user);
+  } else if (bizType === 'ownership_transfer') {
+    detail = await transferService.reviewTransferRequest(db, id, approve, payload || {}, user);
+  } else if (bizType === 'project_create') {
+    detail = await unboundProjectService.reviewProjectCreateRequest(db, id, approve, payload || {}, user);
   } else if (bizType === 'structural_quote') {
     await projectService.reviewStructuralQuote(db, meta.project_id, approve, payload || {}, user);
   } else if (bizType === 'package_publish') {

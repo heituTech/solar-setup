@@ -768,7 +768,37 @@ async function stampContract() {
   await act(`/project/projects/${id}/contract/stamp`, { ...stampForm }, t('合同已盖章生效，收款计划已生成'));
 }
 async function confirmPlan(row) {
-  await act(`/project/projects/${id}/payment-plans/${row.id}/confirm`, {}, t('款项到账已确认'));
+  // 直接在确认环节录入实收金额（后端 confirmPaymentPlan 原生支持 received_amount），
+  // 不再强制先走「财务录入收款 → 经理确认收据」前置核销（2026-12 P4）
+  const remaining = Math.round(
+    (Number(row.amount || 0) - Number(row.received_amount || 0)) * 100
+  ) / 100;
+  let value;
+  try {
+    const result = await ElMessageBox.prompt(
+      t('请输入该期款项的实际到账金额'),
+      t('确认到账：{name}', { name: row.name || '' }),
+      {
+        confirmButtonText: t('确认到账'),
+        cancelButtonText: t('取消'),
+        inputValue: String(remaining > 0 ? remaining : Number(row.amount || 0)),
+        inputPattern: /^\d+(\.\d{1,2})?$/,
+        inputErrorMessage: t('请输入正确的金额（最多两位小数）'),
+      },
+    );
+    value = result.value;
+  } catch {
+    return; // 取消
+  }
+  const receivedAmount = Number(value);
+  if (!Number.isFinite(receivedAmount) || receivedAmount <= 0) {
+    return ElMessage.warning(t('实收金额必须大于 0'));
+  }
+  await act(
+    `/project/projects/${id}/payment-plans/${row.id}/confirm`,
+    { received_amount: receivedAmount },
+    t('款项到账已确认'),
+  );
 }
 async function settleProject() {
   try {

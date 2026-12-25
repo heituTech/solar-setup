@@ -6,6 +6,8 @@ const { record } = require('../common/audit');
 const { badRequest, notFound, fail, money, str, pageParams, paged, today, sortClause } = require('../common/http');
 const { storeFilter, assertStore } = require('../common/scope');
 const projectService = require('../project/service');
+const commissionService = require('../project/commission-service');
+const settlementRules = require('../project/settlement-rules');
 
 /** 应收单：来源可为销售单定金或合同收款计划。 */
 async function createReceivable(conn, data) {
@@ -209,18 +211,63 @@ async function confirmReceipt(db, receiptId, user) {
       after: { status: 'confirmed', receipt_no: receipt.receipt_no, receivable_status: status, received_amount: receivedAmount },
     });
     let settled = null;
+    // 全款收讫但未完成竣工验收时，降级为「全款收讫待结清」，禁止自动 markSettled（2026-12 P3）
+    let settlementPending = null;
     if (projectId) {
       const [[{ open }]] = await conn.query(
         "SELECT COUNT(*) AS open FROM receivables WHERE project_id = ? AND status IN ('pending','partial')",
         [projectId]
       );
       if (Number(open) === 0) {
-        settled = await projectService.markSettled(conn, projectId, { id: user.id, name: user.name });
+        const [projectRows] = await conn.query(
+          'SELECT status FROM projects WHERE id = ? LIMIT 1', [projectId]
+        );
+        const projectStatus = projectRows[0] ? projectRows[0].status : null;
+        const [acceptanceRows] = await conn.query(
+          "SELECT id FROM acceptances WHERE project_id = ? AND result = 'passed' LIMIT 1",
+          [projectId]
+        );
+        const gate = settlementRules.canAutoSettleAfterReceipt({
+          projectStatus,
+          acceptancePassed: acceptanceRows.length > 0,
+        });
+        if (gate.allowed) {
+          settled = await projectService.markSettled(conn, projectId, { id: user.id, name: user.name });
+        } else if (gate.reason === 'acceptance_required_for_settlement') {
+          settlementPending = {
+            code: 'acceptance_required_for_settlement',
+            project_id: projectId,
+            project_status: projectStatus,
+            message: '全款已收讫，但项目尚未完成竣工验收；验收通过后由店长在验收结清阶段执行结清',
+          };
+          await record(conn, {
+            module: 'finance', entity: 'receipt', entityId: receipt.id, action: 'settlement_pending_acceptance',
+            actor: { id: user.id, name: user.name },
+            after: { project_id: projectId, project_status: projectStatus, receipt_id: receipt.id },
+          });
+        }
       }
+    }
+    // 提成触发节点（兜底）：尾款收款确认后，若该订单累计已确认回款达到全额，立即核算。
+    // 零售单在订单确认时已满足闸口并幂等落账，此处会命中 already_allocated 直接返回。
+    let commission = null;
+    let commissionOrderId = receipt.sales_order_id || null;
+    if (!commissionOrderId && projectId) {
+      const [projectRows] = await conn.query(
+        'SELECT sales_order_id FROM projects WHERE id = ? LIMIT 1', [projectId]
+      );
+      commissionOrderId = projectRows[0] && projectRows[0].sales_order_id
+        ? Number(projectRows[0].sales_order_id) : null;
+    }
+    if (commissionOrderId) {
+      commission = await commissionService.settleOrderAfterPayment(conn, commissionOrderId, {
+        actor: user, trigger: 'receipt_paid',
+      });
     }
     return {
       receipt_id: Number(receipt.id), receipt_no: receipt.receipt_no, amount,
       status: 'confirmed', receivable_status: status, settled, project_id: projectId,
+      settlement_pending: settlementPending, commission,
     };
   });
 }

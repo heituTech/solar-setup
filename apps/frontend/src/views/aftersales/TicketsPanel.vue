@@ -147,6 +147,7 @@ function emptyForm() {
   return {
     order_id: null,
     store_id: null,
+    owner_user_id: null,
     title: '',
     category: 'repair',
     priority: 'normal',
@@ -156,6 +157,35 @@ function emptyForm() {
   };
 }
 const form = reactive(emptyForm());
+
+// 建单可选负责人（仅店长）；不选时后端按「创建店长本人 → 最早店长」兜底
+const ownerOptions = ref([]);
+const createStoreId = computed(() => (
+  bindMode.value === 'order'
+    ? (selectedOrder.value ? Number(selectedOrder.value.store_id) : null)
+    : (form.store_id ? Number(form.store_id) : null)
+));
+const managerOptions = computed(() => ownerOptions.value
+  .filter((u) => u.role === 'store_manager'
+    && (!createStoreId.value || Number(u.store_id) === createStoreId.value)));
+function applyDefaultOwner() {
+  // 当前用户是所选门店店长时默认选中本人，避免测试/自建单落入最早创建的真实店长队列
+  if (auth.role === 'store_manager' && Number(auth.user?.store_id) === createStoreId.value) {
+    form.owner_user_id = Number(auth.user.id);
+  } else if (!managerOptions.value.some((u) => Number(u.id) === Number(form.owner_user_id))) {
+    form.owner_user_id = null;
+  }
+}
+async function loadOwnerOptions() {
+  try {
+    const data = await get('/project/leads/owners');
+    ownerOptions.value = (data.items || []).map((u) => ({
+      id: Number(u.id), name: u.name, role: u.role, store_id: u.store_id != null ? Number(u.store_id) : null,
+    }));
+  } catch {
+    ownerOptions.value = [];
+  }
+}
 
 async function searchOrders(keyword) {
   orderLoading.value = true;
@@ -177,10 +207,16 @@ function openCreate() {
   if (formStores.value.length === 1) form.store_id = formStores.value[0].id;
   createVisible.value = true;
   searchOrders('');
+  loadOwnerOptions().then(applyDefaultOwner);
 }
 
 function onOrderChange(id) {
   selectedOrder.value = orderOptions.value.find((o) => Number(o.id) === Number(id)) || null;
+  applyDefaultOwner();
+}
+
+function onStoreChange() {
+  applyDefaultOwner();
 }
 
 function switchBindMode() {
@@ -190,6 +226,7 @@ function switchBindMode() {
     form.order_id = null;
     selectedOrder.value = null;
   }
+  applyDefaultOwner();
 }
 
 async function submitCreate() {
@@ -206,6 +243,7 @@ async function submitCreate() {
       priority: form.priority,
       customer_name: form.customer_name || null,
       customer_phone: form.customer_phone || null,
+      owner_user_id: form.owner_user_id ? Number(form.owner_user_id) : undefined,
     };
     if (bindMode.value === 'order') body.order_id = form.order_id;
     else body.store_id = form.store_id;
@@ -424,7 +462,7 @@ onMounted(() => {
         </el-form-item>
 
         <el-form-item v-else :label="$t('门店')" required>
-          <el-select v-model="form.store_id" filterable :placeholder="$t('请选择门店')" style="width: 100%">
+          <el-select v-model="form.store_id" filterable :placeholder="$t('请选择门店')" style="width: 100%" @change="onStoreChange">
             <el-option v-for="s in formStores" :key="s.id" :label="s.name" :value="s.id" />
           </el-select>
         </el-form-item>
@@ -440,6 +478,12 @@ onMounted(() => {
         <el-form-item :label="$t('优先级')">
           <el-select v-model="form.priority" style="width: 100%">
             <el-option v-for="p in PRIORITY_OPTIONS" :key="p.value" :label="$t(p.label)" :value="p.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="$t('负责人')">
+          <el-select v-model="form.owner_user_id" filterable clearable style="width: 100%"
+            :placeholder="$t('不选则默认创建店长或门店店长')">
+            <el-option v-for="u in managerOptions" :key="u.id" :label="u.name" :value="u.id" />
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('客户姓名')">

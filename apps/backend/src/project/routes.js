@@ -9,6 +9,8 @@ const commissionService = require('./commission-service');
 const prospectCommissionService = require('./prospect-commission-service');
 const commissionRulePolicyService = require('./commission-rule-policy-service');
 const refundService = require('./refund-service');
+const transferService = require('./transfer-service');
+const unboundProjectService = require('./unbound-project-service');
 const financeService = require('../finance/service');
 const inventoryService = require('../inventory/service');
 const dashboardService = require('../dashboard/service');
@@ -19,6 +21,8 @@ const storeTeam = roles('store_manager', 'store_clerk');
 const managers = roles('store_manager');
 // 离职移交：店长处理本店，系统管理员可跨店处理
 const handoverManagers = roles('store_manager', 'admin');
+// 单对象（线索/商机）移交：店长、系统管理员默认有权；其他角色由权限页单独授权（role_permissions 覆盖）
+const transferManagers = roles('admin', 'store_manager');
 const surveyTeam = roles('store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer');
 const captains = roles('construction_captain');
 
@@ -435,6 +439,53 @@ async function transferUserOwnership(ctx) {
       type: 'system', bizType: 'user_handover', bizId: result.from.id,
     });
   }
+  ctx.body = result;
+}
+
+/** 线索/商机单对象移交：直移生效，或店长自移交转 admin 审批。 */
+function transferObject(objectType, label) {
+  return async function handler(ctx) {
+    const body = ctx.request.body || {};
+    const result = await transferService.createTransfer(ctx.app.db, {
+      object_type: objectType,
+      object_id: Number(ctx.params.id),
+      to_user_id: body.to_user_id,
+      reason: body.reason,
+    }, ctx.state.user);
+    if (result.approval_required) {
+      await notificationService.dispatch(ctx.app, {
+        roles: ['admin'],
+        title: `${label}移交待系统管理员审批`,
+        content: `店长 ${ctx.state.user.name} 发起${label}自移交申请（单号 #${result.request_id}）：${result.message}。审批通过后归属才变更，驳回则保留原归属。`,
+        type: 'approval', bizType: 'ownership_transfer', bizId: result.request_id,
+      });
+      ctx.status = 202;
+    } else {
+      await notificationService.dispatch(ctx.app, {
+        userIds: [result.owner_user_id].filter(Boolean),
+        title: `${label}移交完成`,
+        content: `操作人 ${ctx.state.user.name} 已将${label} #${result.object_id} 移交给你${body.reason ? `，原因：${body.reason}` : ''}。`,
+        type: 'system', bizType: objectType, bizId: result.object_id,
+      });
+    }
+    ctx.body = result;
+  };
+}
+const transferLead = transferObject('lead', '线索');
+const transferProspect = transferObject('prospect', '商机');
+
+/** 未绑定商机的项目工单：提交店长审批申请，通过后才创建工单。 */
+async function createProjectCreateRequest(ctx) {
+  const result = await unboundProjectService.createProjectRequest(
+    ctx.app.db, ctx.request.body || {}, ctx.state.user
+  );
+  await notificationService.dispatch(ctx.app, {
+    roles: ['store_manager'], storeId: result.store_id || ctx.state.user.store_id,
+    title: '无商机项目工单申请（待店长审批）',
+    content: `${ctx.state.user.name} 提交未绑定商机的项目工单申请 ${result.request_no}（客户：${(ctx.request.body || {}).customer_name || '-'}），请审批，通过后正式建单。`,
+    type: 'approval', bizType: 'project_create', bizId: result.id,
+  });
+  ctx.status = 202;
   ctx.body = result;
 }
 
@@ -1194,6 +1245,7 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/leads/check-duplicate', app.auth, storeTeam, checkDuplicateLeads);
   router.post('/pv/api/erp/project/leads', app.auth, storeTeam, createLead);
   router.post('/pv/api/erp/project/leads/:id/claim', app.auth, roles('store_manager', 'store_clerk'), claimLead);
+  router.post('/pv/api/erp/project/leads/:id/transfer', app.auth, transferManagers, transferLead);
   router.get('/pv/api/erp/project/leads/:id', app.auth, storeTeam, getLeadDetail);
   router.patch('/pv/api/erp/project/leads/:id', app.auth, storeTeam, updateLead);
   router.delete('/pv/api/erp/project/leads/:id', app.auth, storeTeam, deleteLead);
@@ -1242,6 +1294,7 @@ function mount(router, app) {
   router.post('/pv/api/erp/project/prospects', app.auth, storeTeam, createProspect);
   router.get('/pv/api/erp/project/prospects/:id', app.auth, storeTeam, getProspect);
   router.patch('/pv/api/erp/project/prospects/:id', app.auth, storeTeam, updateProspect);
+  router.post('/pv/api/erp/project/prospects/:id/transfer', app.auth, transferManagers, transferProspect);
   router.patch('/pv/api/erp/project/prospects/:id/quiz', app.auth, storeTeam, updateProspectQuiz);
   router.post('/pv/api/erp/project/prospects/:id/win', app.auth, storeTeam, winProspect);
   router.post('/pv/api/erp/project/prospects/:id/lose', app.auth, storeTeam, requestProspectLoss);
@@ -1250,6 +1303,7 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/projects', app.auth, listProjects);
   router.get('/pv/api/erp/project/dashboard', app.auth, dashboard);
   router.post('/pv/api/erp/project/opportunities', app.auth, storeTeam, createOpportunity);
+  router.post('/pv/api/erp/project/project-create-requests', app.auth, storeTeam, createProjectCreateRequest);
   router.patch('/pv/api/erp/project/projects/:id', app.auth, storeTeam, updateProjectBasics);
   router.get('/pv/api/erp/project/projects/:id/operation-precheck', app.auth, roles('store_manager', 'store_clerk', 'admin'), projectOperationPrecheck);
   router.post('/pv/api/erp/project/projects/:id/cancel', app.auth, storeTeam, cancelProject);

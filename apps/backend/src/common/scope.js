@@ -78,9 +78,10 @@ function assertProject(user, project) {
 /**
  * 线索级读权限（线索表别名默认 l）：
  *   - 管理员：全部
- *   - 店长 / 门店店员：本门店全部线索
+ *   - 店长 / 门店店员：本门店全部线索（读＝同店全量，2026-12-25 与线上 test.sales 实测口径核对一致）
  *   - 其他角色：不可见
- * 写权限由 assertLeadWritable 单独控制。
+ * 注意：店员「仅本人」是写口径（assertLeadWritable：owner_user_id=本人），不是列表读口径；
+ * 若业务裁决读也要仅本人，在此对 store_clerk 增加 owner 过滤并保留公海 owner IS NULL 可见性。
  */
 function leadFilter(user, alias = 'l') {
   if (isAdmin(user)) return { sql: '', params: [] };
@@ -133,7 +134,10 @@ function assertLeadWritable(user, lead) {
   }
 }
 
-/** 商机数据权限与线索一致：同店可读，店员仅本人可写。 */
+/**
+ * 商机数据权限与线索一致：店长/店员同店可读全部商机（读＝同店全量），
+ * 店员仅本人 owner 可写（assertProspectWritable）；移交另走 transfer 服务。
+ */
 function prospectFilter(user, alias = 'pr') {
   if (isAdmin(user)) return { sql: '', params: [] };
   if (isStoreRole(user)) return { sql: `${alias}.store_id = ?`, params: [user.store_id] };

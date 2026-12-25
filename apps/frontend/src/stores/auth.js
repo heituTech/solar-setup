@@ -27,6 +27,11 @@ export const useAuthStore = defineStore('auth', {
       if (!Array.isArray(state.user?.permissions)) return true;
       return state.user.permissions.includes(code);
     },
+    // API 级权限判定：admin 恒允许；其余角色仅当权限页单独授予该接口码（登录/me 下发 api_permissions）
+    canApi: (state) => (code) => {
+      if (state.user?.role === 'admin') return true;
+      return Array.isArray(state.user?.api_permissions) && state.user.api_permissions.includes(code);
+    },
   },
   actions: {
     saveSession(data) {

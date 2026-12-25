@@ -14,6 +14,8 @@ const BIZ_LABELS = {
   lead_claim: '线索认领申请',
   structural_quote: '结构工程报价',
   package_publish: '套餐上架申请',
+  ownership_transfer: '线索/商机移交审批',
+  project_create: '无商机项目工单审批',
 };
 
 async function list(ctx) {

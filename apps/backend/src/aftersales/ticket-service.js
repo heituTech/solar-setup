@@ -16,6 +16,7 @@ const { record } = require('../common/audit');
 const {
   badRequest, notFound, fail, str, pageParams, paged, positiveInt,
 } = require('../common/http');
+const { resolveDefaultTicketOwner } = require('./ticket-owner-rules');
 
 const TICKET_STATUSES = ['open', 'in_progress', 'resolved', 'closed'];
 const TASK_STATUSES = ['todo', 'doing', 'done', 'cancelled'];
@@ -323,7 +324,32 @@ async function createTicket(db, payload, user) {
     if (!stores.length) badRequest('store_not_found');
     const storeName = stores[0].name;
 
-    const manager = await findStoreManager(conn, storeId);
+    // 默认负责人（2026-12 D3 调整）：显式指定店长 → 创建店长本人 → 最早在职店长兜底
+    let explicitOwner = null;
+    const explicitOwnerId = positiveInt(payload.owner_user_id, null);
+    if (explicitOwnerId) {
+      const [ownerRows] = await conn.query(
+        "SELECT id, name, role, store_id, status FROM users WHERE id = ? LIMIT 1",
+        [explicitOwnerId]
+      );
+      const ownerRow = ownerRows[0];
+      if (!ownerRow || ownerRow.status !== 'active'
+        || ownerRow.role !== 'store_manager' || Number(ownerRow.store_id) !== Number(storeId)) {
+        badRequest('invalid_ticket_owner');
+      }
+      explicitOwner = { id: ownerRow.id, name: ownerRow.name };
+    }
+    const earliestManager = await findStoreManager(conn, storeId);
+    const manager = resolveDefaultTicketOwner({
+      explicitOwner,
+      creator: {
+        id: actor.id,
+        name: actor.name,
+        role: user.role,
+        storeMatch: Number(user.store_id) === Number(storeId),
+      },
+      earliestManager,
+    });
     const sla = await getEnabledSlaRule(conn, priority);
     const ticketNo = await nextCode(conn, 'aftersales_ticket', 'TK', {
       period: dayPeriod(), separator: '', width: 6,
@@ -505,7 +531,8 @@ async function createTask(db, ticketId, payload, user) {
   const title = str(payload.title, { required: true, max: 200, field: 'title' });
   const description = str(payload.description, { max: 5000 });
   const dueAt = normalizeDateTime(payload.due_at);
-  let assigneeId = positiveInt(payload.assignee_user_id, null);
+  // 兼容历史/缓存前端可能提交的 assignee_id 别名（2026-12 D1 线上旧包排查）
+  let assigneeId = positiveInt(payload.assignee_user_id ?? payload.assignee_id, null);
   let assigneeName = null;
   if (assigneeId) {
     const [users] = await db.query(

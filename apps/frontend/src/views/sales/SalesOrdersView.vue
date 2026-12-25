@@ -30,10 +30,9 @@ const saving = ref(false);
 const itemPickerVisible = ref(false);
 const itemPickerIndex = ref(-1);
 const form = reactive({
-  prospect_id: null, customer_id: null, store_id: null, customer_name: '', customer_phone: '', customer_address: '',
+  customer_id: null, store_id: null, customer_name: '', customer_phone: '', customer_address: '',
   items: [], deposit_method: 'bank', remark: '', include_minor_items: false,
 });
-const prospectOptions = ref([]);
 const selectedCustomer = ref(null);
 const customerDialog = ref(false);
 const customerTableRef = ref(null);
@@ -71,7 +70,6 @@ function bindExistingCustomer(customer) {
 }
 
 function pickCustomer(row) {
-  if (form.prospect_id) return;
   bindExistingCustomer(row);
   customerDialog.value = false;
 }
@@ -85,53 +83,9 @@ async function checkCustomerDuplicate() {
 }
 
 function clearCustomer() {
-  if (form.prospect_id) return;
   selectedCustomer.value = null;
   form.customer_id = null;
   Object.assign(form, { customer_name: '', customer_phone: '', customer_address: '' });
-}
-
-async function loadProspects() {
-  try {
-    const params = new URLSearchParams({ page: 1, page_size: 100 });
-    if (form.store_id) params.set('store_id', form.store_id);
-    const data = await get(`/project/prospects?${params.toString()}`);
-    prospectOptions.value = (data.items || []).filter((item) => item.status !== 'lost');
-  } catch {
-    prospectOptions.value = [];
-  }
-}
-
-function onProspectChange(prospectId) {
-  if (!prospectId) return;
-  const prospect = prospectOptions.value.find((item) => item.id === prospectId);
-  if (!prospect) return;
-  if (prospect.customer_id) {
-    selectedCustomer.value = {
-      id: prospect.customer_id,
-      code: prospect.customer_code || '',
-      name: prospect.name || '',
-      phone: prospect.phone || '',
-    };
-    form.customer_id = prospect.customer_id;
-    form.customer_name = prospect.name || '';
-    form.customer_phone = prospect.phone || '';
-  } else {
-    selectedCustomer.value = null;
-    form.customer_id = null;
-    form.customer_name = prospect.name || '';
-    form.customer_phone = prospect.phone || '';
-  }
-  if (!form.customer_address) form.customer_address = prospect.customer_address || '';
-}
-
-function onStoreChange() {
-  if (form.prospect_id) {
-    form.prospect_id = null;
-    selectedCustomer.value = null;
-    Object.assign(form, { customer_id: null, customer_name: '', customer_phone: '', customer_address: '' });
-  }
-  loadProspects();
 }
 
 const orderTotal = computed(() => form.items.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unit_price || 0), 0));
@@ -159,14 +113,13 @@ async function loadOptions() {
 
 async function openCreate() {
   Object.assign(form, {
-    prospect_id: null, customer_id: null, store_id: options.value.stores[0]?.id || null,
+    customer_id: null, store_id: options.value.stores[0]?.id || null,
     customer_name: '', customer_phone: '', customer_address: '', capacity_kw: 0,
     items: [],
     deposit_method: 'bank', remark: '', include_minor_items: false,
   });
   selectedCustomer.value = null;
   dialog.value = true;
-  await loadProspects();
 }
 
 function removeLine(index) { form.items.splice(index, 1); }
@@ -220,8 +173,8 @@ async function submit() {
   const items = form.items.filter((item) => item.product_id && Number(item.qty) > 0)
     .map((item) => ({ product_id: item.product_id, qty: item.qty, unit_price: item.unit_price }));
   if (!items.length) return ElMessage.warning(t('请至少选择一项产品或产品组合'));
-  // 零售单必须关联客户档案：未选择时先做客户档案查重，重复则绑定已有客户，未重复再确认是否新建客户（已绑定商机时由商机客户档案兜底）
-  if (!form.customer_id && !form.prospect_id) {
+  // 零售单必须关联客户档案：未选择时先做客户档案查重，重复则绑定已有客户，未重复再确认是否新建客户
+  if (!form.customer_id) {
     const customerName = String(form.customer_name || '').trim();
     if (!customerName) {
       ElMessage.warning(t('请先关联客户档案，或填写客户姓名以便新建客户'));
@@ -371,21 +324,14 @@ onMounted(async () => { await loadOptions(); });
     <el-dialog v-model="dialog" :title="$t('门店开单（POS）')" width="860px">
       <el-form label-position="top">
         <el-form-item v-if="auth.isAdmin" :label="$t('门店')" required>
-          <el-select v-model="form.store_id" style="width:100%" @change="onStoreChange">
+          <el-select v-model="form.store_id" style="width:100%">
             <el-option v-for="store in options.stores" :key="store.id" :value="store.id" :label="store.name" />
-          </el-select>
-        </el-form-item>
-        <el-form-item :label="$t('绑定商机')">
-          <el-select v-model="form.prospect_id" clearable filterable style="width:100%"
-            :placeholder="$t('选填：零售可不绑定商机')" @change="onProspectChange">
-            <el-option v-for="item in prospectOptions" :key="item.id" :value="item.id"
-              :label="`${item.prospect_no} ${item.name}${item.phone ? ' · ' + item.phone : ''}`" />
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('客户档案')">
           <SelectPopupButton :model-value="selectedCustomerLabel"
-            :placeholder="form.prospect_id ? $t('客户档案随商机自动关联') : $t('选择已有客户档案（也可留空手动填写）')"
-            :disabled="!!form.prospect_id" clearable @click="openCustomerPicker" @clear="clearCustomer" />
+            :placeholder="$t('选择已有客户档案（也可留空手动填写）')"
+            clearable @click="openCustomerPicker" @clear="clearCustomer" />
         </el-form-item>
         <el-row :gutter="12">
           <el-col :xs="24" :sm="12" :lg="8">

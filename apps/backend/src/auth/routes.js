@@ -29,7 +29,18 @@ function checkCaptcha(ctx, id, code) {
 
 async function sessionUser(db, user) {
   const pages = await permissions.pageCodesFor(db, user.role);
-  const session = { ...service.publicUser(user), permissions: pages };
+  // 该角色经权限页「单独授权」(role_permissions.allowed=1) 的接口权限码。
+  // 页面码走 permissions；API 级覆盖授权通过 api_permissions 下发，供前端按钮级判定（如线索/商机移交）。
+  let apiPermissions = [];
+  try {
+    const [apiRows] = await db.query(
+      `SELECT permission_code FROM role_permissions
+       WHERE role = ? AND allowed = 1 AND permission_code LIKE 'api:%'`,
+      [user.role]
+    );
+    apiPermissions = apiRows.map((row) => row.permission_code);
+  } catch (_) { /* 权限表未迁移时按空集合处理，默认角色（admin/店长）不受影响 */ }
+  const session = { ...service.publicUser(user), permissions: pages, api_permissions: apiPermissions };
   // 跨门店角色（工程师/队长）补充其负责的门店 ID 列表，供看板门店选择器使用
   if (['electrical_engineer', 'structural_engineer', 'construction_captain'].includes(user.role)) {
     const ids = new Set();

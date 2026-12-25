@@ -173,54 +173,16 @@ async function createOrder(db, payload, user) {
   if (depositMethod !== 'bank') badRequest('invalid_payment_method');
 
   return withTransaction(db, async (conn) => {
-    // 零售订单可选绑定商机；商机与有效订单一一对应
-    const prospectId = payload.prospect_id ? Number(payload.prospect_id) : null;
-    let prospect = null;
-    if (prospectId) {
-      const [prospects] = await conn.query('SELECT * FROM prospects WHERE id = ? FOR UPDATE', [prospectId]);
-      if (!prospects.length) badRequest('prospect_not_found');
-      prospect = prospects[0];
-      assertStore(user, prospect.store_id);
-      if (Number(prospect.store_id) !== Number(storeId)) badRequest('prospect_store_mismatch');
-      if (prospect.status === 'lost') fail('prospect_lost', 409);
-      const [bound] = await conn.query(
-        "SELECT id FROM sales_orders WHERE prospect_id = ? AND status <> 'cancelled' LIMIT 1", [prospectId]
-      );
-      if (bound.length) fail('prospect_already_ordered', 409);
+    // 规则：所有零售订单不与任何商机建立关联（前端同步屏蔽商机绑定入口）；
+    // 绕过前端显式传 prospect_id 时直接拒绝，保证零售业绩只计入门店团队。
+    if (payload.prospect_id !== undefined && payload.prospect_id !== null && payload.prospect_id !== '') {
+      badRequest('retail_order_prospect_forbidden');
     }
+    const prospectId = null;
 
     let customerId = payload.customer_id ? Number(payload.customer_id) : null;
     let customerSnapshot;
-    if (prospect) {
-      if (prospect.customer_id) {
-        const [customers] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [prospect.customer_id]);
-        if (customers.length) customerSnapshot = customers[0];
-      }
-      if (!customerSnapshot && prospect.lead_id) {
-        const [leads] = await conn.query('SELECT * FROM leads WHERE id = ? LIMIT 1', [prospect.lead_id]);
-        if (leads.length) {
-          customerSnapshot = await projectService.syncLeadCustomerProfile(conn, leads[0], user, {
-            name: prospect.name, phone: prospect.phone, email: prospect.email,
-          });
-        }
-      }
-      if (!customerSnapshot) {
-        customerSnapshot = await projectService.createCustomerProfile(conn, {
-          store_id: prospect.store_id, name: prospect.name, phone: prospect.phone, email: prospect.email,
-          source: 'prospect', owner_user_id: prospect.owner_user_id, owner_user_name: prospect.owner_user_name,
-        }, user);
-      }
-      if (customerId && Number(customerId) !== Number(customerSnapshot.id)) {
-        badRequest('prospect_customer_mismatch');
-      }
-      customerId = customerSnapshot.id;
-      if (Number(prospect.customer_id || 0) !== Number(customerId)) {
-        await conn.query('UPDATE prospects SET customer_id = ? WHERE id = ?', [customerId, prospect.id]);
-        if (prospect.lead_id) {
-          await conn.query('UPDATE leads SET customer_id = ? WHERE id = ?', [customerId, prospect.lead_id]);
-        }
-      }
-    } else if (customerId) {
+    if (customerId) {
       const [customers] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
       if (!customers.length) badRequest('customer_not_found');
       customerSnapshot = customers[0];
@@ -565,20 +527,18 @@ async function confirmOrder(db, id, user) {
   if (rows[0].status !== 'draft') fail('order_not_draft', 409);
   return withTransaction(db, async (conn) => {
     await conn.query("UPDATE sales_orders SET status = 'confirmed', confirmed_by = ?, confirmed_at = NOW() WHERE id = ?", [user.id, id]);
-    await commissionService.allocateForOrder(conn, {
-      orderId: Number(id), orderNo: rows[0].order_no, storeId: rows[0].store_id,
-      customerId: rows[0].customer_id, prospectId: rows[0].prospect_id,
-      totalAmount: rows[0].total_amount,
-      actor: {
-        id: rows[0].created_by || user.id,
-        name: rows[0].created_by_name || user.name,
-      },
+    // 提成触发节点：订单状态变更为「成交」(confirmed) 且客户全额付款。
+    // 零售单开单即全额收款，此处闸口通过即核算；项目单尾款未结清时返回 deferred，
+    // 由财务收款确认（finance.confirmReceipt）在全款到账时再次触发，不得提前计提。
+    const commission = await commissionService.settleOrderAfterPayment(conn, Number(id), {
+      actor: user, trigger: 'order_confirm',
     });
     await record(conn, {
       module: 'sales', entity: 'sales_order', entityId: id, action: 'confirm',
-      actor: { id: user.id, name: user.name }, before: { status: 'draft' }, after: { status: 'confirmed' },
+      actor: { id: user.id, name: user.name }, before: { status: 'draft' },
+      after: { status: 'confirmed', commission_trigger: commission || null },
     });
-    return { id: Number(id), status: 'confirmed' };
+    return { id: Number(id), status: 'confirmed', commission };
   });
 }
 

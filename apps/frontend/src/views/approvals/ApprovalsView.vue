@@ -183,6 +183,8 @@ const BIZ_TYPES = [
   { value: 'prospect_loss', label: '商机流失审批' },
   { value: 'structural_quote', label: '结构工程报价审批' },
   { value: 'package_publish', label: '套餐上架审批' },
+  { value: 'ownership_transfer', label: '线索/商机移交' },
+  { value: 'project_create', label: '无商机项目工单' },
 ];
 
 const bizLabel = (value) => t((BIZ_TYPES.find((item) => item.value === value) || {}).label || value || '-');

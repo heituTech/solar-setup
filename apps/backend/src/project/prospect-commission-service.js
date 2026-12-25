@@ -133,6 +133,8 @@ async function createOrderLink(db, payload, user) {
   if (!prospectId) badRequest('prospect_id_required');
   if (!orderId) badRequest('order_id_required');
   if (!calc.ORDER_KINDS.includes(kind)) badRequest('invalid_order_kind');
+  // 2026-12 规则：零售订单一律不与商机建立关联（历史 retail 映射仅保留用于旧快照只读追溯）
+  if (kind === 'retail') badRequest('retail_order_prospect_forbidden');
 
   return withTransaction(db, async (conn) => {
     const [prospectRows] = await conn.query(

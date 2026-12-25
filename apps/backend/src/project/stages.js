@@ -104,7 +104,10 @@ function stageBlockers(bundle) {
       requirement && requirement.prescreen_status !== 'passed' && 'requirement_prescreen_not_passed',
     ].filter(Boolean),
     survey: [
-      !(appointment && appointment.status === 'confirmed') && 'survey_appointment_not_confirmed',
+      // 客户已确认(confirmed)或工程师已到场(arrived)均视为预约环节完成：
+      // 双工程师到场后 appointment=arrived，不应再要求补一次客户确认（2026-12 P2）
+      !(appointment && ['confirmed', 'arrived'].includes(appointment.status))
+        && 'survey_appointment_not_confirmed',
       !bundle.survey && 'survey_not_submitted',
       // 合规性（产权/土地硬卡/物业许可）已改为销售线下确认 + 节点提醒，不再阻塞勘测提交与阶段流转
       solution && solution.status !== 'confirmed' && 'solution_not_confirmed',

@@ -60,7 +60,7 @@ router.beforeEach(async (to) => {
     const okUser = await auth.refresh();
     if (!okUser) return { path: '/login', query: { redirect: to.fullPath } };
   }
-  if (!Array.isArray(auth.user?.permissions)) await auth.refresh();
+  if (!Array.isArray(auth.user?.permissions) || !Array.isArray(auth.user?.api_permissions)) await auth.refresh();
   if (to.meta.perm && !auth.hasPage(to.meta.perm)) {
     return to.path === auth.homePath ? false : { path: auth.homePath };
   }

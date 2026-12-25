@@ -159,6 +159,58 @@ const ownersForStore = (storeId) => owners.value.filter(
   (owner) => !storeId || Number(owner.store_id) === Number(storeId),
 );
 
+// 线索移交：默认 admin/店长可调用，其他角色由后端权限页按权限码授权
+const LEAD_TRANSFER_PERMISSION = 'api:POST /pv/api/erp/project/leads/:id/transfer';
+const canTransfer = computed(() => auth.isAdmin || auth.role === 'store_manager'
+  || auth.canApi(LEAD_TRANSFER_PERMISSION));
+const TRANSFER_ERROR_TEXT = {
+  transfer_forbidden: '无移交权限',
+  store_forbidden: '不能跨门店移交',
+  transfer_same_owner: '目标归属人与当前归属人相同',
+  transfer_request_pending: '已有待审批的移交申请，请勿重复提交',
+  transfer_target_not_found: '移交目标用户不存在',
+  invalid_transfer_target: '移交目标无效（需为本店在职销售）',
+};
+
+const transferDialog = ref(false);
+const transferSaving = ref(false);
+const transferTarget = ref(null);
+const transferForm = reactive({ to_user_id: null, reason: '' });
+
+function openTransfer(row) {
+  transferTarget.value = row;
+  transferForm.to_user_id = null;
+  transferForm.reason = '';
+  transferDialog.value = true;
+}
+
+async function submitTransfer() {
+  const row = transferTarget.value;
+  if (!row) return;
+  if (!transferForm.to_user_id) return ElMessage.warning(t('请选择新的归属人'));
+  transferSaving.value = true;
+  try {
+    const result = await post(`/project/leads/${row.id}/transfer`, {
+      to_user_id: transferForm.to_user_id,
+      reason: transferForm.reason || undefined,
+    });
+    transferDialog.value = false;
+    if (result?.approval_required) {
+      ElMessage.warning(result.message || t('该移交需系统管理员审批'));
+    } else {
+      ElMessage.success(t('移交成功'));
+    }
+    await load();
+    if (drawer.value && detail.value?.lead?.id === row.id) {
+      try { await refreshDetail(); } catch { /* 详情刷新失败不阻塞 */ }
+    }
+  } catch (error) {
+    ElMessage.error(TRANSFER_ERROR_TEXT[error.code] || error.message || t('移交失败'));
+  } finally {
+    transferSaving.value = false;
+  }
+}
+
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
   if (filters.status) params.set('status', filters.status);
@@ -671,9 +723,13 @@ onMounted(async () => {
       </el-table-column>
       <el-table-column prop="created_by_name" :label="$t('创建人')" width="110" />
       <el-table-column prop="created_at" :label="$t('创建时间')" min-width="160" sortable="custom" />
-      <el-table-column :label="$t('操作')" width="370" class-name="col-actions" fixed="right">
+      <el-table-column :label="$t('操作')" width="430" class-name="col-actions" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('详情') }}</el-button>
+          <el-button
+            v-if="canTransfer"
+            size="small" text type="warning" @click="openTransfer(row)"
+          >{{ $t('移交') }}</el-button>
           <el-button
             v-if="canWriteRow(row)"
             size="small" text type="info" :loading="syncingId === row.id" @click="syncCustomer(row)"
@@ -905,6 +961,9 @@ onMounted(async () => {
             && !detail.prospect && canWriteRow(detail.lead)" class="drawer-footer">
             <el-button type="success" @click="qualifyLead(detail.lead)">{{ $t('转为商机') }}</el-button>
           </div>
+          <div v-if="canTransfer" class="drawer-footer">
+            <el-button type="warning" @click="openTransfer(detail.lead)">{{ $t('移交线索') }}</el-button>
+          </div>
         </template>
       </div>
     </el-drawer>
@@ -1007,6 +1066,32 @@ onMounted(async () => {
         <el-button type="success" :loading="prospectSaving" @click="submitQualify">{{ $t('确认转商机') }}</el-button>
       </template>
     </el-dialog>
+
+    <!-- 线索移交：同店归属人；店长把销售名下线索移交给本人时转 admin 审批 -->
+    <el-dialog v-model="transferDialog" :title="$t('移交线索')" width="min(520px, 92vw)">
+      <el-form label-position="top">
+        <el-form-item :label="$t('当前归属人')">
+          <el-input :model-value="transferTarget?.owner_user_name || $t('待认领')" disabled />
+        </el-form-item>
+        <el-form-item :label="$t('新归属人')" required>
+          <el-select v-model="transferForm.to_user_id" filterable style="width:100%"
+            :placeholder="$t('请选择同店新归属人')">
+            <el-option v-for="owner in ownersForStore(transferTarget?.store_id)" :key="owner.id" :value="owner.id"
+              :label="owner.store_name ? `${owner.name}（${owner.store_name}）` : owner.name" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="$t('移交原因')">
+          <el-input v-model="transferForm.reason" type="textarea" :rows="3" maxlength="500" show-word-limit
+            :placeholder="$t('选填，最多 500 字')" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <div class="transfer-dialog-footer">
+          <el-button @click="transferDialog = false">{{ $t('取消') }}</el-button>
+          <el-button type="primary" :loading="transferSaving" @click="submitTransfer">{{ $t('确认移交') }}</el-button>
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1069,5 +1154,7 @@ onMounted(async () => {
   .customer-option-meta { max-width: 55%; overflow: hidden; text-overflow: ellipsis; }
   .quiz-total { line-height: 1.8; }
   .drawer-footer .el-button { width: 100%; min-height: 44px; }
+  .transfer-dialog-footer { display: flex; gap: 8px; }
+  .transfer-dialog-footer .el-button { flex: 1; margin-left: 0; min-height: 42px; }
 }
 </style>

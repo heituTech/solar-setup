@@ -6,6 +6,7 @@ const {
   badRequest, notFound, fail, str, pageParams, paged, sortClause,
 } = require('../common/http');
 const { isAdmin, storeFilter } = require('../common/scope');
+const salesRules = require('./sales-rules');
 
 // 默认规则：个人提成总额 2.5%，其中线索提供人 16%（=0.4%），跟进成交人 84%（=2.1%）；
 // 门店团队提成 1%，需月度成交金额达成目标后发放。占位与比例均支持管理员按月维护。
@@ -160,6 +161,178 @@ async function allocateForOrder(conn, {
     id: inserted.insertId, rule_month: ruleMonth,
     provider_amount: providerAmount, owner_amount: ownerAmount,
     provider_credit: providerCredit, owner_credit: ownerCredit,
+  };
+}
+
+/**
+ * 成交 + 全额付款触发的提成核算（2026-12 规则，实时链路唯一入口）。
+ *
+ * 触发时机（由调用方保证，不得提前/延后）：
+ *   - 订单确认(confirmed=成交)事务内：零售单开单即全款，此处满足闸口即核算；
+ *   - 财务收款确认事务内：最后一笔收款确认后累计已确认回款达到订单总额，立即核算。
+ *
+ * 资格与基数全部来自 sales-rules 纯判定：
+ *   - 零售订单：不产生任何个人提成（仅门店团队业绩/团队到账提成）；
+ *   - 未绑商机的项目工单：无线索提成，工单创建人取得全部个人提成；
+ *   - 绑商机订单：线索提成唯一归「线索转商机操作人」，跟进提成归商机 owner；
+ *   - 店长全程独立完成转化+下单：个人提成全部豁免，仅保留团队当月到账提成；
+ *   - 核算基数唯一取触发时该订单「累计已确认实际回款」。
+ *
+ * 幂等：commission_records.uk_commission_order 保证一单一记录；作废走 reverseForOrder。
+ * @returns {Promise<object|null>} deferred/skipped/落库结果
+ */
+async function settleOrderAfterPayment(conn, orderId, { actor = {}, trigger = 'receipt_paid' } = {}) {
+  const id = Number(orderId);
+  if (!id) return null;
+  const [orderRows] = await conn.query('SELECT * FROM sales_orders WHERE id = ? LIMIT 1', [id]);
+  if (!orderRows.length) return null;
+  const order = orderRows[0];
+
+  const [exists] = await conn.query(
+    'SELECT id, status FROM commission_records WHERE order_id = ? LIMIT 1', [id]
+  );
+  if (exists.length) return { skipped: true, reason: 'already_allocated', record_id: Number(exists[0].id) };
+
+  // 该订单关联的项目工单（项目订单以 projects.sales_order_id 反向识别；无项目=零售单）
+  const [projectRows] = await conn.query(
+    'SELECT * FROM projects WHERE sales_order_id = ? LIMIT 1', [id]
+  );
+  const project = projectRows[0] || null;
+  const kind = project ? 'project' : 'retail';
+
+  // 实际回款：收款单可挂销售单或项目（项目尾款收款仅挂项目+应收），OR 匹配不会重复计行
+  const [[paidRow]] = await conn.query(
+    `SELECT COALESCE(SUM(amount), 0) AS total FROM receipts
+     WHERE status = 'confirmed' AND (sales_order_id = ? OR (? IS NOT NULL AND project_id = ?))`,
+    [id, project ? project.id : null, project ? project.id : null]
+  );
+  const paidAmount = round2(paidRow.total);
+  const gate = salesRules.isOrderFullyPaid({
+    status: order.status, totalAmount: order.total_amount, paidAmount,
+  });
+  if (!gate.complete) {
+    return { deferred: true, reason: gate.reason, paid_amount: paidAmount, total_amount: round2(order.total_amount) };
+  }
+
+  const prospectId = order.prospect_id || (project && project.prospect_id) || null;
+  let prospect = null;
+  let lead = null;
+  if (prospectId) {
+    const [prospectRows] = await conn.query(
+      `SELECT p.*, l.id AS lead_row_id, l.provider_user_id, l.provider_user_name
+       FROM prospects p LEFT JOIN leads l ON l.id = p.lead_id
+       WHERE p.id = ? LIMIT 1`,
+      [prospectId]
+    );
+    if (prospectRows.length) {
+      const row = prospectRows[0];
+      prospect = row;
+      lead = row.lead_id ? {
+        id: row.lead_row_id || row.lead_id,
+        provider_user_id: row.provider_user_id,
+        provider_user_name: row.provider_user_name,
+      } : null;
+    }
+  }
+
+  const userIds = [...new Set([
+    order.created_by, project && project.created_by, project && project.sales_user_id,
+    prospect && prospect.owner_user_id, prospect && prospect.converter_user_id,
+    lead && lead.provider_user_id,
+  ].map(salesRules.toId).filter(Boolean))];
+  const userMap = new Map();
+  if (userIds.length) {
+    const [userRows] = await conn.query(
+      `SELECT id, name, role FROM users WHERE id IN (${userIds.map(() => '?').join(',')})`, userIds
+    );
+    for (const row of userRows) userMap.set(Number(row.id), row);
+  }
+
+  const decision = salesRules.resolveCommissionParties({
+    kind, order, project, prospect, lead, users: userMap, paidAmount, trigger,
+  });
+
+  // 零售单：不写个人提成记录（团队业绩由 sales_orders 汇总，团队/店长提成走月度快照）
+  if (!decision.personal) {
+    return { skipped: true, reason: decision.skip_reason, paid_amount: paidAmount };
+  }
+
+  const ruleMonth = currentMonth();
+  const storeId = Number(order.store_id || (project && project.store_id) || 0);
+  const rule = await ruleFor(conn, storeId, ruleMonth);
+  const mode = MODES.includes(rule.mode) ? rule.mode : 'split';
+  const basis = decision.basis;
+  const total = round2(basis * (Number(rule.commission_rate) || 0) / 100);
+
+  let providerAmount = 0;
+  let ownerAmount = total;
+  let providerCredit = 0;
+  let ownerCredit = 1;
+  const leadParty = decision.lead;
+  const ownerParty = decision.owner;
+
+  if (decision.suppress_personal) {
+    // 店长全程独立完成：个人提成全部为 0，仅保留审计记录与团队到账提成
+    providerAmount = 0; ownerAmount = 0; providerCredit = 0; ownerCredit = 0;
+  } else if (decision.mode === 'unbound_project_creator_full') {
+    // 未绑商机工单：创建人取得全部个人提成，无线索部分
+    providerAmount = 0; providerCredit = 0;
+    ownerAmount = total; ownerCredit = 1;
+  } else if (leadParty && ownerParty) {
+    if (mode === 'fixed') {
+      providerAmount = round2(rule.fixed_reward);
+      ownerAmount = total;
+      providerCredit = 0;
+      ownerCredit = 1;
+    } else {
+      const pct = Math.min(100, Math.max(0, Number(rule.provider_share_pct) || 0));
+      providerAmount = round2(total * pct / 100);
+      ownerAmount = round2(total - providerAmount);
+      providerCredit = Math.round(pct * 10) / 1000;
+      ownerCredit = Math.round((100 - pct) * 10) / 1000;
+    }
+  } else if (leadParty && !ownerParty) {
+    providerAmount = total; providerCredit = 1; ownerAmount = 0; ownerCredit = 0;
+  } else {
+    providerAmount = 0; providerCredit = 0;
+    ownerAmount = total; ownerCredit = 1;
+  }
+
+  const qualification = {
+    ...decision,
+    gate,
+    rule: {
+      mode, commission_rate: Number(rule.commission_rate) || 0,
+      provider_share_pct: Number(rule.provider_share_pct) || 0,
+    },
+    evaluated_at: new Date().toISOString(),
+  };
+
+  const [inserted] = await conn.query(
+    `INSERT INTO commission_records
+     (order_id, order_no, store_id, lead_id, customer_id, rule_month, amount_basis, commission_total, mode,
+      provider_user_id, provider_user_name, provider_amount, provider_credit,
+      owner_user_id, owner_user_name, owner_amount, owner_credit, status,
+      trigger_stage, paid_basis, qualification_json, settled_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?,NOW())`,
+    [id, order.order_no, storeId, prospect && prospect.lead_id ? Number(prospect.lead_id) : null,
+      order.customer_id || null, ruleMonth, basis, total, mode,
+      leadParty ? leadParty.id : null, leadParty ? leadParty.name : null,
+      providerAmount, providerCredit,
+      ownerParty ? ownerParty.id : null, ownerParty ? ownerParty.name : null,
+      ownerAmount, ownerCredit,
+      trigger, paidAmount, JSON.stringify(qualification)]
+  );
+  return {
+    id: Number(inserted.insertId),
+    order_id: id,
+    rule_month: ruleMonth,
+    basis,
+    trigger,
+    provider_amount: providerAmount,
+    owner_amount: ownerAmount,
+    suppressed: Boolean(decision.suppress_personal),
+    mode: decision.mode,
   };
 }
 
@@ -435,7 +608,8 @@ async function listAdjustments(db, id, query, user) {
 }
 
 module.exports = {
-  DEFAULT_RULE, currentMonth, ruleFor, allocateForOrder, reverseForOrder, refundForOrder,
+  DEFAULT_RULE, currentMonth, ruleFor, allocateForOrder, settleOrderAfterPayment,
+  reverseForOrder, refundForOrder,
   personalCommissionsOf,
   listRecords, getRule, putRule, adjust, listAdjustments,
 };

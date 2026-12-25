@@ -118,10 +118,13 @@ async function rejectElectrical() {
 }
 
 // 施工准备与技术交底
+// 状态白名单与后端 saveConstructionPreparation 完全对齐：勘测完成/已报价阶段即可录入工期与交底，
+// 避免签约前因 UI 禁用导致「无法填工期 → 队长不能排期确认 → 合同创建被 schedule 阻塞」的死锁（2026-12 P1）
+const PREP_EDIT_STATUSES = ['surveyed', 'quoted', 'contracted', 'material_issued'];
 const prepForm = reactive({ estimated_days: 1, milestones: [], method_statement: '', structural_briefing: '', electrical_briefing: '' });
-const canStructuralPrep = computed(() => ['contracted', 'material_issued'].includes(project.value.status)
+const canStructuralPrep = computed(() => PREP_EDIT_STATUSES.includes(project.value.status)
   && (auth.role === 'admin' || (auth.role === 'structural_engineer' && isAssigned('structural'))));
-const canElectricalPrep = computed(() => ['contracted', 'material_issued'].includes(project.value.status)
+const canElectricalPrep = computed(() => PREP_EDIT_STATUSES.includes(project.value.status)
   && (auth.role === 'admin' || (auth.role === 'electrical_engineer' && isAssigned('electrical'))));
 const canCaptainConfirm = computed(() => auth.role === 'construction_captain'
   && Number(project.value.captain_user_id) === Number(auth.user?.id)

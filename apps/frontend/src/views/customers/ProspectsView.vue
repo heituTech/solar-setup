@@ -84,15 +84,27 @@ const ownersForStore = (storeId) => owners.value.filter(
   (owner) => !storeId || Number(owner.store_id) === Number(storeId),
 );
 
-// 商机负责人移交（仅店长/管理员）
+// 商机移交：默认 admin/店长可调用，其他角色由后端权限页按权限码授权
+const PROSPECT_TRANSFER_PERMISSION = 'api:POST /pv/api/erp/project/prospects/:id/transfer';
+const canTransfer = computed(() => auth.isAdmin || auth.role === 'store_manager'
+  || auth.canApi(PROSPECT_TRANSFER_PERMISSION));
+const TRANSFER_ERROR_TEXT = {
+  transfer_forbidden: '无移交权限',
+  store_forbidden: '不能跨门店移交',
+  transfer_same_owner: '目标归属人与当前归属人相同',
+  transfer_request_pending: '已有待审批的移交申请，请勿重复提交',
+  transfer_target_not_found: '移交目标用户不存在',
+  invalid_transfer_target: '移交目标无效（需为本店在职销售）',
+};
+
 const transferDialog = ref(false);
 const transferSaving = ref(false);
 const transferTarget = ref(null);
-const transferForm = reactive({ owner_user_id: null, reason: '' });
+const transferForm = reactive({ to_user_id: null, reason: '' });
 
 function openTransfer(row) {
   transferTarget.value = row;
-  transferForm.owner_user_id = row.owner_user_id ?? null;
+  transferForm.to_user_id = null;
   transferForm.reason = '';
   transferDialog.value = true;
 }
@@ -100,21 +112,25 @@ function openTransfer(row) {
 async function submitTransfer() {
   const row = transferTarget.value;
   if (!row) return;
-  if (!transferForm.owner_user_id) return ElMessage.warning(t('请选择负责人'));
-  if (Number(transferForm.owner_user_id) === Number(row.owner_user_id || 0)) {
+  if (!transferForm.to_user_id) return ElMessage.warning(t('请选择新的负责人'));
+  if (Number(transferForm.to_user_id) === Number(row.owner_user_id || 0)) {
     return ElMessage.warning(t('请选择新的负责人'));
   }
   transferSaving.value = true;
   try {
-    await patch(`/project/prospects/${row.id}`, {
-      owner_user_id: transferForm.owner_user_id,
-      transfer_reason: transferForm.reason,
+    const result = await post(`/project/prospects/${row.id}/transfer`, {
+      to_user_id: transferForm.to_user_id,
+      reason: transferForm.reason || undefined,
     });
-    ElMessage.success(t('移交成功'));
     transferDialog.value = false;
+    if (result?.approval_required) {
+      ElMessage.warning(result.message || t('该移交需系统管理员审批'));
+    } else {
+      ElMessage.success(t('移交成功'));
+    }
     await load();
   } catch (error) {
-    ElMessage.error(error.message || t('移交失败'));
+    ElMessage.error(TRANSFER_ERROR_TEXT[error.code] || error.message || t('移交失败'));
   } finally {
     transferSaving.value = false;
   }
@@ -138,6 +154,7 @@ function openEdit(row) {
     phone: row.phone || '',
     email: row.email || '',
     expected_amount: Number(row.expected_amount) || 0,
+    expected_close_date: row.expected_close_date || null,
     quoted_amount: Number(row.quoted_amount) || 0,
     status: !auth.isAdmin && row.status === 'lost' ? 'negotiating' : row.status,
     owner_user_id: row.owner_user_id ?? null,
@@ -151,9 +168,14 @@ async function save() {
   try {
     const payload = { ...form.value };
     if (!canAssignOwner || !payload.owner_user_id) delete payload.owner_user_id;
-    await patch(`/project/prospects/${editingId.value}`, payload);
-    ElMessage.success(t('已保存'));
+    const result = await patch(`/project/prospects/${editingId.value}`, payload);
     dialog.value = false;
+    // 店长在编辑弹窗把销售名下商机改成自己 → 后端转系统管理员审批，归属暂不变
+    if (result?.approval_required) {
+      ElMessage.warning(result.message || t('该移交需系统管理员审批，通过后归属才会变更'));
+    } else {
+      ElMessage.success(t('已保存'));
+    }
     await load();
   } catch (error) {
     ElMessage.error(error.message || t('保存失败'));
@@ -264,6 +286,9 @@ onMounted(async () => {
       <el-table-column prop="expected_amount" :label="$t('预计金额')" width="120" align="right" sortable="custom">
         <template #default="{ row }">{{ Number(row.expected_amount || 0).toFixed(2) }}</template>
       </el-table-column>
+      <el-table-column prop="expected_close_date" :label="$t('预计成交')" width="115" sortable="custom">
+        <template #default="{ row }">{{ row.expected_close_date || '-' }}</template>
+      </el-table-column>
       <el-table-column prop="quoted_amount" :label="$t('报价金额')" width="120" align="right" sortable="custom">
         <template #default="{ row }">{{ Number(row.quoted_amount || 0).toFixed(2) }}</template>
       </el-table-column>
@@ -279,7 +304,7 @@ onMounted(async () => {
         <template #default="{ row }">
           <el-button v-if="auth.isAdmin || (canWrite(row) && !['won', 'lost'].includes(row.status))"
             size="small" text type="primary" @click="openEdit(row)">{{ $t('编辑') }}</el-button>
-          <el-button v-if="canAssignOwner && row.status !== 'lost'"
+          <el-button v-if="canTransfer && row.status !== 'lost'"
             size="small" text type="warning" @click="openTransfer(row)">{{ $t('移交') }}</el-button>
           <el-button v-if="canWrite(row)" size="small" text @click="openQuiz(row)">{{ $t('问卷') }}</el-button>
           <el-button v-if="canWrite(row) && !['won', 'lost', 'on_hold'].includes(row.status)"
@@ -307,6 +332,10 @@ onMounted(async () => {
         <el-form-item :label="$t('预计金额')">
           <el-input-number v-model="form.expected_amount" :min="0" :precision="2" style="width:100%" />
         </el-form-item>
+        <el-form-item :label="$t('预计成交日期')">
+          <el-date-picker v-model="form.expected_close_date" type="date" value-format="YYYY-MM-DD"
+            style="width:100%" :placeholder="$t('选择预计成交日期')" clearable />
+        </el-form-item>
         <el-form-item :label="$t('报价金额')">
           <el-input-number v-model="form.quoted_amount" :min="0" :precision="2" style="width:100%" />
         </el-form-item>
@@ -332,27 +361,30 @@ onMounted(async () => {
       </template>
     </el-dialog>
 
-    <!-- 商机负责人移交 -->
-    <el-dialog v-model="transferDialog" :title="$t('移交商机')" width="520px">
+    <!-- 商机负责人移交：店长把销售名下商机移交给本人时转 admin 审批 -->
+    <el-dialog v-model="transferDialog" :title="$t('移交商机')" width="min(520px, 92vw)">
       <el-alert :title="$t('商机负责人负责跟进，移交后由新负责人继续 follow-up')" type="info" :closable="false" show-icon />
       <el-form label-position="top" style="margin-top:16px">
         <el-form-item :label="$t('当前负责人')">
           <el-input :model-value="transferTarget?.owner_user_name || '-'" disabled />
         </el-form-item>
         <el-form-item :label="$t('新负责人')" required>
-          <el-select v-model="transferForm.owner_user_id" filterable style="width:100%"
-            :placeholder="$t('请选择新的负责人')">
+          <el-select v-model="transferForm.to_user_id" filterable style="width:100%"
+            :placeholder="$t('请选择同店新的负责人')">
             <el-option v-for="owner in ownersForStore(transferTarget?.store_id)" :key="owner.id" :value="owner.id"
               :label="owner.store_name ? `${owner.name}（${owner.store_name}）` : owner.name" />
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('移交原因')">
-          <el-input v-model="transferForm.reason" type="textarea" :rows="3" maxlength="500" show-word-limit />
+          <el-input v-model="transferForm.reason" type="textarea" :rows="3" maxlength="500" show-word-limit
+            :placeholder="$t('选填，最多 500 字')" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="transferDialog = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" :loading="transferSaving" @click="submitTransfer">{{ $t('确认移交') }}</el-button>
+        <div class="transfer-dialog-footer">
+          <el-button @click="transferDialog = false">{{ $t('取消') }}</el-button>
+          <el-button type="primary" :loading="transferSaving" @click="submitTransfer">{{ $t('确认移交') }}</el-button>
+        </div>
       </template>
     </el-dialog>
 
@@ -390,4 +422,9 @@ onMounted(async () => {
 .quiz-item { padding-bottom: 10px; border-bottom: 1px dashed var(--el-border-color-lighter); }
 .quiz-question { font-weight: 600; margin-bottom: 6px; }
 .quiz-total { color: var(--el-text-color-regular); }
+
+@media (max-width: 768px) {
+  .transfer-dialog-footer { display: flex; gap: 8px; }
+  .transfer-dialog-footer .el-button { flex: 1; margin-left: 0; min-height: 42px; }
+}
 </style>

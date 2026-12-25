@@ -128,7 +128,8 @@ function closeTicket() {
   return changeStatus('closed', t('确认关闭该工单？关闭后可重新打开。'));
 }
 function reopenTicket() {
-  return changeStatus('open');
+  // closed/in_progress/resolved 均可重开（后端支持任意合法状态 PATCH，closed→open 已验证）
+  return changeStatus('open', t('确认重新打开该工单？'));
 }
 
 /* ------------------------------- 任务操作 ------------------------------ */
@@ -221,10 +222,11 @@ async function submitTask() {
   if (!String(taskForm.title || '').trim()) return ElMessage.warning(t('请填写任务标题'));
   taskSaving.value = true;
   try {
+    const assigneeId = taskForm.assignee_user_id ? Number(taskForm.assignee_user_id) : null;
     await post(`/aftersales/tickets/${props.ticketId}/tasks`, {
       title: taskForm.title,
       description: taskForm.description || null,
-      assignee_user_id: taskForm.assignee_user_id || null,
+      assignee_user_id: assigneeId,
       due_at: taskForm.due_at || null,
     });
     ElMessage.success(t('任务已创建'));
@@ -306,8 +308,9 @@ async function submitTask() {
             {{ $t('关闭工单') }}
           </el-button>
           <el-button
-            v-if="ticket.status === 'in_progress' || ticket.status === 'resolved'"
+            v-if="['in_progress', 'resolved', 'closed'].includes(ticket.status)"
             size="small"
+            :type="ticket.status === 'closed' ? 'warning' : 'default'"
             @click="reopenTicket"
           >
             {{ $t('重新打开') }}

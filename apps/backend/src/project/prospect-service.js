@@ -19,6 +19,7 @@ const {
   syncLeadCustomerProfile, createCustomerProfile, updateCustomerProfile,
 } = require('./service');
 const { resolveProspectLevelByScore } = require('./level');
+const transferService = require('./transfer-service');
 const { normalizePhone, phoneKeywordCondition } = require('../common/phone');
 
 const PROSPECT_STATUS = ['in_progress', 'quoted', 'negotiating', 'won', 'lost', 'on_hold'];
@@ -45,6 +46,16 @@ function parseProspectQuiz(payload) {
 function prospectStatusOf(value, fallback = null) {
   const status = str(value, { max: 30 });
   return PROSPECT_STATUS.includes(status) ? status : fallback;
+}
+
+/** 仅接受 YYYY-MM-DD；空值归一为 null（预计成交日期，2026-12 新增）。 */
+function dateOnly(value, errorCode = 'invalid_date') {
+  if (value === undefined || value === null || value === '') return null;
+  const text = String(value).trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) badRequest(errorCode);
+  const date = new Date(`${text}T00:00:00`);
+  if (Number.isNaN(date.getTime())) badRequest(errorCode);
+  return text;
 }
 
 async function getProspectRaw(db, id) {
@@ -159,6 +170,7 @@ async function qualifyLead(db, leadId, payload, user) {
     const customer = await syncLeadCustomerProfile(conn, lead, user, { email });
 
     const amount = money(payload.expected_amount, 0);
+    const expectedCloseDate = dateOnly(payload.expected_close_date, 'invalid_expected_close_date');
     const levelInfo = await resolveProspectLevelByScore(conn, quiz.quiz_total);
     const prospectNo = await nextCode(conn, 'prospect', 'PS', { width: 4 });
     const [inserted] = await conn.query(
@@ -166,16 +178,17 @@ async function qualifyLead(db, leadId, payload, user) {
        (prospect_no, lead_id, customer_id, store_id, name, phone, email, source, status,
         level_id, level_name, level_score,
         quiz_willingness, quiz_requirement, quiz_budget, quiz_timeline, quiz_authority, quiz_total,
-        owner_user_id, owner_user_name, expected_amount, qualified_at, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,'in_progress',?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?)`,
+        owner_user_id, owner_user_name, converter_user_id, converter_user_name, converted_at,
+        expected_amount, expected_close_date, qualified_at, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?,'in_progress',?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?,NOW(),?,?)`,
       [prospectNo, lead.id, customer.id, lead.store_id,
         customer.name || lead.contact_name, normalizePhone(customer.phone || lead.phone) || null,
         email || customer.email || null, lead.source,
         levelInfo.id, levelInfo.name, levelInfo.score,
         quiz.quiz_willingness, quiz.quiz_requirement, quiz.quiz_budget,
         quiz.quiz_timeline, quiz.quiz_authority, quiz.quiz_total,
-        lead.owner_user_id, lead.owner_user_name, amount,
-        user.id, user.name]
+        lead.owner_user_id, lead.owner_user_name, user.id, user.name,
+        amount, expectedCloseDate, user.id, user.name]
     );
     await record(conn, {
       module: 'project', entity: 'prospect', entityId: inserted.insertId, action: 'create',
@@ -246,7 +259,8 @@ async function listProspects(db, query, user) {
   const order = sortClause(query, {
     id: 'pr.id', prospect_no: 'pr.prospect_no', name: 'pr.name', phone: 'pr.phone',
     status: 'pr.status', owner_user_name: 'pr.owner_user_name', store_name: 's.name',
-    expected_amount: 'pr.expected_amount', quoted_amount: 'pr.quoted_amount',
+    expected_amount: 'pr.expected_amount', expected_close_date: 'pr.expected_close_date',
+    quoted_amount: 'pr.quoted_amount',
     won_amount: 'pr.won_amount', level_name: 'pr.level_name', level_score: 'pr.level_score',
     created_at: 'pr.created_at',
   }, 'pr.id DESC');
@@ -297,6 +311,25 @@ async function resolveProspectOwner(db, payload, user, prospect) {
 async function updateProspect(db, id, payload, user) {
   const prospect = await getProspectRaw(db, id);
   assertProspectWritable(user, prospect);
+
+  // 归属人变更统一收敛到移交服务，防止经通用 PATCH 通道绕过「店长自移交需 admin 审批」：
+  //  - 店员仍不得通过 PATCH 改 owner（与 resolveProspectOwner 原限制一致；被单独授权的店员
+  //    应走专用 POST /prospects/:id/transfer）；
+  //  - admin/店长的普通改派在移交服务内同事务直移并写审计/流水；
+  //  - 店长把他人（销售）名下商机移交给本人时，移交服务落 pending_admin 审批单，归属暂不变。
+  if (payload.owner_user_id !== undefined && payload.owner_user_id !== null && payload.owner_user_id !== '') {
+    if (!isAdmin(user) && user.role !== 'store_manager') fail('prospect_owner_change_forbidden', 403);
+    const nextOwnerId = Number(payload.owner_user_id);
+    if (nextOwnerId && nextOwnerId !== Number(prospect.owner_user_id || 0)) {
+      return transferService.createTransfer(db, {
+        object_type: 'prospect',
+        object_id: prospect.id,
+        to_user_id: nextOwnerId,
+        reason: str(payload.transfer_reason, { max: 500 }) || undefined,
+      }, user);
+    }
+  }
+
   // 超级管理员可直接调整任意状态；从未成交改为已成交时仍走成交逻辑，确保生成/关联客户
   const adminWin = isAdmin(user)
     && prospectStatusOf(payload.status) === 'won'
@@ -327,6 +360,10 @@ async function updateProspect(db, id, payload, user) {
   if (payload.expected_amount !== undefined) {
     sets.push('expected_amount = ?');
     params.push(money(payload.expected_amount, 0));
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, 'expected_close_date')) {
+    sets.push('expected_close_date = ?');
+    params.push(dateOnly(payload.expected_close_date, 'invalid_expected_close_date'));
   }
   if (payload.quoted_amount !== undefined) {
     sets.push('quoted_amount = ?');

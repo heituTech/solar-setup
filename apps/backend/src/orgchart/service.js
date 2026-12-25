@@ -14,6 +14,7 @@
 const { withTransaction } = require('../common/db');
 const { record } = require('../common/audit');
 const { badRequest, notFound, fail } = require('../common/http');
+const { leadNotConvertedCondition } = require('../project/lead-prospect-stats');
 
 /**
  * 组织架构图数据：门店簇 + 跨门店角色节点 + 关联连线
@@ -140,9 +141,8 @@ async function salesOverview(db, user, query = {}) {
     leadWhere += ' AND status = ?';
     leadParams.push(lead_status);
   } else if (includeQualified) {
-    // 手动开启：仍排除“已映射为商机”的合格线索，避免与 Prospect 节点重复
-    leadWhere += ` AND NOT (l.status = 'qualified'
-      AND EXISTS (SELECT 1 FROM prospects qp WHERE qp.lead_id = l.id))`;
+    // 手动开启：仍排除“已映射为商机”的合格线索，避免与 Prospect 节点重复（与概览统计共用口径）
+    leadWhere += ` AND ${leadNotConvertedCondition('l')}`;
   } else {
     // 默认隐藏所有 Qualified Lead 节点
     leadWhere += " AND l.status <> 'qualified'";
@@ -314,8 +314,7 @@ async function kanbanOverview(db, user, query = {}) {
     leadSql += ' AND l.status = ?';
     leadParams.push(String(query.lead_status));
   } else if (includeQualified) {
-    leadSql += ` AND NOT (l.status = 'qualified'
-      AND EXISTS (SELECT 1 FROM prospects qp WHERE qp.lead_id = l.id))`;
+    leadSql += ` AND ${leadNotConvertedCondition('l')}`;
   } else {
     leadSql += " AND l.status <> 'qualified'";
   }
@@ -471,8 +470,7 @@ async function reviewQueue(db, user, query = {}) {
      FROM leads l
      WHERE l.store_id = ?
        AND l.status NOT IN (?, ?)
-       AND NOT (l.status = 'qualified'
-         AND EXISTS (SELECT 1 FROM prospects p WHERE p.lead_id = l.id))
+       AND ${leadNotConvertedCondition('l')}
      ORDER BY l.id`,
     [storeId, ...KANBAN_LEAD_HIDDEN_STATUSES]
   );

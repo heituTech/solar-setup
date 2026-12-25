@@ -21,6 +21,7 @@ const financeService = require('../finance/service');
 const inventoryService = require('../inventory/service');
 const aftersalesService = require('../aftersales/service');
 const targetsService = require('../targets/service');
+const leadProspectStats = require('../project/lead-prospect-stats');
 
 const { STATUS } = projectService;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -43,7 +44,6 @@ const LEAD_STATUS_LABEL = {
   new: '新建', unassigned: '未分配', assigned: '已分配', contacted: '已联系',
   qualified: '已合格', disqualified: '不合格', lost_lead: '流失线索',
 };
-const PENDING_LEAD_STATUSES = ['new', 'assigned', 'contacted', 'qualified'];
 
 const METHOD_LABEL = {
   cash: '现金', bank: '银行转账/二维码', wechat: '微信', alipay: '支付宝', payment_gateway: '支付渠道',
@@ -216,6 +216,8 @@ async function shopPayload(db, user, tc, storeId) {
   const overdueAmount = round2(outstanding.overdue.reduce(
     (sum, item) => sum + (Number(item.amount) - Number(item.received_amount)), 0
   ));
+  // 线索/商机统一口径：admin 全公司，店长本门店；已转化 qualified 线索不在线索维度重复计数
+  const salesStats = await leadProspectStats.loadLeadProspectStats(db, { storeId: storeId || null });
 
   const cards = [
     card('today_sales', '今日销售', salesToday.amount, {
@@ -234,6 +236,15 @@ async function shopPayload(db, user, tc, storeId) {
     card('active_projects', '在建项目', stagesInfo.total - stagesInfo.of('已结清', '已闭环'), {
       hint: hint('未结清项目'),
     }),
+    card('pending_leads', '待跟进线索', salesStats.lead.pending, {
+      hint: hint('不含已转化为商机的线索'),
+    }),
+    card('pending_prospects', '待跟进商机', salesStats.prospect.pending, {
+      hint: hint('进行中商机'),
+    }),
+    card('won_prospects', '已成交商机', salesStats.prospect.won, {
+      tone: salesStats.prospect.won ? 'success' : 'default',
+    }),
     card('month_sales', '本月销售', monthAmount, {
       format: 'money', hint: monthHint,
     }),
@@ -242,6 +253,9 @@ async function shopPayload(db, user, tc, storeId) {
   const charts = [
     chart('sales_trend', 'area', '近 30 天销售趋势', salesTrend, { unit: 'money' }),
     chart('stage_donut', 'donut', '项目阶段分布', stages, { unit: 'number' }),
+    chart('lead_prospect_queue', 'bar', '线索/商机跟进统计', salesStats.queue, { horizontal: true }),
+    chart('lead_pending_donut', 'donut', '待跟进线索状态', salesStats.lead.pending_breakdown, { unit: 'number' }),
+    chart('prospect_status_donut', 'donut', '商机状态分布', salesStats.prospect.status_breakdown, { unit: 'number' }),
   ];
 
   const lists = [
@@ -354,7 +368,7 @@ async function clerkPayload(db, user, tc) {
   const storeId = Number(user.store_id || 0);
   const keys14 = dayKeys(tc.today, 14);
   const [
-    todayRow, monthRow, myTrend, leadRows, customerRow, stageRow, activeProjects, myLeads,
+    todayRow, monthRow, myTrend, customerRow, stageRow, activeProjects, myLeads,
   ] = await Promise.all([
     db.query(
       `SELECT COALESCE(SUM(total_amount), 0) AS amount, COUNT(*) AS count FROM sales_orders
@@ -370,9 +384,6 @@ async function clerkPayload(db, user, tc) {
        FROM sales_orders
        WHERE status <> 'cancelled' AND created_by = ? AND created_at >= DATE_SUB(CURDATE(), INTERVAL 13 DAY)
        GROUP BY d`, [user.id], keys14),
-    db.query(
-      `SELECT status, COUNT(*) AS total FROM leads WHERE owner_user_id = ? GROUP BY status`, [user.id]
-    ),
     // 客户档案全局化后无 owner 绑定：「我的客户」改按本人下单/成交项目服务过的去重客户统计
     db.query(
       `SELECT COUNT(DISTINCT c.id) AS total FROM customers c
@@ -413,12 +424,10 @@ async function clerkPayload(db, user, tc) {
   const rate = summary && summary.achievement ? Number(summary.achievement.converted_deal) || 0 : 0;
   const actTarget = summary && summary.effective_target ? Number(summary.effective_target.converted_deal) || 0 : 0;
   const actActual = summary && summary.actual ? Number(summary.actual.converted_deal) || 0 : 0;
-  const leadCounts = leadRows[0].map((item) => ({
-    label: LEAD_STATUS_LABEL[item.status] || item.status, value: Number(item.total),
-  }));
-  const pendingLeads = leadRows[0]
-    .filter((item) => PENDING_LEAD_STATUSES.includes(item.status))
-    .reduce((sum, item) => sum + Number(item.total), 0);
+  // 我的线索/商机统一按 owner_user_id 统计；已转化线索只计入商机，不重复留在待跟进线索
+  const salesStats = await leadProspectStats.loadLeadProspectStats(db, { ownerId: user.id });
+  const leadCounts = salesStats.lead.pending_breakdown;
+  const pendingLeads = salesStats.lead.pending;
   const projectCount = stageRow[0].reduce((sum, item) => sum + Number(item.total), 0);
 
   return {
@@ -436,13 +445,18 @@ async function clerkPayload(db, user, tc) {
         hint: actTarget > 0 ? hint('目标 {amount}', { amount: `${round2(actTarget)} kW` }) : hint('本月未设目标'),
         tone: rate >= 100 ? 'success' : rate >= 60 ? 'warning' : 'danger',
       }),
-      card('my_leads', '待跟进线索', pendingLeads, { hint: hint('已分配或已联系') }),
+      card('my_leads', '待跟进线索', pendingLeads, { hint: hint('不含已转化为商机的线索') }),
+      card('my_pending_prospects', '待跟进商机', salesStats.prospect.pending, {
+        hint: hint('进行中商机'),
+      }),
       card('my_customers', '我的客户', customerRow[0][0].total, { hint: hint('客户档案') }),
       card('my_projects', '我的在建项目', projectCount, { hint: hint('未结清项目') }),
     ],
     charts: [
       chart('my_trend', 'bar', '近 14 天我的开单', myTrend, { unit: 'money' }),
-      chart('lead_donut', 'donut', '我的线索状态', leadCounts, { unit: 'number' }),
+      chart('my_lead_prospect_queue', 'bar', '线索/商机跟进统计', salesStats.queue, { horizontal: true }),
+      chart('lead_donut', 'donut', '待跟进线索状态', leadCounts, { unit: 'number' }),
+      chart('my_prospect_status_donut', 'donut', '商机状态分布', salesStats.prospect.status_breakdown, { unit: 'number' }),
       ring('target_ring', '本月目标达成', rate, {
         caption: actTarget > 0 ? `${round2(actActual)} / ${round2(actTarget)} kW` : `${round2(actActual)} kW`,
       }),

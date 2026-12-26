@@ -886,6 +886,9 @@ export default {
   // ---- Kanban（原销售看板/任务树，2026-12 重构：门店选择/Review/工单节点/详情内操作；同月更名 Kanban 并移入 Workspace）----
   Kanban: 'Kanban',
   选择门店: 'Select Store',
+  '筛选店员（可多选）': 'Filter sales staff (multi-select)',
+  暂无店员: 'No sales staff',
+  点击卡片查看详情并处理: 'Tap a card to view and handle details',
   售后工单: 'After-Sales Ticket',
   'Review Task': 'Review Task',
   'Review 完成：已逐个查看 {n} 个待处理项': 'Review complete: viewed {n} pending item(s) one by one',

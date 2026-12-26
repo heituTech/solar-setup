@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue';
+import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue';
 import {
   select, hierarchy, tree, linkHorizontal, zoom as d3Zoom, zoomIdentity,
 } from 'd3';
@@ -40,6 +40,44 @@ const orderStatus = ref('');
 const storeOptions = ref([]);
 const canSelectStore = ref(false);
 const currentStoreId = ref(auth.user?.store_id ? Number(auth.user.store_id) : '');
+
+// 店员多选筛选：空数组=全部人员；选中后 Canvas 与手机卡片共用同一过滤结果
+const selectedClerkIds = ref([]);
+const isMobile = ref(typeof window !== 'undefined' && window.innerWidth <= 768);
+
+const clerkOptions = computed(() => {
+  const map = new Map();
+  for (const storeNode of data.value.store_nodes || []) {
+    const storeName = storeNode.store?.name || '';
+    for (const person of storeNode.people || []) {
+      if (person.virtual || person.role !== 'store_clerk') continue;
+      const id = String(person.id);
+      if (!map.has(id)) {
+        map.set(id, { value: id, label: person.name, storeNames: [] });
+      }
+      const option = map.get(id);
+      if (storeName && !option.storeNames.includes(storeName)) option.storeNames.push(storeName);
+    }
+  }
+  return [...map.values()].map((option) => ({
+    value: option.value,
+    label: option.storeNames.length > 1
+      ? `${option.label}（${option.storeNames.join(' / ')}）`
+      : option.label,
+  }));
+});
+
+const visibleTotals = computed(() => {
+  const totals = { leads: 0, prospects: 0, orders: 0, tickets: 0 };
+  for (const storeNode of getFilteredStoreNodes()) {
+    for (const person of storeNode.people || []) {
+      for (const type of TYPE_KEYS) {
+        totals[TYPE_META[type].key] += (person[TYPE_META[type].key] || []).length;
+      }
+    }
+  }
+  return totals;
+});
 
 // 特殊配置：是否显示已合格(Qualified)线索。默认隐藏（已转化的合格线索以商机节点展示）
 const SHOW_QUALIFIED_KEY = 'erp_tree_show_qualified';
@@ -155,6 +193,17 @@ async function load(options = {}) {
 watch([leadStatus, prospectStatus, orderStatus], () => load());
 watch(currentStoreId, () => load());
 watch(activeTypes, () => render(), { deep: true });
+watch(selectedClerkIds, () => {
+  if (!isMobile.value) render();
+});
+watch(isMobile, async (mobile) => {
+  await nextTick();
+  if (!mobile) render();
+});
+
+function handleViewportResize() {
+  isMobile.value = typeof window !== 'undefined' && window.innerWidth <= 768;
+}
 
 /** 日期格式化为 YYYY-MM-DD：兼容后端字符串日期与 ISO/Date 序列化值。 */
 function fmtDate(value) {
@@ -213,11 +262,64 @@ function leafCard(type, item) {
   return { title, sub };
 }
 
-function buildRootData() {
-  const root = {
-    nodeId: 'root', label: t('Kanban'), kind: 'root', hasChildren: false, children: [],
-  };
+/**
+ * 当前看板统一的门店/人员过滤结果。
+ * 店员多选只在前端过滤已加载的看板聚合数据，不改变后端门店、状态筛选条件。
+ */
+function getFilteredStoreNodes() {
+  const selected = new Set((selectedClerkIds.value || []).map(String));
   const storeNodes = data.value.store_nodes || [];
+  if (!selected.size) return storeNodes;
+  return storeNodes
+    .map((storeNode) => ({
+      ...storeNode,
+      people: (storeNode.people || []).filter((person) => selected.has(String(person.id))),
+    }))
+    .filter((storeNode) => storeNode.people.length > 0);
+}
+
+function resolveRootLabel(storeNodes) {
+  const selectedStoreId = currentStoreId.value !== '' && currentStoreId.value !== null
+    ? Number(currentStoreId.value)
+    : (data.value.current_store_id ? Number(data.value.current_store_id) : null);
+  const selectedStore = storeOptions.value.find((store) => Number(store.id) === selectedStoreId)
+    || storeNodes.find((storeNode) => Number(storeNode.store?.id) === selectedStoreId)?.store;
+  if (selectedStore?.name) return selectedStore.name;
+  if (storeNodes.length === 1 && storeNodes[0].store?.name) return storeNodes[0].store.name;
+  return t('全部门店');
+}
+
+function openLeaf(type, item) {
+  if (!item) return;
+  if (type === 'ticket') openTicket(item);
+  else openEntityDetail(type, item);
+}
+
+// 手机端卡片视图：按 门店 → 人员 → 类型分组，颜色与 PC Canvas 的类型色保持一致
+const mobileSections = computed(() => {
+  const sections = [];
+  for (const storeNode of getFilteredStoreNodes()) {
+    for (const person of storeNode.people || []) {
+      const groups = [];
+      for (const type of activeTypes.value) {
+        const meta = TYPE_META[type];
+        const items = (person[meta.key] || []).map((item) => ({
+          ...leafCard(type, item),
+          raw: item,
+        }));
+        if (items.length) groups.push({ type, meta, items });
+      }
+      if (groups.length) sections.push({ store: storeNode.store, person, groups });
+    }
+  }
+  return sections;
+});
+
+function buildRootData() {
+  const storeNodes = getFilteredStoreNodes();
+  const root = {
+    nodeId: 'root', label: resolveRootLabel(storeNodes), kind: 'root', hasChildren: false, children: [],
+  };
   const multiStore = storeNodes.length > 1;
 
   for (const sn of storeNodes) {
@@ -345,6 +447,7 @@ function renderLeafCard(el, d) {
 }
 
 function render() {
+  if (isMobile.value) return; // 手机端使用卡片视图，不构建/绘制 Canvas
   const wrap = svgWrap.value;
   const svgEl = svgRef.value;
   if (!wrap || !svgEl) return;
@@ -1150,6 +1253,7 @@ function collapseAll() {
 }
 
 onMounted(() => {
+  window.addEventListener('resize', handleViewportResize, { passive: true });
   load();
   loadOwners();
   if (svgWrap.value && typeof ResizeObserver !== 'undefined') {
@@ -1167,6 +1271,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', handleViewportResize);
   if (resizeObserver) resizeObserver.disconnect();
 });
 </script>
@@ -1192,6 +1297,25 @@ onBeforeUnmount(() => {
           :key="store.id"
           :value="store.id"
           :label="store.name"
+        />
+      </el-select>
+      <el-select
+        v-model="selectedClerkIds"
+        multiple
+        filterable
+        clearable
+        collapse-tags
+        collapse-tags-tooltip
+        size="small"
+        class="clerk-select"
+        :placeholder="$t('筛选店员（可多选）')"
+        :no-data-text="$t('暂无店员')"
+      >
+        <el-option
+          v-for="clerk in clerkOptions"
+          :key="clerk.value"
+          :value="clerk.value"
+          :label="clerk.label"
         />
       </el-select>
       <el-checkbox-group v-model="activeTypes" size="small" class="type-filters">
@@ -1229,7 +1353,7 @@ onBeforeUnmount(() => {
         >{{ $t('显示已合格线索') }}</el-checkbox>
       </el-tooltip>
       <el-button
-        v-if="canReview"
+        v-if="canReview && !isMobile"
         type="danger"
         plain
         size="small"
@@ -1240,14 +1364,14 @@ onBeforeUnmount(() => {
         {{ $t('Review Task') }}
       </el-button>
       <span class="totals">
-        {{ $t('线索') }} {{ data.totals?.leads || 0 }} ·
-        {{ $t('商机') }} {{ data.totals?.prospects || 0 }} ·
-        {{ $t('订单') }} {{ data.totals?.orders || 0 }} ·
-        {{ $t('售后工单') }} {{ data.totals?.tickets || 0 }}
+        {{ $t('线索') }} {{ visibleTotals.leads }} ·
+        {{ $t('商机') }} {{ visibleTotals.prospects }} ·
+        {{ $t('订单') }} {{ visibleTotals.orders }} ·
+        {{ $t('售后工单') }} {{ visibleTotals.tickets }}
       </span>
     </div>
 
-    <div class="sub-toolbar">
+    <div v-if="!isMobile" class="sub-toolbar">
       <div class="legend">
         <span v-for="type in TYPE_KEYS" :key="type" class="legend-item">
           <span class="dot" :style="{ background: TYPE_META[type].color }"></span>{{ $t(TYPE_META[type].label) }}
@@ -1263,7 +1387,61 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div ref="svgWrap" class="tree-container" v-loading="loading">
+    <!-- 手机版：不同业务类型使用对应颜色的卡片，不渲染 Canvas -->
+    <div v-if="isMobile" class="mobile-kanban" v-loading="loading">
+      <div v-if="!loading && !mobileSections.length" class="mobile-empty">
+        {{ activeTypes.length ? $t('暂无销售数据') : $t('请至少选择一种类型') }}
+      </div>
+
+      <section
+        v-for="section in mobileSections"
+        :key="`mobile-person-${section.store.id}-${section.person.id}`"
+        class="m-person"
+      >
+        <div
+          class="m-person__head"
+          :style="{ background: ROLE_COLORS[section.person.role] || ROLE_COLORS.unassigned }"
+        >
+          <div class="m-person__name">{{ section.person.name }}</div>
+          <div class="m-person__meta">
+            {{ section.store.name }}
+            <template v-if="ROLE_LABELS[section.person.role]">
+              · {{ $t(ROLE_LABELS[section.person.role]) }}
+            </template>
+          </div>
+        </div>
+
+        <div v-for="group in section.groups" :key="`mobile-group-${group.type}`" class="m-group">
+          <div class="m-group__title" :style="{ color: group.meta.color }">
+            <span class="m-group__dot" :style="{ background: group.meta.color }"></span>
+            <span>{{ $t(group.meta.label) }}</span>
+            <b>{{ group.items.length }}</b>
+          </div>
+          <div class="m-cards">
+            <button
+              v-for="item in group.items"
+              :key="`mobile-${group.type}-${item.raw.id}`"
+              type="button"
+              class="m-card"
+              :style="{
+                '--card-color': group.meta.color,
+                borderLeftColor: group.meta.color,
+                background: `${group.meta.color}0d`,
+              }"
+              @click="openLeaf(group.type, item.raw)"
+            >
+              <span class="m-card__title">{{ item.title }}</span>
+              <span class="m-card__sub">{{ item.sub }}</span>
+              <span class="m-card__arrow" aria-hidden="true">›</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div v-if="mobileSections.length" class="mobile-hint">{{ $t('点击卡片查看详情并处理') }}</div>
+    </div>
+
+    <div v-show="!isMobile" ref="svgWrap" class="tree-container" v-loading="loading">
       <svg ref="svgRef"></svg>
       <div v-if="!loading && !hasData" class="tree-empty">
         {{ activeTypes.length ? $t('暂无销售数据') : $t('请至少选择一种类型') }}
@@ -1583,6 +1761,7 @@ onBeforeUnmount(() => {
 }
 .title { font-size: 16px; font-weight: 600; color: #303133; }
 .store-select { width: 170px; }
+.clerk-select { width: 220px; }
 .type-filters { display: flex; flex-wrap: wrap; gap: 6px; }
 .type-filters :deep(.el-checkbox-button) { margin-right: 0; }
 .status-select { width: 118px; }
@@ -1614,6 +1793,117 @@ onBeforeUnmount(() => {
   position: absolute; inset: 0;
   display: flex; align-items: center; justify-content: center;
   color: #909399; font-size: 13px; pointer-events: none;
+}
+
+/* 手机版彩色卡片看板 */
+.mobile-kanban {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 320px;
+}
+.mobile-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 280px;
+  color: #909399;
+  font-size: 13px;
+  background: #fff;
+  border: 1px dashed #dcdfe6;
+  border-radius: 12px;
+}
+.m-person {
+  overflow: hidden;
+  background: #f7f8fa;
+  border: 1px solid #e5e7eb;
+  border-radius: 14px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+.m-person__head {
+  padding: 11px 14px;
+  color: #fff;
+}
+.m-person__name {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  word-break: break-word;
+}
+.m-person__meta {
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.86);
+  word-break: break-word;
+}
+.m-group { padding: 11px 12px 2px; }
+.m-group__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.m-group__title b {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: currentColor;
+  color: #fff;
+  font-size: 11px;
+  line-height: 1;
+}
+.m-group__dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
+.m-cards { display: flex; flex-direction: column; gap: 8px; padding-bottom: 9px; }
+.m-card {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 10px 30px 10px 12px;
+  text-align: left;
+  border: 1px solid #e5e7eb;
+  border-left: 4px solid var(--card-color, #909399);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.m-card:active { transform: scale(0.992); }
+.m-card:focus-visible { outline: 2px solid var(--card-color, #409eff); outline-offset: 2px; }
+.m-card__title {
+  display: block;
+  color: #1f2937;
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.m-card__sub {
+  display: block;
+  margin-top: 4px;
+  color: #6b7280;
+  font-size: 11.5px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.m-card__arrow {
+  position: absolute;
+  top: 9px;
+  right: 11px;
+  color: #9ca3af;
+  font-size: 20px;
+  line-height: 1;
+}
+.mobile-hint {
+  padding: 2px 2px 8px;
+  color: #909399;
+  font-size: 12px;
+  text-align: center;
 }
 
 /* Review 悬浮控制条 */
@@ -1682,6 +1972,7 @@ onBeforeUnmount(() => {
 @media (max-width: 768px) {
   .toolbar { gap: 8px; }
   .store-select { width: calc(50% - 4px); }
+  .clerk-select { width: 100%; flex: 1 1 100%; }
   .status-select { width: calc(50% - 4px); }
   .qualified-switch { width: 100%; margin-right: 0; }
   .review-btn { width: 100%; margin-left: 0; }

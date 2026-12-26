@@ -1412,7 +1412,10 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-for="group in section.groups" :key="`mobile-group-${group.type}`" class="m-group">
-          <div class="m-group__title" :style="{ color: group.meta.color }">
+          <div
+            class="m-group__title"
+            :style="{ color: group.meta.color, '--group-color': group.meta.color }"
+          >
             <span class="m-group__dot" :style="{ background: group.meta.color }"></span>
             <span>{{ $t(group.meta.label) }}</span>
             <b>{{ group.items.length }}</b>
@@ -1854,9 +1857,10 @@ onBeforeUnmount(() => {
   height: 18px;
   padding: 0 6px;
   border-radius: 9px;
-  background: currentColor;
+  background: var(--group-color, #909399);
   color: #fff;
   font-size: 11px;
+  font-weight: 700;
   line-height: 1;
 }
 .m-group__dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }

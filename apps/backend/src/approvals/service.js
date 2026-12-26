@@ -11,8 +11,9 @@ const transferService = require('../project/transfer-service');
 const unboundProjectService = require('../project/unbound-project-service');
 const inventoryService = require('../inventory/service');
 const pdmService = require('../pdm/service');
+const targetsService = require('../targets/service');
 
-const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote', 'package_publish', 'prospect_loss', 'ownership_transfer', 'project_create'];
+const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote', 'package_publish', 'prospect_loss', 'ownership_transfer', 'project_create', 'staff_target_change'];
 const APPROVER_ROLES = ['store_manager', 'admin'];
 
 const UNION_SQL = `
@@ -108,7 +109,9 @@ const UNION_SQL = `
   UNION ALL
   SELECT 'ownership_transfer' AS biz_type, r.id AS biz_id,
          COALESCE(r.object_no, CONCAT(r.object_type, '#', r.object_id)) AS biz_no,
-         CONCAT(CASE r.object_type WHEN 'lead' THEN '线索移交审批：' ELSE '商机移交审批：' END,
+         CONCAT(CASE r.object_type WHEN 'lead' THEN '线索移交审批：'
+                                  WHEN 'order' THEN '订单移交审批：'
+                                  ELSE '商机移交审批：' END,
                 COALESCE(r.from_user_name, '-'), ' → ', COALESCE(r.to_user_name, '-')) AS title,
          COALESCE(r.reason, CONCAT('操作人 ', COALESCE(r.requested_by_name, '-'), ' 发起')) AS summary,
          NULL AS customer_id, NULL AS project_id,
@@ -129,6 +132,19 @@ const UNION_SQL = `
               WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END
   FROM project_create_requests r
   LEFT JOIN stores s ON s.id = r.store_id
+  UNION ALL
+  SELECT 'staff_target_change' AS biz_type, r.id AS biz_id,
+         CONCAT(r.target_month, ' · ', COALESCE(su.name, CONCAT('user#', r.user_id))) AS biz_no,
+         CONCAT('个人指标变更：', COALESCE(su.name, '-'), ' ', r.target_month) AS title,
+         COALESCE(NULLIF(r.reason, ''), CONCAT('变更类型：', r.change_type)) AS summary,
+         NULL AS customer_id, NULL AS project_id,
+         r.requested_by, r.requested_by_name, r.store_id, st.name AS store_name,
+         r.status AS raw_status, r.created_at,
+         CASE WHEN r.status = 'pending_admin' THEN 'pending'
+              WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END AS status_group
+  FROM staff_target_change_requests r
+  LEFT JOIN stores st ON st.id = r.store_id
+  LEFT JOIN users su ON su.id = r.user_id
 `;
 
 function scopeClause(user) {
@@ -154,6 +170,8 @@ function canDecide(user, row, flow) {
   if (user.role !== 'store_manager') return false;
   if (Number(row.store_id) !== Number(user.store_id)) return false;
   if (row.biz_type === 'customer_owner') return false;
+  // 店长发起的个人指标/考核配置变更仅系统管理员可审批
+  if (row.biz_type === 'staff_target_change') return false;
   // 店长自移交（销售名下 → 店长本人）必须系统管理员审批，店长不可决策
   if (row.biz_type === 'ownership_transfer') return false;
   if (row.biz_type === 'customer_delete' && row.raw_status !== 'pending_manager') return false;
@@ -285,6 +303,25 @@ async function approvalMeta(db, bizType, bizId) {
     const request = rows[0];
     return { ...request, biz_no: request.request_no, title: request.customer_name };
   }
+  if (bizType === 'staff_target_change') {
+    const [rows] = await db.query(
+      `SELECT r.*, su.name AS user_name, st.name AS store_name
+       FROM staff_target_change_requests r
+       LEFT JOIN users su ON su.id = r.user_id
+       LEFT JOIN stores st ON st.id = r.store_id
+       WHERE r.id = ? LIMIT 1`,
+      [bizId]
+    );
+    if (!rows.length) notFound('approval_not_found');
+    const request = rows[0];
+    return {
+      ...request,
+      proposed: (() => { try { return JSON.parse(request.proposed_json); } catch { return null; } })(),
+      before: (() => { try { return request.before_json ? JSON.parse(request.before_json) : null; } catch { return null; } })(),
+      biz_no: `${request.target_month} · ${request.user_name || request.user_id}`,
+      title: `个人指标变更：${request.user_name || '-'} ${request.target_month}`,
+    };
+  }
   if (bizType === 'quote') {
     const [rows] = await db.query(
       `SELECT q.*, p.store_id, p.project_no FROM quotes q
@@ -374,6 +411,9 @@ async function decideApproval(db, bizType, bizId, action, payload, user) {
     detail = await transferService.reviewTransferRequest(db, id, approve, payload || {}, user);
   } else if (bizType === 'project_create') {
     detail = await unboundProjectService.reviewProjectCreateRequest(db, id, approve, payload || {}, user);
+  } else if (bizType === 'staff_target_change') {
+    // 内部事务：应用 proposed_json 到 staff_monthly_targets + 更新申请单 + 审计
+    detail = await targetsService.reviewStaffTargetChange(db, id, approve, payload || {}, user);
   } else if (bizType === 'structural_quote') {
     await projectService.reviewStructuralQuote(db, meta.project_id, approve, payload || {}, user);
   } else if (bizType === 'package_publish') {

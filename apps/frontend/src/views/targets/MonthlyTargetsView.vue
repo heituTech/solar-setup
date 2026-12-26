@@ -24,6 +24,101 @@
           <el-button @click="load">{{ $t('查询') }}</el-button>
         </div>
 
+        <!-- 主口径：个人销售金额目标（USD，默认 3000）与门店金额汇总 -->
+        <div v-if="summary" class="amount-hero">
+          <template v-if="isClerk">
+            <div class="amount-card">
+              <div class="amount-card__head">
+                <span class="amount-card__title">{{ $t('门店销售金额目标（只读）') }}</span>
+                <el-tag size="small" type="info">{{ clerkStore?.store_name || summary.store_name || '-' }}</el-tag>
+              </div>
+              <template v-if="clerkStore">
+                <div class="amount-card__value">{{ fmtUsd(clerkStoreTarget) }}</div>
+                <div class="amount-card__line">
+                  <span class="muted">{{ $t('实际成交额') }}</span><b>{{ fmtUsd(clerkStoreActual) }}</b>
+                  <span class="muted amount-gap">{{ $t('达成率') }}</span>
+                  <el-tag size="small" :type="rateType(clerkStoreRate)">{{ fmt(clerkStoreRate) }}%</el-tag>
+                </div>
+                <div v-if="clerkStoreReward" class="amount-card__line">
+                  <el-tag size="small" :type="clerkStoreReward.type">{{ $t('门店绩效') }}：{{ clerkStoreReward.text }}</el-tag>
+                  <span v-if="clerkStoreReward.reason" class="amount-reason muted">{{ clerkStoreReward.reason }}</span>
+                </div>
+              </template>
+              <div v-else class="muted amount-empty">{{ $t('暂无门店汇总数据') }}</div>
+            </div>
+            <div class="amount-card amount-card--primary">
+              <div class="amount-card__head">
+                <span class="amount-card__title">{{ $t('我的个人销售金额目标（USD）') }}</span>
+                <el-tag size="small" :type="sourceTagType(mySource)">{{ sourceText(mySource, summary.carried_from_month) }}</el-tag>
+              </div>
+              <div class="amount-card__value">{{ fmtUsd(myAmountTarget) }}</div>
+              <div class="amount-card__line">
+                <span class="muted">{{ $t('实际成交额') }}</span><b>{{ fmtUsd(myAmountActual) }}</b>
+                <span class="muted amount-gap">{{ $t('达成率') }}</span>
+                <el-tag size="small" :type="rateType(myAmountRate)">{{ fmt(myAmountRate) }}%</el-tag>
+              </div>
+              <div class="amount-card__line">
+                <el-tag size="small" :type="assessmentModeTagType(summary.assessment_mode)">
+                  {{ assessmentModeLabel(summary.assessment_mode) }}
+                </el-tag>
+                <el-tag v-if="myReward" size="small" :type="myReward.type">{{ $t('绩效资格') }}：{{ myReward.text }}</el-tag>
+              </div>
+              <div v-if="myReward?.reason" class="amount-reason muted">{{ myReward.reason }}</div>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="amount-card amount-card--store">
+              <div class="amount-card__head">
+                <span class="amount-card__title">{{ $t('门店销售金额目标（USD）') }}</span>
+                <el-tag size="small" :type="amountMode === 'rollup' ? 'success' : 'warning'">
+                  {{ amountMode === 'rollup' ? $t('按个人指标汇总') : $t('历史手工模式') }}
+                </el-tag>
+                <el-tag v-if="storeReward" size="small" :type="storeReward.type">
+                  {{ $t('门店绩效') }}：{{ storeReward.text }}
+                </el-tag>
+              </div>
+              <div class="amount-card__value">{{ fmtUsd(storeAmountTarget) }}</div>
+              <div class="amount-card__line">
+                <span class="muted">{{ $t('实际成交额') }}</span><b>{{ fmtUsd(storeAmountActual) }}</b>
+                <span class="muted amount-gap">{{ $t('达成率') }}</span>
+                <el-tag size="small" :type="rateType(storeAmountRate)">{{ fmt(storeAmountRate) }}%</el-tag>
+              </div>
+              <div v-if="amountMode === 'rollup'" class="rollup-box">
+                <div class="rollup-formula">
+                  {{ $t('门店目标 = 纳入汇总成员个人指标之和') }}：
+                  <span class="rollup-sum">{{ rollupFormula || '0' }}</span>
+                </div>
+                <div class="rollup-members">
+                  <el-tag
+                    v-for="m in rollupMembers" :key="m.user_id" size="small"
+                    :type="m.include_in_store_total === false ? 'info' : ''"
+                    class="rollup-chip"
+                  >
+                    {{ m.user_name }} {{ fmtUsd(m.sales_amount_target) }}
+                    <span v-if="m.include_in_store_total === false">（{{ $t('不计入') }}）</span>
+                  </el-tag>
+                  <span v-if="!rollupMembers.length" class="muted">{{ $t('暂无成员指标') }}</span>
+                </div>
+              </div>
+              <div v-else class="legacy-box">
+                <el-alert
+                  type="warning" :closable="false" show-icon
+                  :title="$t('该月份为历史手工维护的门店金额目标，保留原值；可切换为按个人指标自动汇总。')"
+                />
+                <div class="legacy-actions">
+                  <el-button
+                    v-if="auth.isManager" size="small" type="primary" plain
+                    :loading="switchingMode" @click="switchToRollup"
+                  >{{ $t('切换为按个人汇总') }}</el-button>
+                  <span class="muted legacy-hint">{{ $t('切换后金额由个人指标求和；汇总模式下门店金额只读，不能直接写入。') }}</span>
+                </div>
+              </div>
+              <div v-if="storeReward?.reason" class="amount-reason muted">{{ storeReward.reason }}</div>
+            </div>
+          </template>
+        </div>
+
         <!-- 目标完成情况：店员仅看本人，店长/管理员看门店整体与店员明细 -->
         <div v-if="summary" class="summary-panel">
           <div class="summary-title">
@@ -103,7 +198,31 @@
           <div v-if="!isClerk" class="members-block">
             <div class="block-title">{{ $t('店员目标') }}</div>
             <el-table :data="summary.members || []" size="small" border>
-              <el-table-column prop="user_name" :label="$t('店员')" min-width="110" />
+              <el-table-column prop="user_name" :label="$t('店员')" min-width="110" fixed="left" />
+              <el-table-column :label="$t('个人金额目标(USD)')" min-width="170">
+                <template #default="{ row }">
+                  <div class="amount-cell">
+                    <b>{{ fmtUsd(row.sales_amount_target ?? DEFAULT_AMOUNT) }}</b>
+                    <el-tag size="small" :type="sourceTagType(row.target_source)">
+                      {{ sourceText(row.target_source, row.carried_from_month) }}
+                    </el-tag>
+                  </div>
+                  <div class="amount-cell__sub">
+                    <el-tag size="small" :type="assessmentModeTagType(row.assessment_mode)" effect="plain">
+                      {{ assessmentModeLabel(row.assessment_mode) }}
+                    </el-tag>
+                    <el-tag v-if="row.pending_change" size="small" type="warning" effect="plain">
+                      {{ $t('审批中') }}
+                    </el-tag>
+                    <el-tooltip
+                      v-if="memberReward(row)" :content="memberReward(row).reason || ''"
+                      :disabled="!memberReward(row).reason" placement="top"
+                    >
+                      <el-tag size="small" :type="memberReward(row).type">{{ memberReward(row).text }}</el-tag>
+                    </el-tooltip>
+                  </div>
+                </template>
+              </el-table-column>
               <el-table-column
                 v-for="card in SUMMARY_METRICS" :key="card.key"
                 :label="$t(card.label)" min-width="170"
@@ -128,9 +247,15 @@
               <el-table-column :label="$t('提成合计')" width="110" align="right">
                 <template #default="{ row }">{{ fmt(row.commission?.total) }}</template>
               </el-table-column>
-              <el-table-column :label="$t('操作')" width="110" fixed="right" class-name="col-actions">
+              <el-table-column :label="$t('操作')" width="110" fixed="right" class-name="target-inline-actions">
                 <template #default="{ row }">
-                  <el-button size="small" text type="primary" @click="openStaff(row)">{{ $t('设置目标') }}</el-button>
+                  <el-button
+                    size="small"
+                    text
+                    type="primary"
+                    :disabled="!auth.isAdmin && Boolean(row.pending_change)"
+                    @click="openStaff(row)"
+                  >{{ $t('设置目标') }}</el-button>
                 </template>
               </el-table-column>
             </el-table>
@@ -228,13 +353,23 @@
           <el-table-column prop="adjust_remark" :label="$t('调整说明')" min-width="150" show-overflow-tooltip />
           <el-table-column prop="updated_by_name" :label="$t('最后调整人')" width="110" />
           <el-table-column prop="updated_at" :label="$t('调整时间')" min-width="155" sortable="custom" />
-          <el-table-column :label="$t('操作')" width="140" class-name="col-actions" fixed="right">
+          <el-table-column :label="$t('操作')" width="140" class-name="target-inline-actions" fixed="right">
             <template #default="{ row }">
               <el-button size="small" text type="primary" @click="openEdit(row)">{{ $t('调整') }}</el-button>
               <el-button v-if="auth.isAdmin" size="small" text type="danger" @click="remove(row)">{{ $t('删除') }}</el-button>
             </template>
           </el-table-column>
         </ScrollTable>
+      </el-tab-pane>
+
+      <el-tab-pane v-if="!isClerk" :label="$t('绩效改进')" name="performance" lazy>
+        <PerformanceCasesPanel
+          :stores="stores"
+          :store-id="filters.store_id"
+          :is-admin="auth.isAdmin"
+          :month="filters.year_month"
+          @update:store-id="onPanelStoreChange"
+        />
       </el-tab-pane>
 
       <el-tab-pane v-if="auth.isAdmin" :label="$t('当量折算配置')" name="conversion">
@@ -344,7 +479,16 @@
             <el-input-number v-model="form.prospect_deal_target" :min="0" :precision="0" style="width:100%" />
           </el-form-item>
           <el-form-item :label="$t('成交金额目标')">
-            <el-input-number v-model="form.deal_amount_target" :min="0" :precision="2" style="width:100%" />
+            <el-input-number
+              v-model="form.deal_amount_target"
+              :min="0"
+              :precision="2"
+              style="width:100%"
+              :disabled="editingAmountMode === 'rollup'"
+            />
+            <div v-if="editingAmountMode === 'rollup'" class="muted form-hint">
+              {{ $t('当前为按个人指标汇总模式，门店成交金额由系统求和，不能手工覆盖。') }}
+            </div>
           </el-form-item>
         </div>
         <el-form-item :label="$t('基准转化率（%）')">
@@ -392,30 +536,15 @@
       </template>
     </el-dialog>
 
-    <!-- 店员个人目标设置 -->
-    <el-dialog v-model="staffDialog" :title="$t('设置店员目标')" width="480px">
-      <el-form label-position="top">
-        <el-form-item :label="$t('店员')">
-          <el-input :model-value="staffForm.user_name" disabled />
-        </el-form-item>
-        <el-form-item :label="$t('年月')">
-          <el-input :model-value="staffForm.year_month" disabled />
-        </el-form-item>
-        <el-form-item :label="$t('折算成交目标')">
-          <el-input-number v-model="staffForm.converted_deal_target" :min="0" :precision="2" style="width:100%" />
-        </el-form-item>
-        <el-form-item :label="$t('新增客户目标')">
-          <el-input-number v-model="staffForm.new_customer_target" :min="0" :precision="2" style="width:100%" />
-        </el-form-item>
-        <el-form-item :label="$t('有效线索目标')">
-          <el-input-number v-model="staffForm.valid_lead_target" :min="0" :precision="0" style="width:100%" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="staffDialog = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" :loading="saving" @click="saveStaffTarget">{{ $t('保存') }}</el-button>
-      </template>
-    </el-dialog>
+    <!-- 店员个人金额指标 / 新人 / 豁免 / 审批提交 -->
+    <StaffTargetDialog
+      v-model="staffDialog"
+      :member="staffMember"
+      :month="filters.year_month"
+      :store-id="filters.store_id"
+      :is-admin="auth.isAdmin"
+      @saved="onStaffSaved"
+    />
   </div>
 </template>
 
@@ -427,6 +556,18 @@ import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
 import MarqueeButton from '@/components/MarqueeButton.vue';
+import StaffTargetDialog from './components/StaffTargetDialog.vue';
+import PerformanceCasesPanel from './components/PerformanceCasesPanel.vue';
+import {
+  DEFAULT_SALES_AMOUNT_TARGET,
+  targetSourceLabel,
+  targetSourceTagType,
+  assessmentModeLabel,
+  assessmentModeTagType,
+  rewardMeta,
+  fmtUsd,
+  toNumber,
+} from './targetMeta';
 
 const auth = useAuthStore();
 const currentMonth = new Date().toISOString().slice(0, 7);
@@ -436,13 +577,16 @@ const stores = ref([]);
 const tableRef = ref(null);
 const summary = ref(null);
 const staffDialog = ref(false);
-const staffForm = ref({});
+const staffMember = ref({});
+const switchingMode = ref(false);
+const DEFAULT_AMOUNT = DEFAULT_SALES_AMOUNT_TARGET;
 const filters = reactive({
   year_month: currentMonth,
   store_id: auth.isAdmin ? null : auth.user?.store_id || null,
 });
 const dialog = ref(false);
 const editingId = ref(null);
+const editingAmountMode = ref('rollup');
 const saving = ref(false);
 const form = ref({});
 
@@ -450,6 +594,78 @@ const settings = ref({ conversion_rules: [], status_rules: [], equivalent: {} })
 const equivalentForm = ref({ base_price_3_6kw: 3600, residential_coefficient: 1, commercial_coefficient: 1.2 });
 const statusDialog = ref(false);
 const statusForm = ref({});
+
+// ===== 销售金额主口径：个人 USD 指标 + 门店求和 / 店员只读门店卡 =====
+const amountMode = computed(() =>
+  summary.value?.amount_target_mode
+  || summary.value?.target?.amount_target_mode
+  || 'legacy_manual');
+const rollupMembers = computed(() => summary.value?.members || []);
+const rollupAmount = computed(() => {
+  if (summary.value?.rollup_amount !== undefined && summary.value?.rollup_amount !== null) {
+    return toNumber(summary.value.rollup_amount);
+  }
+  return rollupMembers.value.reduce(
+    (sum, m) => (m.include_in_store_total === false ? sum : sum + toNumber(m.sales_amount_target)),
+    0,
+  );
+});
+const rollupFormula = computed(() => rollupMembers.value
+  .filter((m) => m.include_in_store_total !== false)
+  .map((m) => fmtUsd(m.sales_amount_target))
+  .join(' + '));
+const storeAmountTarget = computed(() => (amountMode.value === 'rollup'
+  ? rollupAmount.value
+  : toNumber(summary.value?.target?.deal_amount ?? summary.value?.effective_target?.deal_amount)));
+const storeAmountActual = computed(() =>
+  toNumber(summary.value?.actual?.deal_amount ?? summary.value?.commission?.store_deal_amount));
+const storeAmountRate = computed(() => (storeAmountTarget.value > 0
+  ? (storeAmountActual.value / storeAmountTarget.value) * 100
+  : 0));
+const storeReward = computed(() => rewardMeta(summary.value?.performance_reward));
+
+// 店员视图：只读门店汇总（后端增量 store_summary）+ 本人指标
+const clerkStore = computed(() => summary.value?.store_summary || null);
+const clerkStoreTarget = computed(() => toNumber(
+  clerkStore.value?.sales_amount_target
+  ?? clerkStore.value?.amount_target
+  ?? clerkStore.value?.effective_target?.deal_amount,
+));
+const clerkStoreActual = computed(() => toNumber(
+  clerkStore.value?.actual_deal_amount
+  ?? clerkStore.value?.actual?.deal_amount
+  ?? clerkStore.value?.deal_amount,
+));
+const clerkStoreRate = computed(() => {
+  const direct = clerkStore.value?.achievement?.sales_amount
+    ?? clerkStore.value?.achievement?.deal_amount
+    ?? clerkStore.value?.achievement_rate;
+  if (direct !== undefined && direct !== null) return toNumber(direct);
+  return clerkStoreTarget.value > 0 ? (clerkStoreActual.value / clerkStoreTarget.value) * 100 : 0;
+});
+const clerkStoreReward = computed(() => rewardMeta(clerkStore.value?.performance_reward));
+const myAmountTarget = computed(() => toNumber(
+  summary.value?.sales_amount_target ?? summary.value?.self?.sales_amount_target,
+  DEFAULT_SALES_AMOUNT_TARGET,
+));
+const myAmountActual = computed(() =>
+  toNumber(summary.value?.actual?.deal_amount ?? summary.value?.commission?.deal_amount));
+const myAmountRate = computed(() => {
+  const direct = summary.value?.achievement?.sales_amount ?? summary.value?.achievement?.deal_amount;
+  if (direct !== undefined && direct !== null) return toNumber(direct);
+  return myAmountTarget.value > 0 ? (myAmountActual.value / myAmountTarget.value) * 100 : 0;
+});
+const mySource = computed(() =>
+  summary.value?.target_source || summary.value?.sales_amount_target_source || 'default');
+const myReward = computed(() => rewardMeta(summary.value?.performance_reward));
+function memberReward(row) { return rewardMeta(row?.performance_reward); }
+function sourceText(source, carriedFromMonth) { return targetSourceLabel(source, carriedFromMonth); }
+const sourceTagType = targetSourceTagType;
+
+function onPanelStoreChange(storeId) {
+  filters.store_id = storeId;
+  loadSummary();
+}
 
 const TIERS = [
   { value: 'conservative', label: '保底' },
@@ -522,29 +738,39 @@ async function loadSummary() {
 }
 
 function openStaff(member) {
-  staffForm.value = {
-    store_id: summary.value?.store_id || filters.store_id || undefined,
-    user_id: member.user_id,
-    user_name: member.user_name,
-    year_month: summary.value?.year_month || filters.year_month,
-    converted_deal_target: Number(member.target?.converted_deal) || 0,
-    new_customer_target: Number(member.target?.new_customer) || 0,
-    valid_lead_target: Number(member.target?.valid_lead) || 0,
-  };
+  // 直接传递 summary.members 原始行，弹窗负责金额/考核/豁免字段初始化与提交
+  staffMember.value = { ...member };
   staffDialog.value = true;
 }
 
-async function saveStaffTarget() {
-  saving.value = true;
+async function onStaffSaved() {
+  staffDialog.value = false;
+  await loadSummary();
+}
+
+// legacy_manual 月份切换为按个人汇总：复用现有 PATCH /monthly-targets/:id
+async function switchToRollup() {
+  const targetId = summary.value?.target?.id || summary.value?.store_target_id || null;
+  if (!targetId) {
+    ElMessage.info(t('当前月份尚无门店目标记录，请先新增/保存门店目标，或等待汇总接口返回目标记录后再切换。'));
+    return;
+  }
   try {
-    await post('/project/monthly-targets/staff', staffForm.value);
-    ElMessage.success(t('已保存'));
-    staffDialog.value = false;
+    await ElMessageBox.confirm(
+      t('切换为按个人汇总后，门店销售金额目标将等于纳入汇总成员的个人指标之和，确认切换？'),
+      t('切换汇总模式'),
+      { confirmButtonText: t('确认切换'), cancelButtonText: t('取消'), type: 'warning' },
+    );
+  } catch { return; }
+  switchingMode.value = true;
+  try {
+    await patch(`/project/monthly-targets/${targetId}`, { amount_target_mode: 'rollup' });
+    ElMessage.success(t('已切换为按个人汇总'));
     await loadSummary();
   } catch (error) {
-    ElMessage.error(error.message || t('保存失败'));
+    ElMessage.error(error.message || t('切换失败'));
   } finally {
-    saving.value = false;
+    switchingMode.value = false;
   }
 }
 
@@ -566,11 +792,13 @@ function openCreate() {
     baseline_conversion_rate: 0,
     adjust_remark: '',
   };
+  editingAmountMode.value = 'rollup';
   dialog.value = true;
 }
 
 function openEdit(row) {
   editingId.value = row.id;
+  editingAmountMode.value = row.amount_target_mode || 'legacy_manual';
   form.value = {
     store_id: row.store_id,
     year_month: row.year_month,
@@ -744,8 +972,61 @@ onMounted(async () => {
 .summary-label { font-weight: 600; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .summary-line { font-size: 13px; line-height: 22px; }
 .block-title { font-weight: 600; margin: 10px 0 8px; }
+
+/* 销售金额主口径卡片 */
+.amount-hero {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 10px 0 14px;
+}
+.amount-card {
+  border: 1px solid var(--el-border-color-light);
+  border-left: 4px solid var(--el-color-primary);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--el-bg-color);
+  min-width: 0;
+  box-shadow: var(--el-box-shadow-lighter);
+}
+.amount-card--primary { border-left-color: var(--el-color-success); }
+.amount-card--store { grid-column: 1 / -1; border-left-color: var(--el-color-warning); }
+.amount-card__head {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;
+}
+.amount-card__title { font-weight: 700; font-size: 14px; }
+.amount-card__value {
+  font-size: 28px; font-weight: 700; line-height: 1.25; color: var(--el-color-primary);
+  word-break: break-all;
+}
+.amount-card--primary .amount-card__value { color: var(--el-color-success); }
+.amount-card__line {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 13px; line-height: 24px;
+}
+.amount-gap { margin-left: 8px; }
+.amount-reason { flex-basis: 100%; font-size: 12px; line-height: 1.6; }
+.amount-empty { padding: 12px 0; }
+.rollup-box { margin-top: 8px; border-top: 1px dashed var(--el-border-color); padding-top: 8px; }
+.rollup-formula { font-size: 13px; line-height: 1.7; word-break: break-word; }
+.rollup-sum { font-weight: 700; color: var(--el-color-success); }
+.rollup-members { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.rollup-chip { max-width: 100%; }
+.legacy-box { margin-top: 8px; }
+.legacy-actions { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+.legacy-hint { font-size: 12px; line-height: 1.6; }
+.amount-cell { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.amount-cell__sub { display: flex; align-items: center; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
+.form-hint { font-size: 12px; line-height: 1.5; margin-top: 4px; }
+:deep(td.target-inline-actions .cell) { white-space: nowrap; }
+
 @media (max-width: 768px) {
   .summary-grid { grid-template-columns: 1fr; }
   .form-row, .form-row:nth-child(3) { grid-template-columns: 1fr; }
+  .amount-hero { grid-template-columns: 1fr; gap: 8px; }
+  .amount-card--store { grid-column: auto; }
+  .amount-card__value { font-size: 24px; }
+  .amount-card { padding: 10px 12px; }
+  .legacy-actions .el-button { width: 100%; margin-left: 0; }
 }
 </style>

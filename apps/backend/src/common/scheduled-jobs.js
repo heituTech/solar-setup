@@ -9,6 +9,7 @@
  */
 
 const notificationService = require('../notification/service');
+const targetRules = require('../targets/target-rules');
 
 const KH_OFFSET_MS = 7 * 60 * 60 * 1000;
 const TICK_MS = 30 * 1000;
@@ -201,6 +202,36 @@ async function runMonthlyCommissionJob(app, options = {}) {
   });
 }
 
+/**
+ * 月度销售绩效评估任务：每月 1 日 00:20（柬埔寨时间）评估上一自然月。
+ * 幂等键 performance_evaluation:YYYY-MM（评估月份），同月重复触发由 job_logs 唯一键与
+ * 案例 last_evaluated_month 双重去重。
+ */
+async function runPerformanceEvaluationJob(app, options = {}) {
+  const month = options.month || targetRules.previousMonth(currentMonth());
+  const manual = Boolean(options.triggeredBy);
+  const runKey = manual
+    ? `performance_evaluation_manual:${month}:${Date.now()}`
+    : `performance_evaluation:${month}`;
+  return withJobLog(app, 'performance_evaluation', runKey, async () => {
+    const performanceService = require('../targets/performance-service');
+    const systemUser = {
+      id: options.triggeredBy?.id || null,
+      name: options.triggeredBy?.name || '系统定时任务',
+      role: 'admin',
+    };
+    const result = await performanceService.evaluateCases(app.db, { month }, systemUser, app);
+    const stores = result.stores || [];
+    const subjects = stores.reduce((sum, store) => sum + ((store.subjects && store.subjects.length) || 0), 0);
+    const storeErrors = stores.filter((store) => store.error);
+    return {
+      month, run_key: runKey, stores: stores.length, subjects,
+      store_errors: storeErrors.length,
+      errors: storeErrors.slice(0, 10).map((s) => ({ store_id: s.store_id, error: s.error })),
+    };
+  });
+}
+
 async function tick(app) {
   const now = khNow();
   const minuteKey = `${khDateStr(now)} ${String(now.hour).padStart(2, '0')}:${String(now.minute).padStart(2, '0')}`;
@@ -210,6 +241,11 @@ async function tick(app) {
     if (now.hour === 0 && now.minute === 5) {
       firedKeys.add(minuteKey);
       await runNotificationCleanup(app);
+    }
+    // 每月 1 日 00:20 评估上一月销售绩效（连续未达标案例推进/关闭）
+    if (now.day === 1 && now.hour === 0 && now.minute === 20) {
+      firedKeys.add(minuteKey);
+      await runPerformanceEvaluationJob(app);
     }
     // 每月最后一天 23:59 月度提成任务
     if (isLastDayOfMonth(now) && now.hour === 23 && now.minute === 59) {
@@ -226,7 +262,7 @@ async function tick(app) {
 function startScheduledJobs(app) {
   if (timer) clearInterval(timer);
   timer = setInterval(() => { tick(app).catch(() => {}); }, TICK_MS);
-  app.logger?.info?.('[scheduler] scheduled jobs started (notification_cleanup 00:05 KH, monthly_commission last-day 23:59 KH)');
+  app.logger?.info?.('[scheduler] scheduled jobs started (notification_cleanup 00:05 KH, performance_evaluation day-1 00:20 KH, monthly_commission last-day 23:59 KH)');
   return timer;
 }
 
@@ -240,6 +276,7 @@ module.exports = {
   stopScheduledJobs,
   runNotificationCleanup,
   runMonthlyCommissionJob,
+  runPerformanceEvaluationJob,
   khNow,
   currentMonth,
   isLastDayOfMonth,

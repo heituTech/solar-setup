@@ -19,7 +19,7 @@
     "db:start": "powershell -ExecutionPolicy Bypass -File scripts/start-mysql.ps1",
     "db:stop": "powershell -ExecutionPolicy Bypass -File scripts/stop-mysql.ps1",
     "test": "npm run test:procurement && npm run test:pdm && npm run test:sellable && npm run test:rules",
-    "test:rules": "node --test apps/backend/test/sales-rules/sales-rules.test.js apps/backend/test/project/stage-blockers.test.js apps/backend/test/project/settlement-rules.test.js apps/backend/test/project/lead-prospect-stats.test.js apps/backend/test/aftersales/default-owner.test.js",
+    "test:rules": "node --test apps/backend/test/sales-rules/sales-rules.test.js apps/backend/test/project/stage-blockers.test.js apps/backend/test/project/settlement-rules.test.js apps/backend/test/project/lead-prospect-stats.test.js apps/backend/test/aftersales/default-owner.test.js apps/backend/test/targets/target-rules.test.js",
     "test:commission": "node --test apps/backend/test/commission/commission-calc.test.js apps/backend/test/commission/rule-policy.test.js",
     "test:pdm": "node --test apps/backend/test/pdm/sale-status.test.js",
     "test:sellable": "node --test apps/backend/test/pdm/product-sellable.test.js",

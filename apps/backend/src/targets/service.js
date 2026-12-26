@@ -1,10 +1,11 @@
 'use strict';
 
-const { withTransaction } = require('../common/db');
+const { withTransaction, parseJson } = require('../common/db');
 const { record } = require('../common/audit');
 const commissionService = require('../project/commission-service');
+const targetRules = require('./target-rules');
 const {
-  badRequest, notFound, conflict, pageParams, paged, sortClause, str,
+  badRequest, notFound, forbidden, conflict, pageParams, paged, sortClause, str,
 } = require('../common/http');
 
 const SEASONS = { peak: 1, off: 0.8 };
@@ -230,6 +231,11 @@ async function actualsOf(db, storeId, month, userId = null, mode = 'capacity') {
   let dealAmount = 0;
   if (dealStatuses.length) {
     const marks = dealStatuses.map(() => '?').join(',');
+    // 个人口径：成交额与退款子查询都必须按 o.created_by = userId 过滤，避免退款金额串到他人；
+    // 门店口径（userId 为空）仍为全店。
+    const amountOwner = userId ? ' AND o.created_by = ?' : '';
+    const refundOwner = userId ? ' AND o2.created_by = ?' : '';
+    const ownerParams = userId ? [userId] : [];
     const [[amountRow]] = await db.query(
       `SELECT
          COALESCE(SUM(o.total_amount), 0) AS gross,
@@ -238,13 +244,14 @@ async function actualsOf(db, storeId, month, userId = null, mode = 'capacity') {
            JOIN sales_orders o2 ON o2.id = r.order_id
            WHERE o2.store_id = ? AND COALESCE(o2.confirmed_at, o2.created_at) >= ?
              AND COALESCE(o2.confirmed_at, o2.created_at) < ?
-             AND o2.status IN (${marks}) AND r.status = 'completed'
+             AND o2.status IN (${marks}) AND r.status = 'completed'${refundOwner}
          ), 0) AS refunded
        FROM sales_orders o
        WHERE o.store_id = ? AND COALESCE(o.confirmed_at, o.created_at) >= ?
-         AND COALESCE(o.confirmed_at, o.created_at) < ? AND o.status IN (${marks})`,
-      [storeId, start, end, ...dealStatuses,
-        storeId, start, end, ...dealStatuses]
+         AND COALESCE(o.confirmed_at, o.created_at) < ? AND o.status IN (${marks})${amountOwner}`,
+      // SQL 文本中退款子查询的占位符在前，参数顺序必须与占位符出现顺序一致
+      [storeId, start, end, ...dealStatuses, ...ownerParams,
+        storeId, start, end, ...dealStatuses, ...ownerParams]
     );
     dealAmount = round2(Number(amountRow.gross) - Number(amountRow.refunded));
   }
@@ -278,6 +285,95 @@ async function teamMemberCountOf(db, storeId) {
     [storeId]
   );
   return Number(row.total) || 0;
+}
+
+/**
+ * 批量解析店员「生效指标」：本月行 > 最近历史月份行（沿用）> 系统默认 3000。
+ * 仅两条 SQL（本月 + 本月之前全部历史，JS 内按人选最近月），避免逐人 N+1。
+ * 返回 Map<userId, effective>，effective = 解析字段 + { row: 本月原始行|null, has_current }。
+ */
+async function effectiveStaffTargetMap(db, storeId, month, users) {
+  const ids = (users || []).map((u) => Number(u.id)).filter(Boolean);
+  const map = new Map();
+  if (!ids.length) return map;
+  const marks = ids.map(() => '?').join(',');
+  const [currentRows] = await db.query(
+    `SELECT * FROM staff_monthly_targets
+     WHERE store_id = ? AND target_month = ? AND user_id IN (${marks})`,
+    [storeId, month, ...ids]
+  );
+  const [historyRows] = await db.query(
+    `SELECT * FROM staff_monthly_targets
+     WHERE store_id = ? AND target_month < ? AND user_id IN (${marks})
+     ORDER BY target_month DESC, id DESC`,
+    [storeId, month, ...ids]
+  );
+  const currentMap = new Map();
+  for (const row of currentRows) currentMap.set(Number(row.user_id), row);
+  const latestMap = new Map();
+  for (const row of historyRows) {
+    const uid = Number(row.user_id);
+    if (!latestMap.has(uid)) latestMap.set(uid, row); // 已按 target_month DESC 排序
+  }
+  for (const id of ids) {
+    const row = currentMap.get(id) || null;
+    const latest = latestMap.get(id) || null;
+    const resolved = targetRules.resolveEffectiveStaff(row, latest);
+    map.set(id, { ...resolved, row, has_current: Boolean(row) });
+  }
+  return map;
+}
+
+/** 单人生效指标（性能评估等单主体场景）。 */
+async function effectiveStaffTarget(db, storeId, month, userId) {
+  const map = await effectiveStaffTargetMap(db, storeId, month, [{ id: userId }]);
+  return map.get(Number(userId))
+    || { ...targetRules.resolveEffectiveStaff(null, null), row: null, has_current: false };
+}
+
+/**
+ * 门店 rollup 销售金额目标：本店 active store_clerk 且 include_in_store_total=1
+ * 的生效 sales_amount_target 之和（无本月记录者同样按历史沿用/默认 3000 回退）。
+ * rollup 不再乘季节系数。
+ */
+async function rollupAmountOf(db, storeId, month) {
+  const [users] = await db.query(
+    "SELECT id FROM users WHERE store_id = ? AND role = 'store_clerk' AND status = 'active'",
+    [storeId]
+  );
+  const map = await effectiveStaffTargetMap(db, storeId, month, users);
+  return targetRules.sumIncludedTargets(Array.from(map.values()));
+}
+
+/**
+ * 门店金额目标口径解析：
+ *   rollup        —— 个人生效指标汇总（不乘季节系数），即使无门店目标行也有值；
+ *   legacy_manual —— 旧手工 deal_amount_target × season_coefficient（保持历史行为）。
+ */
+async function resolveStoreAmountTarget(db, storeId, month, target) {
+  const mode = target?.amount_target_mode === 'legacy_manual' ? 'legacy_manual' : 'rollup';
+  if (mode === 'legacy_manual' && target) {
+    const coefficient = Number(target.season_coefficient) || 0;
+    return {
+      amount_target_mode: 'legacy_manual',
+      rollup_amount: null,
+      amount_target_source: 'legacy_manual',
+      effective_deal_amount: round2(Number(target.deal_amount_target) * coefficient),
+    };
+  }
+  const rollup = await rollupAmountOf(db, storeId, month);
+  return {
+    amount_target_mode: 'rollup',
+    rollup_amount: rollup,
+    amount_target_source: 'rollup',
+    effective_deal_amount: rollup,
+  };
+}
+
+/** 个人当月成交金额实际值（本人已确认订单总额 - 本人订单完成退款）。 */
+async function personalDealAmount(db, storeId, month, userId) {
+  const actuals = await actualsOf(db, storeId, month, userId, 'capacity');
+  return actuals.deal_amount;
 }
 
 /** 读取门店当月提成规则，缺失时使用系统默认比例。 */
@@ -329,6 +425,8 @@ async function buildSummary(db, store, month, target) {
   const actuals = await actualsOf(db, store.id, month, null, mode);
   const rates = await commissionRatesOf(db, store.id, month);
   const coefficient = target ? Number(target.season_coefficient) : 0;
+  // 金额目标口径：rollup（默认，个人生效指标汇总、不乘系数）或 legacy_manual（旧手工×季节系数）
+  const amountTarget = await resolveStoreAmountTarget(db, store.id, month, target);
   const effective = target ? {
     converted_deal: round2(Number(target.converted_deal_target) * coefficient),
     new_customer: round2(Number(target.new_customer_target) * coefficient),
@@ -336,16 +434,23 @@ async function buildSummary(db, store, month, target) {
     new_lead: Math.round(Number(target.new_lead_target) * coefficient),
     lead_to_prospect: Math.round(Number(target.lead_to_prospect_target) * coefficient),
     prospect_deal: Math.round(Number(target.prospect_deal_target) * coefficient),
-    deal_amount: round2(Number(target.deal_amount_target) * coefficient),
+    // rollup 模式以后端汇总为准；legacy_manual 保持旧口径
+    deal_amount: amountTarget.effective_deal_amount,
   } : {
     converted_deal: 0, new_customer: 0, valid_lead: 0,
-    new_lead: 0, lead_to_prospect: 0, prospect_deal: 0, deal_amount: 0,
+    new_lead: 0, lead_to_prospect: 0, prospect_deal: 0,
+    deal_amount: amountTarget.effective_deal_amount,
   };
-  // 团队提成发放门槛：门店当月成交金额达成目标（未设目标视为未达成）
-  const teamAchieved = Boolean(target) && effective.deal_amount > 0
+  // 团队提成发放门槛：门店当月成交金额达成生效金额目标（rollup 无门店行也可判定）
+  const teamAchieved = effective.deal_amount > 0
     && actuals.deal_amount >= effective.deal_amount;
   const teamBonus = await teamBonusOf(db, store.id, month, {
     teamRate: rates.team_rate, dealAmount: actuals.deal_amount, achieved: teamAchieved,
+  });
+  const performanceReward = targetRules.performanceEligibility({
+    actual: actuals.deal_amount,
+    target: effective.deal_amount,
+    mode: 'standard',
   });
 
   return {
@@ -354,12 +459,17 @@ async function buildSummary(db, store, month, target) {
     year_month: month,
     equivalent_mode: mode,
     has_target: Boolean(target),
+    amount_target_mode: amountTarget.amount_target_mode,
+    rollup_amount: amountTarget.rollup_amount,
+    amount_target_source: amountTarget.amount_target_source,
+    performance_reward: performanceReward,
     target: target ? {
       id: Number(target.id),
       equivalent_mode: mode,
       season_type: target.season_type,
       season_coefficient: Number(target.season_coefficient),
       target_tier: target.target_tier,
+      amount_target_mode: target.amount_target_mode || 'rollup',
       converted_deal: Number(target.converted_deal_target),
       new_customer: Number(target.new_customer_target),
       valid_lead: Number(target.valid_lead_target),
@@ -403,34 +513,75 @@ async function buildSummary(db, store, month, target) {
   };
 }
 
+/**
+ * 店员月度汇总。
+ * @param {object} target 生效指标对象（effectiveStaffTarget(Map) 的值）：
+ *   金额/考核字段为「本月 > 历史沿用 > 默认」解析结果，row 为本月原始行（可能为 null）。
+ */
 function buildStaffSummary(user, month, target, actuals, mode = 'capacity', commission = null) {
-  const effective = target ? {
-    converted_deal: Number(target.converted_deal_target),
-    new_customer: Number(target.new_customer_target),
-    valid_lead: Number(target.valid_lead_target),
+  const row = target?.row || null;
+  const funnel = row ? {
+    converted_deal: Number(row.converted_deal_target),
+    new_customer: Number(row.new_customer_target),
+    valid_lead: Number(row.valid_lead_target),
   } : { converted_deal: 0, new_customer: 0, valid_lead: 0 };
+
+  const salesAmountTarget = Number(target?.sales_amount_target ?? targetRules.DEFAULT_SALES_AMOUNT_TARGET);
+  const assessmentMode = target?.assessment_mode || 'standard';
+  const isExemptMonth = targetRules.isExemptMonth(target || {}, month);
+  const reward = targetRules.performanceEligibility({
+    actual: actuals.deal_amount,
+    target: salesAmountTarget,
+    mode: assessmentMode,
+    exemptFromReward: target?.exempt_from_reward ?? 1,
+    exempt: isExemptMonth,
+  });
 
   return {
     user_id: Number(user.id),
     user_name: user.name,
     year_month: month,
     equivalent_mode: mode,
-    has_target: Boolean(target),
-    target: target ? {
-      id: Number(target.id),
-      converted_deal: Number(target.converted_deal_target),
-      new_customer: Number(target.new_customer_target),
-      valid_lead: Number(target.valid_lead_target),
-      updated_by_name: target.updated_by_name || '',
-      updated_at: target.updated_at,
+    has_target: Boolean(row),
+    // 生效个人金额指标与来源（无本月行时也返回：default / carried_forward）
+    sales_amount_target: salesAmountTarget,
+    target_source: target?.target_source || 'default',
+    carried_from_month: target?.carried_from_month || null,
+    assessment_mode: assessmentMode,
+    newcomer_since: target?.newcomer_since || null,
+    exemption_reason: target?.exemption_reason || null,
+    exemption_start_month: target?.exemption_start_month || null,
+    exemption_end_month: target?.exemption_end_month || null,
+    exempt_from_reward: Number(target?.exempt_from_reward ?? 1),
+    include_in_store_total: Number(target?.include_in_store_total ?? 1),
+    is_exempt_month: isExemptMonth,
+    performance_reward: reward,
+    target: row ? {
+      id: Number(row.id),
+      converted_deal: Number(row.converted_deal_target),
+      new_customer: Number(row.new_customer_target),
+      valid_lead: Number(row.valid_lead_target),
+      sales_amount_target: salesAmountTarget,
+      assessment_mode: assessmentMode,
+      newcomer_since: target?.newcomer_since || null,
+      exemption_reason: target?.exemption_reason || null,
+      exemption_start_month: target?.exemption_start_month || null,
+      exemption_end_month: target?.exemption_end_month || null,
+      exempt_from_reward: Number(target?.exempt_from_reward ?? 1),
+      include_in_store_total: Number(target?.include_in_store_total ?? 1),
+      target_source: target?.target_source || 'manual',
+      carried_from_month: target?.carried_from_month || null,
+      updated_by_name: row.updated_by_name || '',
+      updated_at: row.updated_at,
     } : null,
-    effective_target: effective,
+    effective_target: funnel,
     actual: {
       converted_deal: actuals.deal_weighted,
       deal_count: actuals.deal_count,
       new_customer: actuals.new_customer_weighted,
       new_customer_count: actuals.new_customer_count,
       valid_lead: actuals.valid_lead_count,
+      deal_amount: actuals.deal_amount,
       conversion_rate: actuals.conversion_rate,
     },
     commission: commission || {
@@ -445,9 +596,10 @@ function buildStaffSummary(user, month, target, actuals, mode = 'capacity', comm
       total: 0,
     },
     achievement: {
-      converted_deal: rate(actuals.deal_weighted, effective.converted_deal),
-      new_customer: rate(actuals.new_customer_weighted, effective.new_customer),
-      valid_lead: rate(actuals.valid_lead_count, effective.valid_lead),
+      converted_deal: rate(actuals.deal_weighted, funnel.converted_deal),
+      new_customer: rate(actuals.new_customer_weighted, funnel.new_customer),
+      valid_lead: rate(actuals.valid_lead_count, funnel.valid_lead),
+      deal_amount: rate(actuals.deal_amount, salesAmountTarget),
     },
   };
 }
@@ -458,10 +610,6 @@ async function staffSummaries(db, storeId, month) {
     [storeId]
   );
   if (!users.length) return [];
-  const [targets] = await db.query(
-    'SELECT * FROM staff_monthly_targets WHERE store_id = ? AND target_month = ?',
-    [storeId, month]
-  );
   const [storeTargets] = await db.query(
     'SELECT * FROM store_monthly_targets WHERE store_id = ? AND target_month = ? LIMIT 1',
     [storeId, month]
@@ -470,23 +618,31 @@ async function staffSummaries(db, storeId, month) {
   const mode = storeTarget?.equivalent_mode || 'capacity';
   const rates = await commissionRatesOf(db, storeId, month);
   const storeActuals = await actualsOf(db, storeId, month, null, mode);
-  const effectiveDeal = storeTarget
-    ? round2(Number(storeTarget.deal_amount_target) * Number(storeTarget.season_coefficient))
-    : 0;
-  const teamAchieved = Boolean(storeTarget) && effectiveDeal > 0
-    && storeActuals.deal_amount >= effectiveDeal;
+  const amountTarget = await resolveStoreAmountTarget(db, storeId, month, storeTarget);
+  const teamAchieved = amountTarget.effective_deal_amount > 0
+    && storeActuals.deal_amount >= amountTarget.effective_deal_amount;
   const teamBonus = await teamBonusOf(db, storeId, month, {
     teamRate: rates.team_rate, dealAmount: storeActuals.deal_amount, achieved: teamAchieved,
   });
   const personalMap = await commissionService.personalCommissionsOf(db, storeId, month);
-  const targetMap = new Map(targets.map((row) => [Number(row.user_id), row]));
+  // 批量解析本/历史生效指标，避免逐人查询
+  const effectiveMap = await effectiveStaffTargetMap(db, storeId, month, users);
+  const [pendingRows] = await db.query(
+    `SELECT id, user_id, target_month, change_type, status
+     FROM staff_target_change_requests
+     WHERE store_id = ? AND target_month = ? AND status = 'pending_admin'`,
+    [storeId, month]
+  );
+  const pendingMap = new Map(pendingRows.map((row) => [Number(row.user_id), row]));
   const members = [];
   for (const staff of users) {
     const actuals = await actualsOf(db, storeId, month, staff.id, mode);
-    members.push(buildStaffSummary(
-      staff, month, targetMap.get(Number(staff.id)) || null, actuals, mode,
+    const summary = buildStaffSummary(
+      staff, month, effectiveMap.get(Number(staff.id)) || null, actuals, mode,
       commissionOf(personalMap.get(String(staff.id)) || null, teamBonus.team_bonus_each, rates)
-    ));
+    );
+    summary.pending_change = pendingMap.get(Number(staff.id)) || null;
+    members.push(summary);
   }
   return members;
 }
@@ -496,39 +652,42 @@ async function selfTargetSummary(db, user, month) {
   if (!storeId) {
     return {
       scope: 'self', user_id: Number(user.id), user_name: user.name, ...emptySummary(month),
+      store_summary: null,
     };
   }
   const store = await storeOf(db, storeId);
-  const [rows] = await db.query(
-    'SELECT * FROM staff_monthly_targets WHERE store_id = ? AND user_id = ? AND target_month = ? LIMIT 1',
-    [storeId, user.id, month]
-  );
   const [storeTargets] = await db.query(
     'SELECT * FROM store_monthly_targets WHERE store_id = ? AND target_month = ? LIMIT 1',
     [storeId, month]
   );
   const storeTarget = storeTargets[0] || null;
-  const mode = storeTarget?.equivalent_mode || 'capacity';
+  // 门店只读汇总（buildSummary 本身不含 members；members 仅在 targetSummary 管理员/店长路径追加）
+  const storeSummary = await buildSummary(db, store, month, storeTarget);
+  const mode = storeSummary.equivalent_mode;
+  const effectiveMap = await effectiveStaffTargetMap(db, storeId, month, [{ id: user.id }]);
+  const effective = effectiveMap.get(Number(user.id)) || null;
   const actuals = await actualsOf(db, storeId, month, user.id, mode);
-  const rates = await commissionRatesOf(db, storeId, month);
-  const storeActuals = await actualsOf(db, storeId, month, null, mode);
-  const effectiveDeal = storeTarget
-    ? round2(Number(storeTarget.deal_amount_target) * Number(storeTarget.season_coefficient))
-    : 0;
-  const teamAchieved = Boolean(storeTarget) && effectiveDeal > 0
-    && storeActuals.deal_amount >= effectiveDeal;
-  const teamBonus = await teamBonusOf(db, storeId, month, {
-    teamRate: rates.team_rate, dealAmount: storeActuals.deal_amount, achieved: teamAchieved,
-  });
+  const rates = {
+    personal_rate: storeSummary.commission.personal_rate,
+    team_rate: storeSummary.commission.team_rate,
+    provider_share_pct: storeSummary.commission.provider_share_pct,
+  };
   const personalMap = await commissionService.personalCommissionsOf(db, storeId, month);
+  const staffSummary = buildStaffSummary(
+    { id: user.id, name: user.name }, month, effective, actuals, mode,
+    commissionOf(
+      personalMap.get(String(user.id)) || null,
+      storeSummary.commission.team_bonus_each,
+      rates
+    )
+  );
   return {
     scope: 'self',
     store_id: Number(store.id),
     store_name: store.name,
-    ...buildStaffSummary(
-      { id: user.id, name: user.name }, month, rows[0] || null, actuals, mode,
-      commissionOf(personalMap.get(String(user.id)) || null, teamBonus.team_bonus_each, rates)
-    ),
+    ...staffSummary,
+    // 店员只能看到门店整体只读汇总，不能获得其他成员明细
+    store_summary: storeSummary,
   };
 }
 
@@ -609,6 +768,10 @@ function emptySummary(month) {
     year_month: month,
     equivalent_mode: 'capacity',
     has_target: false,
+    amount_target_mode: 'rollup',
+    rollup_amount: 0,
+    amount_target_source: 'default',
+    performance_reward: null,
     target: null,
     effective_target: {
       converted_deal: 0, new_customer: 0, valid_lead: 0,
@@ -663,11 +826,16 @@ function targetPayload(body, before = null) {
   if (!TIERS.includes(tier)) badRequest('invalid_target_tier');
   const mode = str(body.equivalent_mode, { max: 10 }) || before?.equivalent_mode || 'capacity';
   if (!EQUIVALENT_MODES.includes(mode)) badRequest('invalid_equivalent_mode');
+  // 金额目标口径：显式传入优先；否则沿用存量行口径（迁移后存量均为 legacy_manual）；新行默认 rollup
+  const amountTargetMode = str(body.amount_target_mode, { max: 20 })
+    || before?.amount_target_mode || 'rollup';
+  if (!['rollup', 'legacy_manual'].includes(amountTargetMode)) badRequest('invalid_amount_target_mode');
   return {
     season_type: seasonType,
     season_coefficient: SEASONS[seasonType],
     target_tier: tier,
     equivalent_mode: mode,
+    amount_target_mode: amountTargetMode,
     converted_deal_target: numberField(
       body.converted_deal_target !== undefined ? body.converted_deal_target : before?.converted_deal_target,
       { field: 'converted_deal_target' }
@@ -716,15 +884,21 @@ async function createTarget(db, payload, user) {
       [storeId, month]
     );
     if (dup.length) conflict('monthly_target_exists');
+    // rollup 模式：忽略客户端 deal_amount_target，由后端按店员生效指标汇总并落库
+    if (data.amount_target_mode === 'rollup') {
+      data.deal_amount_target = await rollupAmountOf(conn, storeId, month);
+    }
     const [inserted] = await conn.query(
       `INSERT INTO store_monthly_targets
        (store_id, target_month, season_type, season_coefficient, target_tier, equivalent_mode,
+        amount_target_mode,
         converted_deal_target, new_customer_target, valid_lead_target,
         new_lead_target, lead_to_prospect_target, prospect_deal_target, deal_amount_target,
         baseline_conversion_rate, adjust_remark, status,
         created_by, created_by_name, updated_by, updated_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [storeId, month, data.season_type, data.season_coefficient, data.target_tier, data.equivalent_mode,
+        data.amount_target_mode,
         data.converted_deal_target, data.new_customer_target, data.valid_lead_target,
         data.new_lead_target, data.lead_to_prospect_target, data.prospect_deal_target,
         data.deal_amount_target, data.baseline_conversion_rate, data.adjust_remark, data.status,
@@ -749,15 +923,21 @@ async function updateTarget(db, id, payload, user) {
   if (!isAdmin(user) && Number(before.store_id) !== Number(user.store_id)) failStore();
   const data = targetPayload(payload, before);
   return withTransaction(db, async (conn) => {
+    // 切到/处于 rollup 模式时，金额目标由后端按个人生效指标重算，忽略客户端 deal_amount_target
+    if (data.amount_target_mode === 'rollup') {
+      data.deal_amount_target = await rollupAmountOf(conn, before.store_id, before.target_month);
+    }
     await conn.query(
       `UPDATE store_monthly_targets SET
         season_type = ?, season_coefficient = ?, target_tier = ?, equivalent_mode = ?,
+        amount_target_mode = ?,
         converted_deal_target = ?, new_customer_target = ?, valid_lead_target = ?,
         new_lead_target = ?, lead_to_prospect_target = ?, prospect_deal_target = ?,
         deal_amount_target = ?, baseline_conversion_rate = ?, adjust_remark = ?, status = ?,
         updated_by = ?, updated_by_name = ?
        WHERE id = ?`,
       [data.season_type, data.season_coefficient, data.target_tier, data.equivalent_mode,
+        data.amount_target_mode,
         data.converted_deal_target, data.new_customer_target, data.valid_lead_target,
         data.new_lead_target, data.lead_to_prospect_target, data.prospect_deal_target,
         data.deal_amount_target, data.baseline_conversion_rate, data.adjust_remark, data.status,
@@ -772,7 +952,133 @@ async function updateTarget(db, id, payload, user) {
   });
 }
 
+function optionalDate(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const text = String(value).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) badRequest('invalid_date');
+  return text;
+}
+
+function optionalMonth(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const text = String(value).slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(text)) badRequest('invalid_year_month');
+  return text;
+}
+
+function boolFlag(value, fallback = 1) {
+  if (value === undefined || value === null || value === '') return fallback ? 1 : 0;
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  return Number(value) ? 1 : 0;
+}
+
+/**
+ * 解析/校验店员指标与考核配置入参（新增字段全部在此收口）。
+ * body 缺省字段以 before（正式行）为回退；显式传 null/'' 表示清空可选字段。
+ */
+function parseStaffTargetInput(body = {}, before = {}) {
+  const orBefore = (value, oldValue) => (value === undefined ? oldValue : value);
+  const converted = numberField(orBefore(body.converted_deal_target, before.converted_deal_target),
+    { field: 'converted_deal_target' });
+  const newCustomer = numberField(orBefore(body.new_customer_target, before.new_customer_target),
+    { field: 'new_customer_target' });
+  const validLead = Math.round(numberField(orBefore(body.valid_lead_target, before.valid_lead_target),
+    { field: 'valid_lead_target', max: 1000000 }));
+  const salesAmount = numberField(
+    orBefore(body.sales_amount_target, before.sales_amount_target)
+      ?? targetRules.DEFAULT_SALES_AMOUNT_TARGET,
+    { field: 'sales_amount_target', max: 999999999 }
+  );
+  const mode = str(body.assessment_mode, { max: 20 }) || before.assessment_mode || 'standard';
+  if (!targetRules.ASSESSMENT_MODES.includes(mode)) badRequest('invalid_assessment_mode');
+  const newcomerSinceRaw = orBefore(body.newcomer_since, before.newcomer_since);
+  const newcomerSinceNormalized = typeof newcomerSinceRaw === 'string'
+    && /^\d{4}-\d{2}$/.test(newcomerSinceRaw.trim())
+    ? `${newcomerSinceRaw.trim()}-01`
+    : newcomerSinceRaw;
+  const newcomerSince = optionalDate(newcomerSinceNormalized);
+  const exemptionReason = str(orBefore(body.exemption_reason, before.exemption_reason), { max: 255 }) || null;
+  const startMonth = optionalMonth(orBefore(body.exemption_start_month, before.exemption_start_month));
+  const endMonth = optionalMonth(orBefore(body.exemption_end_month, before.exemption_end_month));
+  if (mode === 'exempt' && !startMonth) badRequest('exemption_start_month_required');
+  if (startMonth && endMonth && endMonth < startMonth) badRequest('exemption_end_before_start');
+  const exemptFromReward = boolFlag(
+    orBefore(body.exempt_from_reward, before.exempt_from_reward ?? 1), 1);
+  const includeInStoreTotal = boolFlag(
+    orBefore(body.include_in_store_total, before.include_in_store_total ?? 1), 1);
+  return {
+    converted, newCustomer, validLead, salesAmount, mode, newcomerSince,
+    exemptionReason, startMonth, endMonth, exemptFromReward, includeInStoreTotal,
+  };
+}
+
+/**
+ * 写入/更新 staff_monthly_targets 全字段（admin 直改与审批通过应用共用，避免重复 SQL）。
+ * 必须在事务连接 conn 上执行。
+ */
+async function applyStaffTargetUpsert(conn, {
+  storeId, userId, month, fields, user, source = 'manual', carriedFromMonth = null,
+}) {
+  await conn.query(
+    `INSERT INTO staff_monthly_targets
+       (store_id, user_id, target_month, converted_deal_target, new_customer_target,
+        valid_lead_target, sales_amount_target, assessment_mode, newcomer_since,
+        exemption_reason, exemption_start_month, exemption_end_month,
+        exempt_from_reward, include_in_store_total, target_source, carried_from_month,
+        created_by, created_by_name, updated_by, updated_by_name)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON DUPLICATE KEY UPDATE
+       converted_deal_target = VALUES(converted_deal_target),
+       new_customer_target = VALUES(new_customer_target),
+       valid_lead_target = VALUES(valid_lead_target),
+       sales_amount_target = VALUES(sales_amount_target),
+       assessment_mode = VALUES(assessment_mode),
+       newcomer_since = VALUES(newcomer_since),
+       exemption_reason = VALUES(exemption_reason),
+       exemption_start_month = VALUES(exemption_start_month),
+       exemption_end_month = VALUES(exemption_end_month),
+       exempt_from_reward = VALUES(exempt_from_reward),
+       include_in_store_total = VALUES(include_in_store_total),
+       target_source = VALUES(target_source),
+       carried_from_month = VALUES(carried_from_month),
+       updated_by = VALUES(updated_by),
+       updated_by_name = VALUES(updated_by_name)`,
+    [storeId, userId, month, fields.converted, fields.newCustomer, fields.validLead,
+      fields.salesAmount, fields.mode, fields.newcomerSince, fields.exemptionReason,
+      fields.startMonth, fields.endMonth, fields.exemptFromReward, fields.includeInStoreTotal,
+      source, carriedFromMonth,
+      user?.id || null, user?.name || null, user?.id || null, user?.name || null]
+  );
+  const [rows] = await conn.query(
+    'SELECT * FROM staff_monthly_targets WHERE store_id = ? AND user_id = ? AND target_month = ? LIMIT 1',
+    [storeId, userId, month]
+  );
+  return rows[0];
+}
+
+function serializeChangeRequest(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    proposed: parseJson(row.proposed_json) || null,
+    before: parseJson(row.before_json) || null,
+    proposed_json: undefined,
+    before_json: undefined,
+  };
+}
+
+function deriveChangeType(payload, before) {
+  if (!before) return 'create';
+  if (payload.assessment_mode || payload.exemption_start_month || payload.exemption_end_month
+    || payload.exemption_reason || payload.newcomer_since !== undefined) {
+    return 'assessment';
+  }
+  return 'update';
+}
+
 async function saveStaffTarget(db, payload, user) {
+  // 店员无权维护指标（路由层同样限制，服务层兜底）
+  if (user.role === 'store_clerk') forbidden('staff_target_forbidden');
   const storeId = targetStoreId(user, payload.store_id);
   const userId = Number(payload.user_id || 0);
   if (!userId) badRequest('staff_required');
@@ -786,37 +1092,189 @@ async function saveStaffTarget(db, payload, user) {
     badRequest('staff_invalid');
   }
   const month = monthOf(payload.year_month);
-  const converted = numberField(payload.converted_deal_target, { field: 'converted_deal_target' });
-  const newCustomer = numberField(payload.new_customer_target, { field: 'new_customer_target' });
-  const validLead = Math.round(numberField(payload.valid_lead_target, {
-    field: 'valid_lead_target', max: 1000000,
-  }));
+  const [existingRows] = await db.query(
+    'SELECT * FROM staff_monthly_targets WHERE store_id = ? AND user_id = ? AND target_month = ? LIMIT 1',
+    [storeId, userId, month]
+  );
+  const before = existingRows[0] || null;
+  const fields = parseStaffTargetInput(payload, before || {});
 
-  return withTransaction(db, async (conn) => {
-    await conn.query(
-      `INSERT INTO staff_monthly_targets
-         (store_id, user_id, target_month, converted_deal_target, new_customer_target,
-          valid_lead_target, created_by, created_by_name, updated_by, updated_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,?)
-       ON DUPLICATE KEY UPDATE
-         converted_deal_target = VALUES(converted_deal_target),
-         new_customer_target = VALUES(new_customer_target),
-         valid_lead_target = VALUES(valid_lead_target),
-         updated_by = VALUES(updated_by),
-         updated_by_name = VALUES(updated_by_name)`,
-      [storeId, userId, month, converted, newCustomer, validLead,
-        user.id || null, user.name || null, user.id || null, user.name || null]
-    );
-    const [rows] = await conn.query(
-      'SELECT * FROM staff_monthly_targets WHERE store_id = ? AND user_id = ? AND target_month = ? LIMIT 1',
+  // 店长：不直接改正式表，创建 admin 审批申请（同 user/month 仅允许一个 pending_admin）
+  if (user.role === 'store_manager') {
+    const [pending] = await db.query(
+      `SELECT id FROM staff_target_change_requests
+       WHERE store_id = ? AND user_id = ? AND target_month = ? AND status = 'pending_admin'
+       LIMIT 1`,
       [storeId, userId, month]
     );
-    await record(conn, {
-      module: 'targets', entity: 'staff_monthly_target', entityId: rows[0].id,
-      action: 'upsert', actor: { id: user.id, name: user.name },
-      after: { ...rows[0], staff_name: staff.name },
+    if (pending.length) conflict('staff_target_change_pending');
+    const changeType = str(payload.change_type, { max: 40 }) || deriveChangeType(payload, before);
+    const reason = str(payload.reason ?? payload.change_reason, { max: 500 }) || null;
+    return withTransaction(db, async (conn) => {
+      const [inserted] = await conn.query(
+        `INSERT INTO staff_target_change_requests
+           (store_id, user_id, target_month, change_type, proposed_json, before_json, reason,
+            status, requested_by, requested_by_name)
+         VALUES (?,?,?,?,?,?,?,'pending_admin',?,?)`,
+        [storeId, userId, month, changeType,
+          // 审批通过时 reviewStaffTargetChange 会按请求体字段（蛇形）重新校验解析，
+          // 因此 proposed_json 必须存规范化后的原始入参，而非 parseStaffTargetInput 的驼峰结果。
+          JSON.stringify({ ...payload, store_id: storeId, user_id: userId, year_month: month }),
+          before ? JSON.stringify(before) : null,
+          reason, user.id || null, user.name || null]
+      );
+      await record(conn, {
+        module: 'targets', entity: 'staff_target_change_request', entityId: inserted.insertId,
+        action: 'request', actor: { id: user.id, name: user.name },
+        before, after: { id: inserted.insertId, change_type: changeType, ...fields, reason },
+      });
+      const [rows] = await conn.query(
+        'SELECT * FROM staff_target_change_requests WHERE id = ? LIMIT 1',
+        [inserted.insertId]
+      );
+      return { pending_approval: true, status_code: 202, request: serializeChangeRequest(rows[0]) };
     });
-    return rows[0];
+  }
+
+  // admin：直接 upsert 正式指标并审计
+  return withTransaction(db, async (conn) => {
+    const row = await applyStaffTargetUpsert(conn, {
+      storeId, userId, month, fields, user, source: 'manual',
+    });
+    await record(conn, {
+      module: 'targets', entity: 'staff_monthly_target', entityId: row.id,
+      action: 'upsert', actor: { id: user.id, name: user.name },
+      before, after: { ...row, staff_name: staff.name },
+    });
+    return row;
+  });
+}
+
+/** 店长/管理员查询指标变更申请列表（店员不可见）。 */
+async function listStaffTargetChanges(db, query, user) {
+  if (user.role === 'store_clerk') forbidden('staff_target_forbidden');
+  const { page, pageSize, offset } = pageParams(query);
+  const where = [];
+  const params = [];
+  if (user.role !== 'admin') {
+    where.push('r.store_id = ?');
+    params.push(Number(user.store_id || 0));
+  } else if (query.store_id) {
+    where.push('r.store_id = ?');
+    params.push(Number(query.store_id));
+  }
+  if (query.user_id) { where.push('r.user_id = ?'); params.push(Number(query.user_id)); }
+  if (query.target_month || query.year_month) {
+    where.push('r.target_month = ?');
+    params.push(monthOf(query.target_month || query.year_month));
+  }
+  if (query.status) { where.push('r.status = ?'); params.push(String(query.status)); }
+  const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const [[{ total }]] = await db.query(
+    `SELECT COUNT(*) AS total FROM staff_target_change_requests r ${clause}`, params
+  );
+  const [rows] = await db.query(
+    `SELECT r.*, s.name AS store_name, u.name AS user_name
+     FROM staff_target_change_requests r
+     LEFT JOIN stores s ON s.id = r.store_id
+     LEFT JOIN users u ON u.id = r.user_id
+     ${clause}
+     ORDER BY r.id DESC LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+  return paged(rows.map(serializeChangeRequest), total, page, pageSize);
+}
+
+async function getStaffTargetChange(db, id, user) {
+  const requestId = Number(id);
+  if (!requestId) notFound('staff_target_change_not_found');
+  const [rows] = await db.query(
+    `SELECT r.*, s.name AS store_name, u.name AS user_name
+     FROM staff_target_change_requests r
+     LEFT JOIN stores s ON s.id = r.store_id
+     LEFT JOIN users u ON u.id = r.user_id
+     WHERE r.id = ? LIMIT 1`,
+    [requestId]
+  );
+  if (!rows.length) notFound('staff_target_change_not_found');
+  const row = rows[0];
+  if (user.role !== 'admin' && Number(row.store_id) !== Number(user.store_id || 0)) {
+    forbidden('store_forbidden');
+  }
+  return serializeChangeRequest(row);
+}
+
+/**
+ * 审批中心决定 staff_target_change 时调用：事务内应用 proposed_json 到正式指标，
+ * 更新申请单状态并审计。返回审批路由通知所需字段。仅 admin 可决定（approvals 层亦强制）。
+ */
+async function reviewStaffTargetChange(db, id, approve, payload = {}, user) {
+  if (user.role !== 'admin') forbidden('approval_admin_only');
+  const requestId = Number(id);
+  if (!requestId) notFound('approval_not_found');
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      'SELECT * FROM staff_target_change_requests WHERE id = ? FOR UPDATE',
+      [requestId]
+    );
+    if (!rows.length) notFound('approval_not_found');
+    const req = rows[0];
+    if (req.status !== 'pending_admin') conflict('approval_processed');
+    const remark = str(payload.remark ?? payload.review_remark, { max: 255 }) || null;
+
+    if (!approve) {
+      await conn.query(
+        `UPDATE staff_target_change_requests
+         SET status = 'rejected', reviewed_by = ?, reviewed_by_name = ?,
+             reviewed_at = NOW(), review_remark = ?
+         WHERE id = ?`,
+        [user.id || null, user.name || null, remark, requestId]
+      );
+      await record(conn, {
+        module: 'targets', entity: 'staff_target_change_request', entityId: requestId,
+        action: 'reject', actor: { id: user.id, name: user.name }, before: req,
+        after: { status: 'rejected', review_remark: remark },
+      });
+      return {
+        id: requestId, biz_type: 'staff_target_change', status: 'rejected',
+        requested_by: Number(req.requested_by), store_id: Number(req.store_id),
+        biz_no: `${req.target_month}#${req.user_id}`, remark,
+      };
+    }
+
+    const proposed = parseJson(req.proposed_json) || {};
+    const [existing] = await conn.query(
+      'SELECT * FROM staff_monthly_targets WHERE store_id = ? AND user_id = ? AND target_month = ? LIMIT 1',
+      [req.store_id, req.user_id, req.target_month]
+    );
+    const before = existing[0] || null;
+    const fields = parseStaffTargetInput(proposed, before || {});
+    const applied = await applyStaffTargetUpsert(conn, {
+      storeId: Number(req.store_id), userId: Number(req.user_id),
+      month: req.target_month, fields, user, source: 'manual',
+    });
+    await conn.query(
+      `UPDATE staff_target_change_requests
+       SET status = 'approved', reviewed_by = ?, reviewed_by_name = ?,
+           reviewed_at = NOW(), review_remark = ?
+       WHERE id = ?`,
+      [user.id || null, user.name || null, remark, requestId]
+    );
+    await record(conn, {
+      module: 'targets', entity: 'staff_target_change_request', entityId: requestId,
+      action: 'approve', actor: { id: user.id, name: user.name }, before: req,
+      after: { status: 'approved', review_remark: remark, staff_target_id: applied.id },
+    });
+    await record(conn, {
+      module: 'targets', entity: 'staff_monthly_target', entityId: applied.id,
+      action: 'approval_apply', actor: { id: user.id, name: user.name },
+      before, after: applied,
+    });
+    return {
+      id: requestId, biz_type: 'staff_target_change', status: 'approved',
+      requested_by: Number(req.requested_by), store_id: Number(req.store_id),
+      biz_no: `${req.target_month}#${req.user_id}`, remark, staff_target_id: applied.id,
+    };
   });
 }
 
@@ -1059,4 +1517,10 @@ module.exports = {
   listConversionRules, updateConversionRule,
   listStatusRules, createStatusRule, updateStatusRule, removeStatusRule,
   settings, equivalentSettings, updateEquivalentSettings,
+  // 销售指标与绩效闭环新增导出（performance-service / approvals 复用）
+  effectiveStaffTargetMap, effectiveStaffTarget, rollupAmountOf, resolveStoreAmountTarget,
+  personalDealAmount, storeDealAmount: async (db, storeId, month, mode = 'capacity') =>
+    (await actualsOf(db, storeId, month, null, mode)).deal_amount,
+  applyStaffTargetUpsert, parseStaffTargetInput,
+  listStaffTargetChanges, getStaffTargetChange, reviewStaffTargetChange,
 };

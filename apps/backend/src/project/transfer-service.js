@@ -18,9 +18,21 @@ const { isAdmin } = require('../common/scope');
 const rules = require('./sales-rules');
 
 const OBJECT_TYPES = {
-  lead: { table: 'leads', noColumn: 'lead_no', label: '线索' },
-  prospect: { table: 'prospects', noColumn: 'prospect_no', label: '商机' },
+  lead: { table: 'leads', noColumn: 'lead_no', label: '线索', ownerColumn: 'owner_user_id', ownerNameColumn: 'owner_user_name' },
+  prospect: { table: 'prospects', noColumn: 'prospect_no', label: '商机', ownerColumn: 'owner_user_id', ownerNameColumn: 'owner_user_name' },
+  // 绩效回收订单：归属人为下单/成交销售 created_by；审批通过时同步 projects.sales_user_id
+  order: { table: 'sales_orders', noColumn: 'order_no', label: '订单', ownerColumn: 'created_by', ownerNameColumn: 'created_by_name' },
 };
+
+/** 统一读取对象当前归属人（lead/prospect=owner_user_id；order=created_by）。 */
+function ownerOf(objectType, row) {
+  const meta = OBJECT_TYPES[objectType];
+  if (!meta || !row) return { id: null, name: null };
+  return {
+    id: rules.toId(row[meta.ownerColumn]),
+    name: row[meta.ownerNameColumn] || null,
+  };
+}
 
 async function loadObject(db, objectType, objectId, lock = false) {
   const meta = OBJECT_TYPES[objectType];
@@ -63,17 +75,31 @@ async function insertLeadTransfer(conn, { lead, target, reason, user, requestId 
 
 async function applyOwnershipChange(conn, objectType, objectRow, target, reason, operator, requestId = null) {
   const meta = OBJECT_TYPES[objectType];
-  await conn.query(
-    `UPDATE ${meta.table} SET owner_user_id = ?, owner_user_name = ? WHERE id = ?`,
-    [target.id, target.name, objectRow.id]
-  );
-  if (objectType === 'lead') {
-    await insertLeadTransfer(conn, { lead: objectRow, target, reason, user: operator, requestId });
+  const previousOwner = ownerOf(objectType, objectRow);
+  if (objectType === 'order') {
+    // 订单归属 = 下单销售 created_by；同步同店关联项目的成交负责人
+    await conn.query(
+      'UPDATE sales_orders SET created_by = ?, created_by_name = ? WHERE id = ?',
+      [target.id, target.name, objectRow.id]
+    );
+    await conn.query(
+      `UPDATE projects SET sales_user_id = ?, sales_user_name = ?
+       WHERE sales_order_id = ? AND store_id = ?`,
+      [target.id, target.name, objectRow.id, objectRow.store_id]
+    );
+  } else {
+    await conn.query(
+      `UPDATE ${meta.table} SET owner_user_id = ?, owner_user_name = ? WHERE id = ?`,
+      [target.id, target.name, objectRow.id]
+    );
+    if (objectType === 'lead') {
+      await insertLeadTransfer(conn, { lead: objectRow, target, reason, user: operator, requestId });
+    }
   }
   await record(conn, {
     module: 'project', entity: objectType, entityId: objectRow.id, action: 'transfer',
     actor: { id: operator.id, name: operator.name },
-    before: { owner_user_id: objectRow.owner_user_id || null, owner_user_name: objectRow.owner_user_name || null },
+    before: { owner_user_id: previousOwner.id, owner_user_name: previousOwner.name },
     after: {
       owner_user_id: target.id, owner_user_name: target.name,
       transfer_reason: reason || null, transfer_request_id: requestId,
@@ -105,7 +131,8 @@ async function createTransfer(db, payload, user) {
     if (!isAdmin(user) && Number(user.store_id) !== storeId) fail('store_forbidden', 403);
     if (!rules.isLegalTransferTarget(target, storeId)) badRequest('invalid_transfer_target');
 
-    const currentOwnerId = rules.toId(objectRow.owner_user_id);
+    const currentOwnerInfo = ownerOf(objectType, objectRow);
+    const currentOwnerId = currentOwnerInfo.id;
     if (currentOwnerId && currentOwnerId === target.id) fail('transfer_same_owner', 409);
 
     let currentOwner = null;
@@ -139,7 +166,7 @@ async function createTransfer(db, payload, user) {
           requested_by, requested_by_name, reason, status)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending_admin')`,
         [objectType, objectRow.id, objectRow[meta.noColumn] || null, storeId,
-          currentOwnerId, objectRow.owner_user_name || (currentOwner && currentOwner.name) || null,
+          currentOwnerId, currentOwnerInfo.name || (currentOwner && currentOwner.name) || null,
           target.id, target.name, user.id, user.name, reason]
       );
       await record(conn, {
@@ -204,11 +231,18 @@ async function reviewTransferRequest(db, requestId, approve, payload, user) {
 
     const objectRow = await loadObject(conn, request.object_type, request.object_id, true);
     // 审批期间归属若已变化，保守中止，避免覆盖 intervening 变更
-    if (rules.toId(objectRow.owner_user_id) !== rules.toId(request.from_user_id)) {
+    if (ownerOf(request.object_type, objectRow).id !== rules.toId(request.from_user_id)) {
       fail('transfer_state_changed', 409);
     }
     const target = await loadActiveUser(conn, request.to_user_id);
     if (Number(target.store_id) !== Number(request.store_id)) fail('store_forbidden', 403);
+    if (request.object_type === 'order') {
+      const [commissionRows] = await conn.query(
+        'SELECT id FROM commission_records WHERE order_id = ? LIMIT 1',
+        [request.object_id]
+      );
+      if (commissionRows.length) fail('order_financial_locked', 409);
+    }
 
     await applyOwnershipChange(
       conn, request.object_type, objectRow, target,
@@ -239,4 +273,8 @@ module.exports = {
   OBJECT_TYPES,
   createTransfer,
   reviewTransferRequest,
+  // 绩效回收在同一事务内复用的底层能力（带行锁加载 / 直接归属变更，含 order 项目联动与 lead_transfers）
+  loadTransferObject: loadObject,
+  applyOwnershipChange,
+  ownerOf,
 };

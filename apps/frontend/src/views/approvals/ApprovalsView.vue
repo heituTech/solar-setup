@@ -112,6 +112,31 @@
       </template>
     </el-dialog>
 
+    <!-- 个人指标/考核配置审批详情 -->
+    <el-dialog
+      v-model="staffDetailVisible"
+      :title="$t('个人指标/考核配置审批')"
+      width="min(780px, 94vw)"
+      destroy-on-close
+    >
+      <TargetApprovalSummary
+        :row="staffDetailRow || {}"
+        :detail="staffDetail"
+        :loading="staffDetailLoading"
+      />
+      <template #footer>
+        <el-button @click="staffDetailVisible = false">{{ $t('关闭') }}</el-button>
+        <el-button
+          v-if="staffDetailRow?.can_reject" type="danger"
+          @click="reject(staffDetailRow)"
+        >{{ $t('驳回') }}</el-button>
+        <el-button
+          v-if="staffDetailRow?.can_approve" type="success"
+          @click="approve(staffDetailRow)"
+        >{{ $t('审批通过') }}</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="flowDialog" :title="$t(flowForm.id ? '编辑审批流' : '新增审批流')" width="520px">
       <el-form label-position="top">
         <el-form-item :label="$t('流程编码')" required>
@@ -156,6 +181,7 @@ import { downloadPackagePdf } from '@/utils/packagePdf';
 import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
+import TargetApprovalSummary from './TargetApprovalSummary.vue';
 
 const auth = useAuthStore();
 const router = useRouter();
@@ -185,6 +211,7 @@ const BIZ_TYPES = [
   { value: 'package_publish', label: '套餐上架审批' },
   { value: 'ownership_transfer', label: '线索/商机移交' },
   { value: 'project_create', label: '无商机项目工单' },
+  { value: 'staff_target_change', label: '个人指标/考核配置审批' },
 ];
 
 const bizLabel = (value) => t((BIZ_TYPES.find((item) => item.value === value) || {}).label || value || '-');
@@ -205,8 +232,57 @@ function load() { tableRef.value?.reload(); }
 
 function jump(row) {
   if (row.biz_type === 'package_publish') return openPackageDetail(row);
+  if (row.biz_type === 'staff_target_change') return openStaffTargetDetail(row);
   if (!row.detail_path) return ElMessage.info(t('暂无可跳转的业务详情'));
   router.push(row.detail_path);
+}
+
+// 个人指标/考核配置审批：弹窗展示申请人、门店、月份、原因与前后值差异
+const staffDetailVisible = ref(false);
+const staffDetailRow = ref(null);
+const staffDetail = ref(null);
+const staffDetailLoading = ref(false);
+
+async function openStaffTargetDetail(row) {
+  staffDetailRow.value = row;
+  staffDetail.value = null;
+  staffDetailVisible.value = true;
+  // 列表行已带结构化快照时直接使用，否则按申请列表回查
+  if (row.before_json || row.proposed_json || row.before || row.proposed) {
+    staffDetail.value = row;
+    return;
+  }
+  staffDetailLoading.value = true;
+  try {
+    const params = new URLSearchParams();
+    if (row.store_id) params.set('store_id', row.store_id);
+    const month = row.month || row.target_month;
+    if (month) params.set('month', month);
+    let result = await get(`/project/staff-target-changes?${params.toString()}`);
+    let items = result?.items || result?.list || (Array.isArray(result) ? result : []);
+    let matched = items.find((item) => Number(item.id) === Number(row.biz_id));
+    if (!matched && row.status_group) {
+      // 首次未带状态过滤时，部分后端默认只返回待审批；按状态再查一次
+      params.set('status', row.status_group);
+      result = await get(`/project/staff-target-changes?${params.toString()}`);
+      items = result?.items || result?.list || (Array.isArray(result) ? result : []);
+      matched = items.find((item) => Number(item.id) === Number(row.biz_id));
+    }
+    staffDetail.value = matched || row;
+  } catch (error) {
+    // 回查失败不阻断审批：退化为展示审批行摘要
+    staffDetail.value = row;
+  } finally {
+    staffDetailLoading.value = false;
+  }
+}
+
+// staff_target_change 复用审批中心现有业务审批接口
+async function decideStaffTarget(row, action, remark) {
+  return post(
+    `/approvals/staff_target_change/${row.biz_id}/${action}`,
+    action === 'reject' ? { remark } : {},
+  );
 }
 
 // 套餐上架审批：店长只读查看套餐明细后决定是否上架
@@ -244,8 +320,13 @@ async function approve(row) {
     );
   } catch { return; }
   try {
-    await post(`/approvals/${row.biz_type}/${row.biz_id}/approve`, {});
+    if (row.biz_type === 'staff_target_change') {
+      await decideStaffTarget(row, 'approve', '');
+    } else {
+      await post(`/approvals/${row.biz_type}/${row.biz_id}/approve`, {});
+    }
     ElMessage.success(t('审批已通过'));
+    staffDetailVisible.value = false;
     await load();
   } catch (error) {
     ElMessage.error(error.message || t('操作失败'));
@@ -268,8 +349,13 @@ async function reject(row) {
     remark = result.value.trim();
   } catch { return; }
   try {
-    await post(`/approvals/${row.biz_type}/${row.biz_id}/reject`, { remark });
+    if (row.biz_type === 'staff_target_change') {
+      await decideStaffTarget(row, 'reject', remark);
+    } else {
+      await post(`/approvals/${row.biz_type}/${row.biz_id}/reject`, { remark });
+    }
     ElMessage.success(t('审批已驳回'));
+    staffDetailVisible.value = false;
     await load();
   } catch (error) {
     ElMessage.error(error.message || t('操作失败'));

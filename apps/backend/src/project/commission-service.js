@@ -16,7 +16,9 @@ const DEFAULT_RULE = {
   // v2 商机维度：商机归属人 / 线索归属人独立比例；店长当月已确认到账提成比例
   owner_commission_rate: 2.1, lead_commission_rate: 0.4, manager_receipt_rate: 2.5,
 };
-const MODES = ['split', 'fixed'];
+// 2026-12-27 起「固定线索奖励」(mode=fixed/fixed_reward) 已从提成体系完全移除，
+// 仅保留唯一的「固定比例拆分」模式；历史库里的 fixed 值在读取/保存时统一归一为 split。
+const MODES = ['split'];
 
 function round2(value) { return Math.round((Number(value) || 0) * 100) / 100; }
 function round3(value) { return Math.round((Number(value) || 0) * 1000) / 1000; }
@@ -132,20 +134,12 @@ async function allocateForOrder(conn, {
   let providerCredit = 0;
   let ownerCredit = 1;
   if (providerId) {
-    if (mode === 'fixed') {
-      // 模式②：固定线索奖励为额外奖励，不扣跟进人的提成与当量
-      providerAmount = round2(rule.fixed_reward);
-      ownerAmount = total;
-      providerCredit = 0;
-      ownerCredit = 1;
-    } else {
-      // 模式①：按固定比例拆分提成与成交当量
-      const pct = Math.min(100, Math.max(0, Number(rule.provider_share_pct) || 0));
-      providerAmount = round2(total * pct / 100);
-      ownerAmount = round2(total - providerAmount);
-      providerCredit = Math.round(pct * 10) / 1000;
-      ownerCredit = Math.round((100 - pct) * 10) / 1000;
-    }
+    // 唯一分配模式：按固定比例拆分提成与成交当量（原 fixed 固定奖励模式已下线）
+    const pct = Math.min(100, Math.max(0, Number(rule.provider_share_pct) || 0));
+    providerAmount = round2(total * pct / 100);
+    ownerAmount = round2(total - providerAmount);
+    providerCredit = Math.round(pct * 10) / 1000;
+    ownerCredit = Math.round((100 - pct) * 10) / 1000;
   }
 
   const [inserted] = await conn.query(
@@ -280,18 +274,12 @@ async function settleOrderAfterPayment(conn, orderId, { actor = {}, trigger = 'r
     providerAmount = 0; providerCredit = 0;
     ownerAmount = total; ownerCredit = 1;
   } else if (leadParty && ownerParty) {
-    if (mode === 'fixed') {
-      providerAmount = round2(rule.fixed_reward);
-      ownerAmount = total;
-      providerCredit = 0;
-      ownerCredit = 1;
-    } else {
-      const pct = Math.min(100, Math.max(0, Number(rule.provider_share_pct) || 0));
-      providerAmount = round2(total * pct / 100);
-      ownerAmount = round2(total - providerAmount);
-      providerCredit = Math.round(pct * 10) / 1000;
-      ownerCredit = Math.round((100 - pct) * 10) / 1000;
-    }
+    // 唯一分配模式：固定比例拆分（固定线索奖励模式已下线）
+    const pct = Math.min(100, Math.max(0, Number(rule.provider_share_pct) || 0));
+    providerAmount = round2(total * pct / 100);
+    ownerAmount = round2(total - providerAmount);
+    providerCredit = Math.round(pct * 10) / 1000;
+    ownerCredit = Math.round((100 - pct) * 10) / 1000;
   } else if (leadParty && !ownerParty) {
     providerAmount = total; providerCredit = 1; ownerAmount = 0; ownerCredit = 0;
   } else {
@@ -627,17 +615,17 @@ async function putRule(db, payload, user) {
   if (!stores.length) badRequest('store_not_found');
   const ruleMonth = validMonth(payload.rule_month);
   if (ruleMonth < currentMonth()) fail('commission_rule_month_readonly', 409);
-  if (!MODES.includes(payload.mode)) badRequest('invalid_commission_mode');
+  // 固定线索奖励(fixed)已下线：兼容旧客户端提交，统一归一为唯一的 split 模式
+  const ruleMode = payload.mode === 'fixed' ? 'split' : payload.mode;
+  if (!MODES.includes(ruleMode)) badRequest('invalid_commission_mode');
   const rate = Number(payload.commission_rate);
   const pct = Number(payload.provider_share_pct);
-  const fixed = Number(payload.fixed_reward || 0);
   const teamRate = Number(payload.team_commission_rate ?? DEFAULT_RULE.team_commission_rate);
   const ownerRate = Number(payload.owner_commission_rate ?? DEFAULT_RULE.owner_commission_rate);
   const leadRate = Number(payload.lead_commission_rate ?? DEFAULT_RULE.lead_commission_rate);
   const managerRate = Number(payload.manager_receipt_rate ?? DEFAULT_RULE.manager_receipt_rate);
   if (!Number.isFinite(rate) || rate < 0 || rate > 100) badRequest('invalid_commission_rate');
   if (!Number.isFinite(pct) || pct < 0 || pct > 100) badRequest('invalid_provider_share');
-  if (!Number.isFinite(fixed) || fixed < 0) badRequest('invalid_fixed_reward');
   if (!Number.isFinite(teamRate) || teamRate < 0 || teamRate > 100) badRequest('invalid_team_commission_rate');
   if (!Number.isFinite(ownerRate) || ownerRate < 0 || ownerRate > 100) badRequest('invalid_owner_commission_rate');
   if (!Number.isFinite(leadRate) || leadRate < 0 || leadRate > 100) badRequest('invalid_lead_commission_rate');
@@ -655,7 +643,7 @@ async function putRule(db, payload, user) {
        lead_commission_rate = VALUES(lead_commission_rate),
        manager_receipt_rate = VALUES(manager_receipt_rate),
        updated_by = VALUES(updated_by), updated_by_name = VALUES(updated_by_name)`,
-    [storeId, ruleMonth, payload.mode, rate, pct, round2(fixed), teamRate,
+    [storeId, ruleMonth, ruleMode, rate, pct, 0, teamRate,
       ownerRate, leadRate, managerRate, user.id, user.name]
   );
   return ruleFor(db, storeId, ruleMonth);

@@ -103,6 +103,26 @@ test('extractRateOverrides 仅输出显式配置字段并做数值转换', () =>
   assert.equal('lead_commission_rate' in overrides, false);
 });
 
+test('固定线索奖励下线：fixed_reward 不再进入政策覆盖字段', () => {
+  const overrides = extractRateOverrides(basePolicy({
+    id: 60,
+    mode: 'split',
+    fixed_reward: 5, // 历史政策行可能残留该列值
+    commission_rate: 2.5,
+    provider_share_pct: 16,
+  }));
+  assert.equal('fixed_reward' in overrides, false);
+  assert.equal(overrides.mode, 'split');
+  assert.equal(overrides.commission_rate, 2.5);
+  assert.equal(overrides.provider_share_pct, 16);
+});
+
+test('固定线索奖励下线：历史政策行 mode=fixed 在覆盖层归一为 split', () => {
+  const overrides = extractRateOverrides(basePolicy({ id: 61, mode: 'fixed', fixed_reward: 8 }));
+  assert.equal(overrides.mode, 'split');
+  assert.equal('fixed_reward' in overrides, false);
+});
+
 test('referenceDateForMonth：当月取今天，历史月取月末', () => {
   const ref = new Date(2026, 11, 24, 10, 0, 0); // 2026-12-24 本地
   assert.equal(referenceDateForMonth('2026-12', ref), '2026-12-24');

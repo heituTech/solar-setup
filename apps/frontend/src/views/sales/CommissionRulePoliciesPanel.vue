@@ -109,7 +109,6 @@ function emptyForm() {
     mode: 'split',
     commission_rate: 2.5,
     provider_share_pct: 16,
-    fixed_reward: 0,
     team_commission_rate: 1,
     owner_commission_rate: 2.1,
     lead_commission_rate: 0.4,
@@ -132,10 +131,9 @@ function openEdit(row) {
       : null,
     enabled: Number(row.enabled) === 1,
     priority: Number(row.priority ?? 100),
-    mode: row.mode || 'split',
+    mode: 'split',
     commission_rate: Number(row.commission_rate ?? 2.5),
     provider_share_pct: Number(row.provider_share_pct ?? 16),
-    fixed_reward: Number(row.fixed_reward ?? 0),
     team_commission_rate: Number(row.team_commission_rate ?? 1),
     owner_commission_rate: Number(row.owner_commission_rate ?? 2.1),
     lead_commission_rate: Number(row.lead_commission_rate ?? 0.4),
@@ -157,10 +155,9 @@ async function save() {
     rule_type: form.rule_type,
     enabled: form.enabled ? 1 : 0,
     priority: Number(form.priority) || 100,
-    mode: form.mode,
+    mode: 'split',
     commission_rate: Number(form.commission_rate) || 0,
     provider_share_pct: Number(form.provider_share_pct) || 0,
-    fixed_reward: Number(form.fixed_reward) || 0,
     team_commission_rate: Number(form.team_commission_rate) || 0,
     owner_commission_rate: Number(form.owner_commission_rate) || 0,
     lead_commission_rate: Number(form.lead_commission_rate) || 0,
@@ -334,19 +331,13 @@ onMounted(load);
 
         <el-divider content-position="left">{{ $t('订单逐单提成（V1）') }}</el-divider>
         <el-form-item :label="$t('拆分模式')">
-          <el-radio-group v-model="form.mode">
-            <el-radio value="split">{{ $t('固定比例拆分') }}</el-radio>
-            <el-radio value="fixed">{{ $t('固定线索奖励') }}</el-radio>
-          </el-radio-group>
+          <el-tag type="success">{{ $t('固定比例拆分') }}</el-tag>
         </el-form-item>
         <el-form-item :label="$t('订单提成总额%')">
           <el-input-number v-model="form.commission_rate" :min="0" :max="100" :precision="2" />
         </el-form-item>
         <el-form-item :label="$t('线索提供人占比%')">
           <el-input-number v-model="form.provider_share_pct" :min="0" :max="100" :precision="2" />
-        </el-form-item>
-        <el-form-item v-if="form.mode === 'fixed'" :label="$t('固定线索奖励')">
-          <el-input-number v-model="form.fixed_reward" :min="0" :precision="2" />
         </el-form-item>
         <el-form-item :label="$t('团队提成池%')">
           <el-input-number v-model="form.team_commission_rate" :min="0" :max="100" :precision="2" />

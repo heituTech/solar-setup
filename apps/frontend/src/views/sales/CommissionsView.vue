@@ -23,7 +23,8 @@ const canAdjust = computed(() => auth.isAdmin || auth.role === 'store_manager');
 const sortedSummary = computed(() => [...summary.value].sort((a, b) => Number(b.amount) - Number(a.amount)));
 const fmt = (value) => Number(value || 0).toFixed(2);
 const fmtCredit = (value) => Number(value || 0).toFixed(3);
-const modeLabel = (mode) => t(mode === 'fixed' ? '固定线索奖励' : '固定比例拆分');
+// 固定线索奖励(fixed)已下线，提成记录统一为「固定比例拆分」（历史 fixed 值同样按拆分口径展示）
+const modeLabel = () => t('固定比例拆分');
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size });
@@ -112,7 +113,6 @@ const ruleForm = reactive({
   mode: 'split',
   commission_rate: 2.5,
   provider_share_pct: 16,
-  fixed_reward: 0,
   team_commission_rate: 1,
   owner_commission_rate: 2.1,
   lead_commission_rate: 0.4,
@@ -140,10 +140,9 @@ async function loadRule() {
     const data = await get(`/project/commission-rules?${params.toString()}`);
     rule.value = data;
     Object.assign(ruleForm, {
-      mode: data.mode || 'split',
+      mode: 'split',
       commission_rate: Number(data.commission_rate ?? 2.5),
       provider_share_pct: Number(data.provider_share_pct ?? 16),
-      fixed_reward: Number(data.fixed_reward ?? 0),
       team_commission_rate: Number(data.team_commission_rate ?? 1),
       owner_commission_rate: Number(data.owner_commission_rate ?? 2.1),
       lead_commission_rate: Number(data.lead_commission_rate ?? 0.4),
@@ -172,10 +171,9 @@ async function saveRule() {
     await put('/project/commission-rules', {
       store_id: ruleForm.store_id,
       rule_month: ruleForm.rule_month,
-      mode: ruleForm.mode,
+      mode: 'split',
       commission_rate: ruleForm.commission_rate,
       provider_share_pct: ruleForm.provider_share_pct,
-      fixed_reward: ruleForm.fixed_reward,
       team_commission_rate: ruleForm.team_commission_rate,
       owner_commission_rate: ruleForm.owner_commission_rate,
       lead_commission_rate: ruleForm.lead_commission_rate,
@@ -590,20 +588,14 @@ async function openDetail(row) {
             </el-form-item>
           </div>
           <el-form-item :label="$t('分配模式')">
-            <el-radio-group v-model="ruleForm.mode" :disabled="!ruleForm.can_edit">
-              <el-radio-button value="split">{{ $t('固定比例拆分') }}</el-radio-button>
-              <el-radio-button value="fixed">{{ $t('固定线索奖励') }}</el-radio-button>
-            </el-radio-group>
+            <el-tag type="success">{{ $t('固定比例拆分') }}</el-tag>
           </el-form-item>
           <div class="form-row">
             <el-form-item :label="$t('个人提成总额（%）')">
               <el-input-number v-model="ruleForm.commission_rate" :min="0" :max="100" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
             </el-form-item>
-            <el-form-item v-if="ruleForm.mode === 'split'" :label="$t('线索提供人占比（%）')">
+            <el-form-item :label="$t('线索提供人占比（%）')">
               <el-input-number v-model="ruleForm.provider_share_pct" :min="0" :max="100" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
-            </el-form-item>
-            <el-form-item v-else :label="$t('固定线索奖励（USD）')">
-              <el-input-number v-model="ruleForm.fixed_reward" :min="0" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
             </el-form-item>
             <el-form-item :label="$t('门店团队提成比例（%）')">
               <el-input-number v-model="ruleForm.team_commission_rate" :min="0" :max="100" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
@@ -621,14 +613,8 @@ async function openDetail(row) {
             </el-form-item>
           </div>
           <el-alert
-            v-if="ruleForm.mode === 'split'"
             type="success" :closable="false"
             :title="$t('拆分预览：线索提供人 {provider}%，跟进成交人 {owner}%；线索提供人与跟进人为同一人时全额领取 {total}%。团队提成 {team}% 需门店月度达成目标后由在职销售店员平分，店长成交不额外增加管理提成。', { provider: rulePreview.provider, owner: rulePreview.owner, total: Number(ruleForm.commission_rate).toFixed(2), team: rulePreview.team })"
-          />
-          <el-alert
-            v-else
-            type="success" :closable="false"
-            :title="$t('固定线索奖励：提供人获得额外固定奖励，跟进人获得全部个人提成；团队提成需门店月度达成目标后由在职销售店员平分。')"
           />
           <div class="muted rule-hint">
             {{ $t('个人提成在下单确认时按订单营收计提，线索移交、分润、退单扣减与抢单仲裁规则统一适用；历史月份规则只读。') }}

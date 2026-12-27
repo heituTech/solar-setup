@@ -9,11 +9,12 @@ const { badRequest, notFound, fail, pageParams, paged, sortClause } = require('.
 const { isAdmin } = require('../common/scope');
 
 const RULE_TYPES = ['long_term', 'temporary'];
+// 2026-12-27 起「固定线索奖励」(fixed_reward/mode=fixed) 已下线：
+// 可配置比率字段仅保留比例拆分与 V2 三项比率；mode 恒为 split（历史 fixed 数据读取时归一）。
 const RATE_FIELDS = [
   'mode',
   'commission_rate',
   'provider_share_pct',
-  'fixed_reward',
   'team_commission_rate',
   'owner_commission_rate',
   'lead_commission_rate',
@@ -72,7 +73,13 @@ function extractRateOverrides(policy) {
   const out = { policy_id: Number(policy.id), policy_name: policy.name, policy_type: policy.rule_type };
   for (const field of RATE_FIELDS) {
     const value = policy[field];
-    if (value !== undefined && value !== null && value !== '') out[field] = field === 'mode' ? String(value) : Number(value);
+    if (value === undefined || value === null || value === '') continue;
+    if (field === 'mode') {
+      // 固定线索奖励(fixed)已下线：历史政策行残留的 fixed 在覆盖层统一归一为唯一 split
+      out.mode = value === 'fixed' ? 'split' : String(value);
+    } else {
+      out[field] = Number(value);
+    }
   }
   return out;
 }
@@ -124,7 +131,12 @@ function validatePayload(payload, { partial = false, currentType = null, current
     if (!Number.isFinite(value) || value < 0 || value > 1000000) badRequest(`invalid_${field}`);
     out[field] = Math.round(value * 100) / 100;
   }
-  if (payload.mode !== undefined && !['split', 'fixed'].includes(payload.mode)) badRequest('invalid_commission_mode');
+  if (payload.mode !== undefined) {
+    // 兼容旧页面/脚本：fixed（固定线索奖励）已下线，统一归一为唯一的 split 比例拆分
+    const normalizedMode = payload.mode === 'fixed' ? 'split' : payload.mode;
+    if (!['split'].includes(normalizedMode)) badRequest('invalid_commission_mode');
+    out.mode = normalizedMode;
+  }
   return out;
 }
 
@@ -198,16 +210,16 @@ async function createPolicy(db, payload, user) {
   const [result] = await db.query(
     `INSERT INTO commission_rule_policies
      (store_id, name, rule_type, effective_start, effective_end, enabled, priority, mode,
-      commission_rate, provider_share_pct, fixed_reward, team_commission_rate,
+      commission_rate, provider_share_pct, team_commission_rate,
       owner_commission_rate, lead_commission_rate, manager_receipt_rate, remark,
       created_by, created_by_name, updated_by, updated_by_name)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       data.store_id, data.name, data.rule_type || 'long_term',
       data.effective_start || null, data.effective_end || null,
       data.enabled === undefined ? 1 : data.enabled, data.priority === undefined ? 100 : data.priority,
       data.mode || 'split',
-      data.commission_rate ?? null, data.provider_share_pct ?? null, data.fixed_reward ?? null,
+      data.commission_rate ?? null, data.provider_share_pct ?? null,
       data.team_commission_rate ?? null, data.owner_commission_rate ?? null,
       data.lead_commission_rate ?? null, data.manager_receipt_rate ?? null, data.remark || null,
       user.id || null, user.name || null, user.id || null, user.name || null,

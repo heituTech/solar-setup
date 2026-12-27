@@ -2178,8 +2178,22 @@ async function updateLead(db, id, payload, user) {
     sets.push('intent = ?');
     params.push(str(payload.intent, { max: 1000, field: 'intent' }));
   }
+  // 预判本次 PATCH 是否为「无主线索直接分配负责人」（与下方 owner 变更块同口径）。
+  // 门店变更会把负责人清空并回到认领池，不属于分配。
+  const storeChanging = payload.store_id !== undefined
+    && Number(payload.store_id) !== Number(lead.store_id);
+  const incomingOwnerId = payload.owner_user_id === undefined
+    || payload.owner_user_id === null || payload.owner_user_id === ''
+    ? null : Number(payload.owner_user_id);
+  const assigningOwner = !storeChanging && incomingOwnerId !== null
+    && !lead.owner_user_id && incomingOwnerId !== Number(lead.owner_user_id);
   if (payload.status !== undefined) {
-    const status = leadStatusOf(payload.status, lead.status);
+    let status = leadStatusOf(payload.status, lead.status);
+    // 分配负责人与分配前状态互斥：只要本次把无主线索指派给人，仍传新建/未分配/空时
+    // 统一纠正为已分配；显式选择分配后的推进状态（已联系/已合格/不合格/流失）则尊重该选择。
+    if (assigningOwner && (!status || status === 'new' || status === 'unassigned')) {
+      status = 'assigned';
+    }
     // 合格线索必须已有负责人，才能后续转为商机
     if (status === 'qualified' && !lead.owner_user_id
       && !(payload.owner_user_id !== undefined && payload.owner_user_id !== null && payload.owner_user_id !== '')) {

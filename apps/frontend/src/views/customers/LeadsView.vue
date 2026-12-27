@@ -45,6 +45,9 @@ const claimStageType = (row) => ({ manager: 'warning', clerk: 'info', claimed: '
 
 const dialog = ref(false);
 const editingId = ref(null);
+// 打开编辑弹窗时该线索是否仍无负责人：决定弹窗内是否展示「跟进负责人（分配）」。
+// 必须用独立标记，不能用 !form.owner_user_id 做 v-if，否则选中负责人的瞬间整个下拉项会被卸载。
+const ownerAssignable = ref(false);
 const saving = ref(false);
 const form = ref({});
 const contactInfoType = ref('customer');
@@ -169,6 +172,7 @@ const TRANSFER_ERROR_TEXT = {
   transfer_request_pending: '已有待审批的移交申请，请勿重复提交',
   transfer_target_not_found: '移交目标用户不存在',
   invalid_transfer_target: '移交目标无效（需为本店在职销售）',
+  transfer_without_owner: '该线索尚无归属人，请使用「分配」',
 };
 
 const transferDialog = ref(false);
@@ -347,14 +351,23 @@ function onContactTypeChange(type) {
 
 function openCreate() {
   editingId.value = null;
+  ownerAssignable.value = false;
   resetForm(null);
   dialog.value = true;
 }
 
 function openEdit(row) {
   editingId.value = row.id;
+  ownerAssignable.value = !row.owner_user_id;
   resetForm(row);
   dialog.value = true;
+}
+
+/** 分配下拉选中负责人后联动状态：仍停留在分配前口径（新建/未分配/空）时自动转为「已分配」。 */
+function onOwnerAssignChange(value) {
+  if (value && ['', 'new', 'unassigned'].includes(form.value.status)) {
+    form.value.status = 'assigned';
+  }
 }
 
 async function save() {
@@ -396,6 +409,11 @@ async function save() {
       }
     }
     const payload = { ...form.value };
+    // 客户端兜底：无主线索选定负责人即「分配」，不能把新建/未分配状态一起提交回后端
+    if (editingId.value && ownerAssignable.value && payload.owner_user_id
+      && ['', 'new', 'unassigned'].includes(payload.status || '')) {
+      payload.status = 'assigned';
+    }
     if (!editingId.value) {
       if (contactInfoType.value === 'customer') {
         delete payload.referrer_name;
@@ -764,7 +782,7 @@ onMounted(async () => {
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('详情') }}</el-button>
           <el-button
-            v-if="canTransfer"
+            v-if="canTransfer && row.owner_user_id"
             size="small" text type="warning" @click="openTransfer(row)"
           >{{ $t('移交') }}</el-button>
           <el-button
@@ -948,11 +966,12 @@ onMounted(async () => {
               :label="owner.store_name ? `${owner.name}（${owner.store_name}）` : owner.name" />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="editingId && !form.owner_user_id && auth.role !== 'store_clerk'" :label="$t('跟进负责人')">
+        <el-form-item v-if="editingId && ownerAssignable && auth.role !== 'store_clerk'" :label="$t('跟进负责人')">
           <el-select
             v-model="form.owner_user_id"
             filterable clearable style="width:100%"
             :placeholder="$t('请选择负责人')"
+            @change="onOwnerAssignChange"
           >
             <el-option
               v-for="owner in ownersForStore(form.store_id)"
@@ -1051,7 +1070,7 @@ onMounted(async () => {
             && !detail.prospect && canWriteRow(detail.lead)" class="drawer-footer">
             <el-button type="success" @click="qualifyLead(detail.lead)">{{ $t('转为商机') }}</el-button>
           </div>
-          <div v-if="canTransfer" class="drawer-footer">
+          <div v-if="canTransfer && detail.lead.owner_user_id" class="drawer-footer">
             <el-button type="warning" @click="openTransfer(detail.lead)">{{ $t('移交线索') }}</el-button>
           </div>
         </template>

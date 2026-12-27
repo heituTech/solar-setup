@@ -133,6 +133,10 @@ async function createTransfer(db, payload, user) {
 
     const currentOwnerInfo = ownerOf(objectType, objectRow);
     const currentOwnerId = currentOwnerInfo.id;
+    // 移交仅适用于「已有归属人」的对象。无主线索应走管理员/店长「分配」入口
+    // （PATCH /project/leads/:id，同步写 owner + claim_stage + status），
+    // 避免分配/移交两个入口语义重叠且移交漏更新线索状态。
+    if (objectType === 'lead' && !currentOwnerId) fail('transfer_without_owner', 409);
     if (currentOwnerId && currentOwnerId === target.id) fail('transfer_same_owner', 409);
 
     let currentOwner = null;

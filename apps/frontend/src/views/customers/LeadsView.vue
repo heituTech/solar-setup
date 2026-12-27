@@ -47,6 +47,7 @@ const dialog = ref(false);
 const editingId = ref(null);
 const saving = ref(false);
 const form = ref({});
+const contactInfoType = ref('customer');
 const matchedCustomer = ref(null);
 const customerNoMatch = ref(false);
 let customerSearchSeq = 0;
@@ -224,7 +225,21 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
 
 function load() { tableRef.value?.reload(); }
 
+function customerInfoComplete(value = form.value) {
+  return Boolean(String(value.contact_name || '').trim())
+    && [value.phone, value.telegram, value.whatsapp, value.wechat]
+      .some((item) => Boolean(String(item || '').trim()));
+}
+
+function referrerInfoComplete(value = form.value) {
+  return ['referrer_name', 'referrer_contact', 'referrer_relationship']
+    .every((key) => Boolean(String(value[key] || '').trim()));
+}
+
 function resetForm(row) {
+  const hasCustomer = customerInfoComplete(row || {});
+  const hasReferrer = referrerInfoComplete(row || {});
+  contactInfoType.value = row?.id ? (hasCustomer || !hasReferrer ? 'customer' : 'referrer') : 'customer';
   form.value = {
     customer_id: row?.customer_id || null,
     sync_customer_profile: row ? false : !auth.isAdmin,
@@ -311,6 +326,25 @@ function onStoreChange() {
   form.value.provider_user_id = null;
 }
 
+function onContactTypeChange(type) {
+  if (editingId.value) return;
+  if (type === 'customer') {
+    form.value.referrer_name = '';
+    form.value.referrer_contact = '';
+    form.value.referrer_relationship = '';
+    return;
+  }
+  form.value.contact_name = '';
+  form.value.phone = '';
+  form.value.telegram = '';
+  form.value.whatsapp = '';
+  form.value.wechat = '';
+  form.value.customer_id = null;
+  form.value.sync_customer_profile = false;
+  matchedCustomer.value = null;
+  customerNoMatch.value = false;
+}
+
 function openCreate() {
   editingId.value = null;
   resetForm(null);
@@ -324,11 +358,21 @@ function openEdit(row) {
 }
 
 async function save() {
-  if (!String(form.value.contact_name || '').trim()) return ElMessage.warning(t('请填写联系人'));
-  if (!String(form.value.referrer_name || '').trim()) return ElMessage.warning(t('请填写中间人姓名'));
-  if (!String(form.value.referrer_contact || '').trim()) return ElMessage.warning(t('请填写中间人联系方式'));
-  if (!String(form.value.referrer_relationship || '').trim()) {
-    return ElMessage.warning(t('请选择或填写与客户关系'));
+  const customerComplete = customerInfoComplete();
+  const referrerComplete = referrerInfoComplete();
+  if (editingId.value) {
+    if (!customerComplete && !referrerComplete) {
+      return ElMessage.warning(t('请至少填写一组齐全的客户信息或中间人信息'));
+    }
+  } else if (contactInfoType.value === 'customer') {
+    if (!String(form.value.contact_name || '').trim()) return ElMessage.warning(t('请填写客户名称'));
+    if (!customerComplete) return ElMessage.warning(t('请至少填写电话、Telegram、WhatsApp、WeChat 中的一项'));
+  } else {
+    if (!String(form.value.referrer_name || '').trim()) return ElMessage.warning(t('请填写中间人姓名'));
+    if (!String(form.value.referrer_contact || '').trim()) return ElMessage.warning(t('请填写中间人联系方式'));
+    if (!String(form.value.referrer_relationship || '').trim()) {
+      return ElMessage.warning(t('请选择或填写与客户关系'));
+    }
   }
   if (auth.isAdmin && !form.value.store_id) return ElMessage.warning(t('请选择门店'));
   saving.value = true;
@@ -352,6 +396,21 @@ async function save() {
       }
     }
     const payload = { ...form.value };
+    if (!editingId.value) {
+      if (contactInfoType.value === 'customer') {
+        delete payload.referrer_name;
+        delete payload.referrer_contact;
+        delete payload.referrer_relationship;
+      } else {
+        delete payload.contact_name;
+        delete payload.phone;
+        delete payload.telegram;
+        delete payload.whatsapp;
+        delete payload.wechat;
+        delete payload.customer_id;
+        delete payload.sync_customer_profile;
+      }
+    }
     if (editingId.value || !payload.provider_user_id) delete payload.provider_user_id;
     if (editingId.value) delete payload.sync_customer_profile;
     if (editingId.value) await patch(`/project/leads/${editingId.value}`, payload);
@@ -363,7 +422,8 @@ async function save() {
     ElMessage.error(
       error.code === 'lead_duplicate' ? t('该门店已存在相同电话的线索')
         : error.code === 'lead_transfer_forbidden' ? t('线索不支持移交，已有负责人不可变更')
-          : (error.message || t('保存失败')),
+          : error.code === 'lead_contact_info_required' ? t('请至少填写一组齐全的客户信息或中间人信息')
+            : (error.message || t('保存失败')),
     );
   } finally {
     saving.value = false;
@@ -448,7 +508,7 @@ async function submitQualify() {
     ElMessage.error(
       error.code === 'prospect_exists' ? t('该线索已转为商机')
         : error.code === 'lead_not_qualified' ? t('请先将线索状态设为已合格')
-          : error.code === 'lead_info_incomplete' ? t('线索信息不完整，请先完善联系人、联系方式、意向描述和负责人')
+          : error.code === 'lead_info_incomplete' ? t('线索信息不完整：客户信息或中间人信息至少一组齐全，并完善意向描述和负责人')
             : error.code === 'prospect_quiz_required' ? t('请完成全部 5 个问卷问题')
               : error.code === 'duplicate_prospect_rejected' ? t('该线索已被店长判定为重复商机，不能转商机')
                 : (error.message || t('操作失败')),
@@ -736,7 +796,14 @@ onMounted(async () => {
 
     <el-dialog v-model="dialog" :title="$t(editingId ? '编辑线索' : '新增线索')" width="680px">
       <el-form label-position="top">
+        <el-form-item v-if="!editingId" :label="$t('信息填写方式')" required>
+          <el-radio-group v-model="contactInfoType" @change="onContactTypeChange">
+            <el-radio-button value="customer">{{ $t('客户信息') }}</el-radio-button>
+            <el-radio-button value="referrer">{{ $t('中间人信息') }}</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
         <el-alert
+          v-if="editingId || contactInfoType === 'referrer'"
           type="warning"
           show-icon
           :closable="false"
@@ -748,7 +815,8 @@ onMounted(async () => {
             <el-option v-for="store in stores" :key="store.id" :value="store.id" :label="store.name" />
           </el-select>
         </el-form-item>
-        <el-form-item :label="$t('客户名称')" required>
+        <template v-if="editingId || contactInfoType === 'customer'">
+        <el-form-item :label="$t('客户名称')" :required="!editingId && contactInfoType === 'customer'">
           <el-autocomplete
             v-model="form.contact_name"
             :fetch-suggestions="searchCustomers"
@@ -785,6 +853,9 @@ onMounted(async () => {
             <span class="muted">{{ $t('未匹配到已有客户时将创建客户档案；已匹配时将更新新增或变更的客户信息') }}</span>
           </div>
         </el-form-item>
+        <div v-if="!editingId && contactInfoType === 'customer'" class="customer-contact-hint">
+          {{ $t('请至少填写电话、Telegram、WhatsApp、WeChat 中的一项') }}
+        </div>
         <el-form-item :label="$t('电话')">
           <PhoneInput v-model="form.phone" :placeholder="$t('请输入手机号')" />
           <el-alert
@@ -820,16 +891,19 @@ onMounted(async () => {
         <el-form-item :label="$t('WeChat')">
           <el-input v-model="form.wechat" maxlength="120" />
         </el-form-item>
-        <div class="referrer-fields">
-          <div class="referrer-fields__title">{{ $t('中间人/介绍人信息（必填）') }}</div>
+        </template>
+        <div v-if="editingId || contactInfoType === 'referrer'" class="referrer-fields">
+          <div class="referrer-fields__title">
+            {{ editingId ? $t('中间人/介绍人信息') : $t('中间人/介绍人信息（必填）') }}
+          </div>
           <div class="referrer-fields__grid">
-            <el-form-item :label="$t('中间人姓名')" required>
+            <el-form-item :label="$t('中间人姓名')" :required="!editingId && contactInfoType === 'referrer'">
               <el-input v-model="form.referrer_name" maxlength="120" :placeholder="$t('请输入中间人姓名')" />
             </el-form-item>
-            <el-form-item :label="$t('中间人联系方式')" required>
+            <el-form-item :label="$t('中间人联系方式')" :required="!editingId && contactInfoType === 'referrer'">
               <el-input v-model="form.referrer_contact" maxlength="120" :placeholder="$t('请输入手机号或其他联系方式')" />
             </el-form-item>
-            <el-form-item :label="$t('与客户关系')" required>
+            <el-form-item :label="$t('与客户关系')" :required="!editingId && contactInfoType === 'referrer'">
               <el-select
                 v-model="form.referrer_relationship"
                 filterable
@@ -1100,6 +1174,7 @@ onMounted(async () => {
 .duplicate-lead-item { font-size: 12px; line-height: 1.7; opacity: 0.9; }
 .referrer-privacy-alert { margin-bottom: 14px; }
 .referrer-privacy-alert :deep(.el-alert__title) { line-height: 1.6; font-weight: 600; }
+.customer-contact-hint { margin: -4px 0 10px; color: var(--el-color-warning-dark-2); font-size: 12px; line-height: 1.5; }
 .referrer-fields {
   margin: 4px 0 18px;
   padding: 12px 14px 2px;

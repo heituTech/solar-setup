@@ -19,7 +19,12 @@ const stages = require('./stages');
 const commissionService = require('./commission-service');
 const salesRules = require('./sales-rules');
 const settlementRules = require('./settlement-rules');
-const { normalizeReferrerInput } = require('./lead-referrer');
+const {
+  normalizeReferrerInput,
+  isCustomerInfoComplete,
+  isReferrerInfoComplete,
+  hasCompleteLeadContact,
+} = require('./lead-referrer');
 
 /** 项目工单状态机（顺序即主链路） */
 const STATUS = {
@@ -911,15 +916,9 @@ function quizGradeOf(total) {
   return 'D';
 }
 
-// 线索资料完善度：用于判断是否达到转商机要求
+// 线索资料完善度：客户信息或中间人信息至少一组齐全，再结合意向/来源/负责人/备注。
 const LEAD_INFO_RULES = [
-  { label: '联系人', weight: 25, ok: (lead) => Boolean(String(lead.contact_name || '').trim()) },
-  {
-    label: '联系方式',
-    weight: 20,
-    ok: (lead) => [lead.phone, lead.telegram, lead.whatsapp, lead.wechat]
-      .some((value) => Boolean(String(value || '').trim())),
-  },
+  { label: '客户信息或中间人信息（至少一组齐全）', weight: 45, ok: (lead) => hasCompleteLeadContact(lead) },
   { label: '意向描述（至少 5 个字）', weight: 25, ok: (lead) => String(lead.intent || '').trim().length >= 5 },
   { label: '来源', weight: 10, ok: (lead) => Boolean(lead.source) },
   { label: '负责人', weight: 10, ok: (lead) => Boolean(lead.owner_user_id) },
@@ -1341,12 +1340,19 @@ async function resolveLeadStore(conn, storeId, user) {
  *   管理员创建 → 待店长认领；店长创建 → 本店店员认领池；店员创建 → 直接归属本人。
  */
 async function createLead(db, payload, user) {
-  const contactName = str(payload.contact_name, { required: true, max: 120, field: 'contact_name' });
+  const contactName = str(payload.contact_name, { max: 120 });
   const phone = normalizePhone(payload.phone);
   const telegram = str(payload.telegram, { max: 120 });
   const whatsapp = str(payload.whatsapp, { max: 120 });
   const wechat = str(payload.wechat, { max: 120 });
-  const referrer = normalizeReferrerInput(payload);
+  const referrer = normalizeReferrerInput(payload, { partial: true });
+  const contactPayload = {
+    contact_name: contactName, phone, telegram, whatsapp, wechat, ...referrer,
+  };
+  if (!hasCompleteLeadContact(contactPayload)) badRequest('lead_contact_info_required');
+  const customerInfoComplete = isCustomerInfoComplete(contactPayload);
+  // leads.contact_name 为 NOT NULL：仅登记中间人时，用中间人姓名作为线索列表显示名。
+  const leadDisplayName = contactName || referrer.referrer_name;
   const intent = str(payload.intent, { max: 1000, field: 'intent' });
   const requestedStatus = leadStatusOf(payload.status);
   const remark = str(payload.remark, { max: 500 });
@@ -1378,8 +1384,10 @@ async function createLead(db, payload, user) {
     // 同一客户允许存在多条独立线索（可归属不同销售），因此不再按电话硬性拦截。
     let customer = await resolveLeadCustomer(conn, payload.customer_id, user);
     if (!customer && phone) customer = await matchCustomerByPhone(conn, storeId, phone);
-    // 创建线索时由销售人员选择是否把线索中的客户数据同步到客户档案
-    const syncProfile = Boolean(payload.sync_customer_profile ?? payload.create_customer);
+    // 创建线索时由销售人员选择是否把线索中的客户数据同步到客户档案；
+    // 仅中间人信息齐全、客户信息不齐全时不创建/更新客户档案。
+    const syncProfile = customerInfoComplete
+      && Boolean(payload.sync_customer_profile ?? payload.create_customer);
     if (syncProfile) {
       const customerOwnerId = owner ? owner.id : (user.role === 'store_manager' ? user.id : null);
       const customerOwnerName = owner ? owner.name : (customerOwnerId ? user.name : null);
@@ -1391,7 +1399,7 @@ async function createLead(db, payload, user) {
         }, user);
       }
     }
-    const finalName = customer ? customer.name : contactName;
+    const finalName = customer ? customer.name : leadDisplayName;
     const finalPhone = customer ? (customer.phone || '') : (phone || '');
     const finalTelegram = customer ? customer.telegram : telegram;
     const finalWhatsapp = customer ? customer.whatsapp : whatsapp;
@@ -1597,11 +1605,16 @@ async function listLeads(db, query, user) {
   // 仅看可转商机：资料完整 + 已设为合格 + 已有负责人
   if (String(query.convertible || '') === '1') {
     where.push("l.status = 'qualified'");
-    where.push("CHAR_LENGTH(TRIM(COALESCE(l.contact_name, ''))) > 0");
-    where.push(`(CHAR_LENGTH(TRIM(COALESCE(l.phone, ''))) > 0
-      OR CHAR_LENGTH(TRIM(COALESCE(l.telegram, ''))) > 0
-      OR CHAR_LENGTH(TRIM(COALESCE(l.whatsapp, ''))) > 0
-      OR CHAR_LENGTH(TRIM(COALESCE(l.wechat, ''))) > 0)`);
+    where.push(`(
+      (CHAR_LENGTH(TRIM(COALESCE(l.contact_name, ''))) > 0
+        AND (CHAR_LENGTH(TRIM(COALESCE(l.phone, ''))) > 0
+          OR CHAR_LENGTH(TRIM(COALESCE(l.telegram, ''))) > 0
+          OR CHAR_LENGTH(TRIM(COALESCE(l.whatsapp, ''))) > 0
+          OR CHAR_LENGTH(TRIM(COALESCE(l.wechat, ''))) > 0))
+      OR (CHAR_LENGTH(TRIM(COALESCE(l.referrer_name, ''))) > 0
+        AND CHAR_LENGTH(TRIM(COALESCE(l.referrer_contact, ''))) > 0
+        AND CHAR_LENGTH(TRIM(COALESCE(l.referrer_relationship, ''))) > 0)
+    )`);
     where.push("CHAR_LENGTH(TRIM(COALESCE(l.intent, ''))) >= 5");
     where.push('l.owner_user_id IS NOT NULL');
   }
@@ -2132,8 +2145,11 @@ async function updateLead(db, id, payload, user) {
   const sets = [];
   const params = [];
   if (payload.contact_name !== undefined) {
-    sets.push('contact_name = ?');
-    params.push(str(payload.contact_name, { required: true, max: 120, field: 'contact_name' }));
+    const nextContactName = str(payload.contact_name, { max: 120 });
+    if (nextContactName) {
+      sets.push('contact_name = ?');
+      params.push(nextContactName);
+    }
   }
   if (payload.phone !== undefined) {
     sets.push('phone = ?');
@@ -5910,6 +5926,7 @@ module.exports = {
   listProspectLevels, prospectLevelOptions, prospectLevelPackageOptions,
   createProspectLevel, updateProspectLevel, deleteProspectLevel,
   recomputeCustomerTier, leadCompleteness,
+  isCustomerInfoComplete, isReferrerInfoComplete, hasCompleteLeadContact,
   listLeads, listLeadOwners, leadQuizStats, checkDuplicateLeads, matchCustomerByPhone,
   createLead, claimLead, getLeadDetail, updateLead, deleteLead, addLeadFollowup, convertLeadToCustomer,
   reviewLeadClaimRequest,

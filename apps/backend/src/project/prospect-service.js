@@ -17,6 +17,7 @@ const {
 const {
   recomputeCustomerTier, leadCompleteness, matchCustomerByPhone,
   syncLeadCustomerProfile, createCustomerProfile, updateCustomerProfile,
+  isCustomerInfoComplete,
 } = require('./service');
 const { resolveProspectLevelByScore } = require('./level');
 const transferService = require('./transfer-service');
@@ -165,9 +166,16 @@ async function qualifyLead(db, leadId, payload, user) {
     const approval = await checkDuplicateProspectApproval(conn, lead, user);
     if (approval) return approval;
 
-    // 转商机时把线索最新的客户信息同步到客户档案（未建档则自动建档）
+    // 客户信息齐全时，转商机同步/创建客户档案；仅中间人信息齐全时允许先建商机，不构造空客户。
     const email = str(payload.email, { max: 120 });
-    const customer = await syncLeadCustomerProfile(conn, lead, user, { email });
+    const customerInfoComplete = isCustomerInfoComplete(lead);
+    const customer = customerInfoComplete
+      ? await syncLeadCustomerProfile(conn, lead, user, { email })
+      : null;
+    const prospectName = customer?.name || lead.contact_name || lead.referrer_name;
+    const prospectPhone = customer
+      ? (normalizePhone(customer.phone || lead.phone) || null)
+      : normalizePhone(lead.phone);
 
     const amount = money(payload.expected_amount, 0);
     const expectedCloseDate = dateOnly(payload.expected_close_date, 'invalid_expected_close_date');
@@ -181,9 +189,9 @@ async function qualifyLead(db, leadId, payload, user) {
         owner_user_id, owner_user_name, converter_user_id, converter_user_name, converted_at,
         expected_amount, expected_close_date, qualified_at, created_by, created_by_name)
        VALUES (?,?,?,?,?,?,?,?,'in_progress',?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?,NOW(),?,?)`,
-      [prospectNo, lead.id, customer.id, lead.store_id,
-        customer.name || lead.contact_name, normalizePhone(customer.phone || lead.phone) || null,
-        email || customer.email || null, lead.source,
+      [prospectNo, lead.id, customer ? customer.id : null, lead.store_id,
+        prospectName, prospectPhone,
+        customer ? (email || customer.email || null) : (email || null), lead.source,
         levelInfo.id, levelInfo.name, levelInfo.score,
         quiz.quiz_willingness, quiz.quiz_requirement, quiz.quiz_budget,
         quiz.quiz_timeline, quiz.quiz_authority, quiz.quiz_total,

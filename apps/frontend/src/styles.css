@@ -349,3 +349,15 @@ td.col-actions .el-button { flex-shrink: 0; white-space: nowrap; vertical-align:
     overflow-wrap: break-word;
   }
 }
+
+/* 重复机会仲裁弹窗：手机端英文长表头（Original Prospect Owner 等）换行完整显示，
+   不使用省略号截断——这两个归属字段是店长判定同一机会的关键依据 */
+@media (max-width: 768px) {
+  .arb-dialog .el-table th.el-table__cell .cell {
+    white-space: normal;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    line-height: 1.35;
+  }
+}

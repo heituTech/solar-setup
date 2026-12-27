@@ -1084,8 +1084,8 @@ onMounted(async () => {
     </el-drawer>
 
     <!-- 重复机会仲裁：同一客户已有在途商机时，由店长判定是否同一业务机会 -->
-    <el-dialog v-model="arbitrationDialog" :title="$t('重复机会仲裁')" width="920px">
-      <div class="filters" style="margin-bottom:12px">
+    <el-dialog v-model="arbitrationDialog" :title="$t('重复机会仲裁')" width="920px" class="arb-dialog">
+      <div class="filters arb-filters" style="margin-bottom:12px">
         <el-select v-model="arbitrationStatus" style="width:160px" @change="loadArbitrations">
           <el-option value="pending" :label="$t('待仲裁')" />
           <el-option value="closed_duplicate" :label="$t('已判定重复')" />
@@ -1227,12 +1227,20 @@ onMounted(async () => {
     font-size: 14px;
     white-space: normal;
   }
-  .page-actions .el-button:last-child { grid-column: 1 / -1; }
+  /* 页头按钮（含「重复机会仲裁」英文长文案）统一整行堆叠，避免按钮内 span 被全局 nowrap 强制不换行而溢出 */
+  .page-actions .el-button { grid-column: 1 / -1; }
+  .page-actions :deep(.el-button > span) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
   .filters {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
   }
+  /* 仲裁弹窗筛选区只有一个下拉：占满整行，保证「Pending Arbitration」等长英文选中项完整显示 */
+  .filters.arb-filters { grid-template-columns: minmax(0, 1fr); }
   .filters > .el-input { grid-column: 1 / -1; }
   .filters > .el-select,
   .filters > .el-input-number { width: 100% !important; }

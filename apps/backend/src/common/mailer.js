@@ -14,6 +14,23 @@ function devMode() {
   return String(process.env.MAIL_DEV_MODE || '').toLowerCase() === 'true';
 }
 
+/**
+ * 测试/UAT 环境邮件改投地址：配置后所有外发邮件统一发送到该地址，
+ * 避免测试流程触达真实客户或员工；生产环境留空即保持原收件人不变。
+ */
+function redirectRecipient() {
+  return String(process.env.MAIL_REDIRECT_TO || '').trim() || null;
+}
+
+function escapeHtml(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function aliConfigured() {
   return Boolean(process.env.ALI_MAIL_APP_ID && process.env.ALI_MAIL_APP_SECRET && process.env.ALI_MAIL_SENDER);
 }
@@ -80,24 +97,41 @@ function getTransporter() {
 }
 
 async function sendMail({ to, subject, text, html }) {
+  let actualTo = to;
+  let actualSubject = subject;
+  let actualText = text;
+  let actualHtml = html;
+  const redirect = redirectRecipient();
+  if (redirect) {
+    const originalTo = Array.isArray(to) ? to.join(', ') : String(to || '');
+    actualTo = redirect;
+    actualSubject = `[UAT] ${subject || ''}`;
+    actualText = `【测试环境邮件重定向】本邮件原收件人为 ${originalTo || '(空)'}，`
+      + `现统一改投至 ${redirect}，请勿按正式邮件理解或回复。\n\n${text || ''}`;
+    actualHtml = `<div style="margin:0 0 12px;padding:8px 12px;border-left:4px solid #e6a23c;`
+      + `background:#fdf6ec;color:#9c6a19;font-size:13px;line-height:1.6">`
+      + `【测试环境邮件重定向】本邮件原收件人为 ${escapeHtml(originalTo || '(空)')}，`
+      + `现统一改投至 ${escapeHtml(redirect)}，请勿按正式邮件理解或回复。</div>`
+      + (html || `<p>${escapeHtml(text || '').replace(/\n/g, '<br>')}</p>`);
+  }
   if (devMode()) {
-    console.log(`[mail:dev] to=${to} subject=${subject}\n${text || html || ''}`);
-    return { dev: true };
+    console.log(`[mail:dev] to=${actualTo}${redirect ? ` (redirected from ${to})` : ''} subject=${actualSubject}\n${actualText || actualHtml || ''}`);
+    return { dev: true, redirected: redirect || undefined };
   }
   try {
     if (aliConfigured()) {
-      await sendViaAliMail({ to, subject, text, html });
-      return { provider: 'alimail' };
+      await sendViaAliMail({ to: actualTo, subject: actualSubject, text: actualText, html: actualHtml });
+      return { provider: 'alimail', redirected: redirect || undefined };
     }
     if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
       const info = await getTransporter().sendMail({
         from: process.env.MAIL_FROM || process.env.SMTP_USER,
-        to,
-        subject,
-        text,
-        html,
+        to: actualTo,
+        subject: actualSubject,
+        text: actualText,
+        html: actualHtml,
       });
-      return { provider: 'smtp', messageId: info.messageId };
+      return { provider: 'smtp', messageId: info.messageId, redirected: redirect || undefined };
     }
     fail('mail_not_configured', 503);
   } catch (error) {

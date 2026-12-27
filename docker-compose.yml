@@ -50,6 +50,8 @@ services:
       SMTP_PASS: ${SMTP_PASS:-}
       MAIL_FROM: ${MAIL_FROM:-}
       MAIL_DEV_MODE: ${MAIL_DEV_MODE:-false}
+      # UAT/测试环境设置为 public@heitu.tech，所有邮件强制改投；生产留空
+      MAIL_REDIRECT_TO: ${MAIL_REDIRECT_TO:-}
       DELETE_VERIFY_EMAIL: ${DELETE_VERIFY_EMAIL:-mincanzhang@gmail.com}
     volumes:
       - backend-storage:/app/apps/backend/storage

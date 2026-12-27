@@ -6,6 +6,8 @@ const { record } = require('../common/audit');
 
 const DEFAULT_MARGIN_RATE = 30;
 const MARGIN_MODES = ['rate', 'amount'];
+const PRICING_TARGETS = ['product', 'service'];
+const SERVICE_PRICING_MODES = ['fixed', 'ratio'];
 
 function roundMoney(value) {
   const num = Number(value);
@@ -23,6 +25,28 @@ function normalizeRate(value, fallback = DEFAULT_MARGIN_RATE) {
 
 function normalizeMarginMode(value, fallback = 'rate') {
   return MARGIN_MODES.includes(value) ? value : fallback;
+}
+
+function normalizePricingTarget(value) {
+  return value === 'service' ? 'service' : 'product';
+}
+
+function normalizeServiceMode(value, fallback = 'fixed') {
+  return SERVICE_PRICING_MODES.includes(value) ? value : fallback;
+}
+
+function normalizeRatio(value, fallback = 0) {
+  const num = Number(value);
+  if (value === null || value === undefined || value === '' || !Number.isFinite(num)) return fallback;
+  if (num < 0 || num > 100) badRequest('invalid_service_ratio');
+  return roundMoney(num);
+}
+
+function normalizeOptionalMoney(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) badRequest('invalid_service_price');
+  return roundMoney(num);
 }
 
 /** 销售价核算：毛利率模式 cost/(1-rate)；固定毛利额模式 cost+amount。 */
@@ -50,7 +74,7 @@ function mapPricingRow(row) {
   if (!row) return null;
   const cost = roundMoney(row.cost_price);
   const sale = roundMoney(row.sale_price);
-  const marginMode = normalizeMarginMode(row.margin_mode);
+  const marginMode = row.margin_mode === 'manual' ? 'manual' : normalizeMarginMode(row.margin_mode);
   return {
     id: row.id === undefined ? undefined : Number(row.id),
     product_id: Number(row.product_id),
@@ -60,9 +84,20 @@ function mapPricingRow(row) {
     brand: row.brand || undefined,
     model: row.model || undefined,
     unit: row.unit || undefined,
+    product_type: row.product_type || 'material',
     status: row.status || undefined,
     sale_status: row.sale_status || undefined,
     material_tag: row.material_tag || undefined,
+    service_description: row.service_description || null,
+    service_pricing_mode: row.service_pricing_mode || null,
+    service_ratio_module: row.service_ratio_module === undefined ? undefined : roundMoney(row.service_ratio_module),
+    service_ratio_inverter: row.service_ratio_inverter === undefined ? undefined : roundMoney(row.service_ratio_inverter),
+    service_ratio_battery: row.service_ratio_battery === undefined ? undefined : roundMoney(row.service_ratio_battery),
+    min_service_price: row.min_service_price === undefined ? undefined : (
+      row.min_service_price === null ? null : roundMoney(row.min_service_price)
+    ),
+    service_retail_enabled: row.service_retail_enabled === undefined ? undefined : Number(row.service_retail_enabled) ? 1 : 0,
+    service_package_enabled: row.service_package_enabled === undefined ? undefined : Number(row.service_package_enabled) ? 1 : 0,
     supplier_name: row.supplier_name || null,
     margin_mode: marginMode,
     margin_rate: roundMoney(row.margin_rate),
@@ -108,7 +143,49 @@ function parsePricingBody(body = {}, existing = {}) {
   return { margin_mode: nextMode, margin_rate: rate, margin_amount: amount };
 }
 
-/** 为物料产品初始化销售定价记录（使用既有毛利润率或默认 30%），不覆盖已有配置。 */
+/** 解析服务定价：固定价直接维护售价；比例价维护三项比例与最低服务价，售价在套餐测算时动态计算。 */
+function parseServicePricingBody(body = {}, existing = {}) {
+  const mode = body.service_pricing_mode !== undefined
+    ? normalizeServiceMode(String(body.service_pricing_mode || '').trim(), existing.service_pricing_mode || 'fixed')
+    : normalizeServiceMode(existing.service_pricing_mode || 'fixed');
+
+  const ratios = {
+    service_ratio_module: normalizeRatio(
+      body.service_ratio_module !== undefined ? body.service_ratio_module : existing.service_ratio_module,
+      roundMoney(existing.service_ratio_module || 0)
+    ),
+    service_ratio_inverter: normalizeRatio(
+      body.service_ratio_inverter !== undefined ? body.service_ratio_inverter : existing.service_ratio_inverter,
+      roundMoney(existing.service_ratio_inverter || 0)
+    ),
+    service_ratio_battery: normalizeRatio(
+      body.service_ratio_battery !== undefined ? body.service_ratio_battery : existing.service_ratio_battery,
+      roundMoney(existing.service_ratio_battery || 0)
+    ),
+  };
+  const minServicePrice = body.min_service_price !== undefined
+    ? normalizeOptionalMoney(body.min_service_price)
+    : normalizeOptionalMoney(existing.min_service_price);
+
+  let salePrice = 0;
+  if (mode === 'fixed') {
+    const rawSale = body.sale_price !== undefined ? body.sale_price : existing.sale_price;
+    salePrice = Number(rawSale);
+    if (rawSale === null || rawSale === undefined || rawSale === '' || !Number.isFinite(salePrice) || salePrice < 0) {
+      badRequest('invalid_sale_price');
+    }
+    salePrice = roundMoney(salePrice);
+  }
+
+  return {
+    service_pricing_mode: mode,
+    ...ratios,
+    min_service_price: minServicePrice,
+    sale_price: salePrice,
+  };
+}
+
+/** 为物料/固定服务初始化销售定价记录，不覆盖已有配置。 */
 async function initializePricing(conn, productId, productRow = null) {
   let product = productRow;
   if (!product) {
@@ -118,6 +195,16 @@ async function initializePricing(conn, productId, productRow = null) {
     );
     if (!rows.length) return null;
     product = rows[0];
+  }
+  if (product.product_type === 'service') {
+    const sale = roundMoney(product.sale_price);
+    await conn.query(
+      `INSERT IGNORE INTO sales_product_pricing
+        (product_id, margin_mode, margin_rate, margin_amount, cost_price, sale_price, cost_synced_at, calculated_at)
+       VALUES (?, 'manual', 0, 0, 0, ?, NOW(), NOW())`,
+      [productId, sale]
+    );
+    return { product_id: Number(productId), margin_mode: 'manual', margin_rate: 0, margin_amount: 0, cost_price: 0, sale_price: sale };
   }
   if (product.product_type !== 'material') return null;
   const rate = normalizeRate(product.gross_margin, DEFAULT_MARGIN_RATE);
@@ -261,11 +348,12 @@ async function getPricing(db, productId) {
       'SELECT * FROM products WHERE id = ? LIMIT 1 FOR UPDATE', [id]
     );
     if (!products.length) notFound('product_not_found');
-    if (products[0].product_type !== 'material') badRequest('pricing_not_supported');
+    if (!['material', 'service'].includes(products[0].product_type)) badRequest('pricing_not_supported');
     await ensurePricingRow(conn, id, products[0]);
     const [rows] = await conn.query(
-      `SELECT sp.*, p.code, p.name, p.category, p.brand, p.model, p.unit, p.status,
-              s.name AS supplier_name
+      `SELECT ${products[0].product_type === 'service' ? SERVICE_SELECT_COLUMNS : `
+        sp.*, p.code, p.name, p.category, p.brand, p.model, p.unit, p.status,
+        p.sale_status, p.material_tag, s.name AS supplier_name`}
        FROM sales_product_pricing sp
        JOIN products p ON p.id = sp.product_id
        LEFT JOIN suppliers s ON s.id = p.supplier_id
@@ -275,7 +363,77 @@ async function getPricing(db, productId) {
   });
 }
 
+const SERVICE_SELECT_COLUMNS = `
+  sp.*, p.code, p.name, p.category, p.brand, p.model, p.unit, p.status, p.sale_status,
+  p.product_type, p.service_description, p.service_pricing_mode,
+  p.service_ratio_module, p.service_ratio_inverter, p.service_ratio_battery,
+  p.min_service_price, p.service_retail_enabled, p.service_package_enabled,
+  s.name AS supplier_name`;
+
+async function listServicePricing(db, query = {}) {
+  const { page, pageSize, offset } = pageParams(query);
+  await db.query(
+    `INSERT IGNORE INTO sales_product_pricing
+      (product_id, margin_mode, margin_rate, margin_amount, cost_price, sale_price, cost_synced_at, calculated_at)
+     SELECT p.id, 'manual', 0, 0, 0, COALESCE(p.sale_price, 0), NOW(), NOW()
+     FROM products p
+     WHERE p.product_type = 'service'
+       AND p.status = 'active'
+       AND NOT EXISTS (SELECT 1 FROM sales_product_pricing sp WHERE sp.product_id = p.id)`
+  );
+
+  const where = ["p.product_type = 'service'", "p.status = 'active'"];
+  const params = [];
+  if (query.keyword) {
+    where.push('(p.code LIKE ? OR p.name LIKE ? OR p.brand LIKE ? OR p.model LIKE ? OR p.service_description LIKE ?)');
+    const like = `%${query.keyword}%`;
+    params.push(like, like, like, like, like);
+  }
+  if (query.category) { where.push('p.category = ?'); params.push(query.category); }
+  if (query.service_pricing_mode) {
+    const mode = String(query.service_pricing_mode);
+    if (!SERVICE_PRICING_MODES.includes(mode)) badRequest('invalid_service_pricing_mode');
+    where.push('p.service_pricing_mode = ?');
+    params.push(mode);
+  }
+  if (query.service_usage === 'retail') where.push('p.service_retail_enabled = 1');
+  if (query.service_usage === 'package') where.push('p.service_package_enabled = 1');
+  if (query.sale_status) {
+    const saleStatus = str(query.sale_status, { max: 20 });
+    if (!['on_sale', 'off_sale'].includes(saleStatus)) badRequest('invalid_sale_status');
+    where.push('p.sale_status = ?');
+    params.push(saleStatus);
+  }
+
+  const clause = `WHERE ${where.join(' AND ')}`;
+  const order = sortClause(query, {
+    code: 'p.code',
+    name: 'p.name',
+    category: 'p.category',
+    sale_price: 'p.sale_price',
+    service_pricing_mode: 'p.service_pricing_mode',
+    updated_at: 'sp.updated_at',
+  }, 'p.id DESC');
+  const [[{ total }]] = await db.query(
+    `SELECT COUNT(*) AS total
+     FROM products p JOIN sales_product_pricing sp ON sp.product_id = p.id
+     ${clause}`, params
+  );
+  const [rows] = await db.query(
+    `SELECT ${SERVICE_SELECT_COLUMNS}
+     FROM products p
+     JOIN sales_product_pricing sp ON sp.product_id = p.id
+     LEFT JOIN suppliers s ON s.id = p.supplier_id
+     ${clause} ${order} LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+  return paged(rows.map(mapPricingRow), total, page, pageSize);
+}
+
 async function listPricing(db, query = {}) {
+  if (normalizePricingTarget(query.target || query.pricing_target) === 'service') {
+    return listServicePricing(db, query);
+  }
   const { page, pageSize, offset } = pageParams(query);
   // 兜底补齐未初始化定价的存量物料产品，避免产品维护与销售定价建立关联后缺行
   await db.query(
@@ -339,6 +497,75 @@ async function listPricing(db, query = {}) {
   return paged(rows.map(mapPricingRow), total, page, pageSize);
 }
 
+async function updateServicePricingWithConn(conn, product, body = {}, user = {}) {
+  const id = Number(product.id);
+  const config = parseServicePricingBody(body, product);
+  const previousSalePrice = roundMoney(product.sale_price);
+  const before = {
+    service_pricing_mode: normalizeServiceMode(product.service_pricing_mode),
+    service_ratio_module: roundMoney(product.service_ratio_module || 0),
+    service_ratio_inverter: roundMoney(product.service_ratio_inverter || 0),
+    service_ratio_battery: roundMoney(product.service_ratio_battery || 0),
+    min_service_price: product.min_service_price === null || product.min_service_price === undefined
+      ? null : roundMoney(product.min_service_price),
+    sale_price: previousSalePrice,
+  };
+
+  await conn.query(
+    `UPDATE products
+     SET service_pricing_mode = ?, service_ratio_module = ?, service_ratio_inverter = ?,
+         service_ratio_battery = ?, min_service_price = ?, sale_price = ?,
+         cost_price = 0, gross_margin = 0
+     WHERE id = ?`,
+    [
+      config.service_pricing_mode,
+      config.service_ratio_module,
+      config.service_ratio_inverter,
+      config.service_ratio_battery,
+      config.min_service_price,
+      config.sale_price,
+      id,
+    ]
+  );
+  await ensurePricingRow(conn, id, product);
+  await conn.query(
+    `UPDATE sales_product_pricing
+     SET margin_mode = 'manual', margin_rate = 0, margin_amount = 0, cost_price = 0,
+         sale_price = ?, calculated_at = NOW(), cost_synced_at = NOW(),
+         updated_by = ?, updated_by_name = ?
+     WHERE product_id = ?`,
+    [config.sale_price, user.id || null, user.name || null, id]
+  );
+  await record(conn, {
+    module: 'sales-pricing',
+    entity: 'service_pricing',
+    entityId: id,
+    action: 'configure',
+    actor: { id: user.id || null, name: user.name || null },
+    before,
+    after: config,
+    remark: body.remark ? str(body.remark, { max: 255, field: 'remark' }) : null,
+  });
+
+  const [rows] = await conn.query(
+    `SELECT ${SERVICE_SELECT_COLUMNS}
+     FROM sales_product_pricing sp
+     JOIN products p ON p.id = sp.product_id
+     LEFT JOIN suppliers s ON s.id = p.supplier_id
+     WHERE sp.product_id = ? LIMIT 1`,
+    [id]
+  );
+  const result = mapPricingRow(rows[0]);
+  return {
+    ...result,
+    previous_sale_price: previousSalePrice,
+    // 比例服务的售价在套餐测算时动态生成，products.sale_price=0 不代表对外固定售价变为 0，不触发改价通知。
+    price_changed: config.service_pricing_mode === 'fixed'
+      && Math.abs(roundMoney(result.sale_price) - previousSalePrice) >= 0.01,
+    remark: body.remark ? str(body.remark, { max: 255, field: 'remark' }) : null,
+  };
+}
+
 async function updatePricing(db, productId, body = {}, user = {}) {
   const id = Number(productId);
   if (!Number.isInteger(id) || id < 1) badRequest('invalid_product_id');
@@ -348,6 +575,9 @@ async function updatePricing(db, productId, body = {}, user = {}) {
     );
     if (!productRows.length) notFound('product_not_found');
     const product = productRows[0];
+    if (product.product_type === 'service') {
+      return updateServicePricingWithConn(conn, product, body, user);
+    }
     if (product.product_type !== 'material') badRequest('pricing_not_supported');
     await ensurePricingRow(conn, id, product);
     const [pricingRows] = await conn.query(
@@ -379,12 +609,17 @@ async function updatePricing(db, productId, body = {}, user = {}) {
 module.exports = {
   DEFAULT_MARGIN_RATE,
   MARGIN_MODES,
+  PRICING_TARGETS,
+  SERVICE_PRICING_MODES,
   roundMoney,
   normalizeRate,
+  normalizePricingTarget,
+  normalizeServiceMode,
   calculateSalePrice,
   deriveGrossMargin,
   mapPricingRow,
   parsePricingBody,
+  parseServicePricingBody,
   initializePricing,
   ensurePricingRow,
   recalcWithConn,

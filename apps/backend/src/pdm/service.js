@@ -817,7 +817,9 @@ async function createProduct(db, body, user) {
       columns.map((c) => payload[c])
     );
     await productParams.replaceProductParameterValues(conn, inserted.insertId, resolvedParams.entries);
-    if (payload.product_type === 'material') await salesPricing.initializePricing(conn, inserted.insertId);
+    if (['material', 'service'].includes(payload.product_type)) {
+      await salesPricing.initializePricing(conn, inserted.insertId);
+    }
     const [rows] = await conn.query('SELECT * FROM products WHERE id = ?', [inserted.insertId]);
     await record(conn, {
       module: 'pdm', entity: 'product', entityId: inserted.insertId,

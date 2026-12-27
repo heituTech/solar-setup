@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { get, put } from '@/api/client';
 import { money } from '@/utils/format';
@@ -8,13 +8,32 @@ import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
 
 const tableRef = ref(null);
+const pricingTarget = ref('product');
 // 与产品主数据页面一致的筛选维度：关键字 / 分类 / 分类标签 / 在售状态（停用产品不展示）
-const filters = reactive({ keyword: '', category: '', material_tag: '', sale_status: '' });
+const filters = reactive({
+  keyword: '',
+  category: '',
+  material_tag: '',
+  sale_status: '',
+  service_pricing_mode: '',
+});
 const options = ref({ product_categories: [] });
 const dialog = ref(false);
 const saving = ref(false);
 const current = ref(null);
-const form = reactive({ margin_mode: 'rate', margin_rate: 30, margin_amount: 0 });
+const isMobile = ref(typeof window !== 'undefined' && window.innerWidth <= 768);
+const form = reactive({
+  target: 'product',
+  margin_mode: 'rate',
+  margin_rate: 30,
+  margin_amount: 0,
+  service_pricing_mode: 'fixed',
+  sale_price: 0,
+  service_ratio_module: 0,
+  service_ratio_inverter: 0,
+  service_ratio_battery: 0,
+  min_service_price: null,
+});
 
 const previewSale = computed(() => {
   const cost = Number(current.value?.cost_price || 0);
@@ -26,6 +45,10 @@ const previewSale = computed(() => {
   return Math.round((cost / (1 - rate / 100)) * 100) / 100;
 });
 
+function handleViewportResize() {
+  isMobile.value = window.innerWidth <= 768;
+}
+
 async function loadOptions() {
   try {
     const data = await get('/master/options');
@@ -34,13 +57,22 @@ async function loadOptions() {
     options.value = { product_categories: [] };
   }
 }
-onMounted(loadOptions);
+onMounted(() => {
+  window.addEventListener('resize', handleViewportResize, { passive: true });
+  loadOptions();
+});
+onBeforeUnmount(() => window.removeEventListener('resize', handleViewportResize));
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const query = new URLSearchParams({ page, page_size, keyword: filters.keyword });
+  query.set('target', pricingTarget.value === 'service' ? 'service' : 'product');
   if (filters.category) query.set('category', filters.category);
-  if (filters.material_tag) query.set('material_tag', filters.material_tag);
-  if (filters.sale_status) query.set('sale_status', filters.sale_status);
+  if (pricingTarget.value === 'product') {
+    if (filters.material_tag) query.set('material_tag', filters.material_tag);
+    if (filters.sale_status) query.set('sale_status', filters.sale_status);
+  } else if (filters.service_pricing_mode) {
+    query.set('service_pricing_mode', filters.service_pricing_mode);
+  }
   if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
   return get(`/sales/product-pricing?${query.toString()}`);
 }
@@ -48,14 +80,54 @@ function load() { tableRef.value?.reload(); }
 
 function openConfig(row) {
   current.value = row;
-  form.margin_mode = row.margin_mode === 'amount' ? 'amount' : 'rate';
-  form.margin_rate = Number(row.margin_rate === null || row.margin_rate === undefined ? 30 : row.margin_rate);
-  form.margin_amount = Number(row.margin_amount || 0);
+  if (pricingTarget.value === 'service' || row.product_type === 'service') {
+    Object.assign(form, {
+      target: 'service',
+      margin_mode: 'manual',
+      margin_rate: 0,
+      margin_amount: 0,
+      service_pricing_mode: row.service_pricing_mode === 'ratio' ? 'ratio' : 'fixed',
+      sale_price: Number(row.sale_price || 0),
+      service_ratio_module: Number(row.service_ratio_module || 0),
+      service_ratio_inverter: Number(row.service_ratio_inverter || 0),
+      service_ratio_battery: Number(row.service_ratio_battery || 0),
+      min_service_price: row.min_service_price === null || row.min_service_price === undefined
+        ? null : Number(row.min_service_price),
+    });
+  } else {
+    Object.assign(form, {
+      target: 'product',
+      margin_mode: row.margin_mode === 'amount' ? 'amount' : 'rate',
+      margin_rate: Number(row.margin_rate === null || row.margin_rate === undefined ? 30 : row.margin_rate),
+      margin_amount: Number(row.margin_amount || 0),
+      service_pricing_mode: 'fixed',
+      sale_price: 0,
+      service_ratio_module: 0,
+      service_ratio_inverter: 0,
+      service_ratio_battery: 0,
+      min_service_price: null,
+    });
+  }
   dialog.value = true;
 }
 
 async function save() {
-  if (form.margin_mode === 'rate') {
+  if (form.target === 'service') {
+    if (form.service_pricing_mode === 'fixed') {
+      const price = Number(form.sale_price);
+      if (!Number.isFinite(price) || price < 0) return ElMessage.warning(t('请输入有效的服务销售价'));
+    }
+    for (const key of ['service_ratio_module', 'service_ratio_inverter', 'service_ratio_battery']) {
+      const ratio = Number(form[key]);
+      if (!Number.isFinite(ratio) || ratio < 0 || ratio > 100) {
+        return ElMessage.warning(t('服务比例需在 0 至 100 之间'));
+      }
+    }
+    if (form.min_service_price !== null && form.min_service_price !== '') {
+      const minPrice = Number(form.min_service_price);
+      if (!Number.isFinite(minPrice) || minPrice < 0) return ElMessage.warning(t('最低服务价不能小于 0'));
+    }
+  } else if (form.margin_mode === 'rate') {
     const rate = Number(form.margin_rate);
     if (!Number.isFinite(rate) || rate < 0 || rate >= 100) {
       return ElMessage.warning(t('毛利率需在 0（含）至 100（不含）之间'));
@@ -63,14 +135,26 @@ async function save() {
   } else if (!Number.isFinite(Number(form.margin_amount)) || Number(form.margin_amount) < 0) {
     return ElMessage.warning(t('毛利额不能小于 0'));
   }
+
   saving.value = true;
   try {
-    await put(`/sales/product-pricing/${current.value.product_id}`, {
-      margin_mode: form.margin_mode,
-      margin_rate: form.margin_mode === 'rate' ? Number(form.margin_rate) : undefined,
-      margin_amount: form.margin_mode === 'amount' ? Number(form.margin_amount) : undefined,
-    });
-    ElMessage.success(t('销售价已自动核算并确认'));
+    const payload = form.target === 'service'
+      ? {
+          margin_mode: 'manual',
+          service_pricing_mode: form.service_pricing_mode,
+          sale_price: form.service_pricing_mode === 'fixed' ? Number(form.sale_price || 0) : 0,
+          service_ratio_module: Number(form.service_ratio_module || 0),
+          service_ratio_inverter: Number(form.service_ratio_inverter || 0),
+          service_ratio_battery: Number(form.service_ratio_battery || 0),
+          min_service_price: form.min_service_price === '' ? null : form.min_service_price,
+        }
+      : {
+          margin_mode: form.margin_mode,
+          margin_rate: form.margin_mode === 'rate' ? Number(form.margin_rate) : undefined,
+          margin_amount: form.margin_mode === 'amount' ? Number(form.margin_amount) : undefined,
+        };
+    await put(`/sales/product-pricing/${current.value.product_id}`, payload);
+    ElMessage.success(form.target === 'service' ? t('服务定价已保存') : t('销售价已自动核算并确认'));
     dialog.value = false;
     await load();
   } catch (error) {
@@ -82,92 +166,235 @@ async function save() {
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-header">
+  <div class="page pricing-page">
+    <div class="page-header pricing-header">
       <div class="page-title">{{ $t('销售定价') }}</div>
+      <el-radio-group v-model="pricingTarget" size="default">
+        <el-radio-button value="product">{{ $t('产品定价') }}</el-radio-button>
+        <el-radio-button value="service">{{ $t('服务定价') }}</el-radio-button>
+      </el-radio-group>
     </div>
 
-    <el-alert type="info" :closable="false" show-icon class="mb12"
-      :title="$t('成本价自动同步采购管理；在此配置毛利率或固定毛利额后，系统自动核算并确认销售价。')" />
+    <el-alert
+      v-if="pricingTarget === 'product'"
+      type="info"
+      :closable="false"
+      show-icon
+      class="mb12"
+      :title="$t('成本价自动同步采购管理；在此配置毛利率或固定毛利额后，系统自动核算并确认销售价。')"
+    />
+    <el-alert
+      v-else
+      type="info"
+      :closable="false"
+      show-icon
+      class="mb12"
+      :title="$t('服务可设置固定售价；按比例计价的服务会在套餐测算时根据光伏板、逆变器和电池金额动态计算。')"
+    />
 
     <div class="filters">
       <el-input v-model="filters.keyword" :placeholder="$t('编码 / 名称 / 关键字')" clearable style="width:220px"
         @keyup.enter="load" />
-      <el-select v-model="filters.category" :placeholder="$t('分类')" clearable style="width:140px" @change="load">
-        <el-option v-for="item in options.product_categories.filter((c) => !['package', 'combination'].includes(c.value))"
-          :key="item.value" :label="$t(item.label)" :value="item.value" />
+      <el-select v-model="filters.category" :placeholder="$t('分类')" clearable style="width:150px" @change="load">
+        <el-option
+          v-for="item in options.product_categories.filter((c) => !['package', 'combination'].includes(c.value))"
+          :key="item.value"
+          :label="$t(item.label)"
+          :value="item.value"
+        />
       </el-select>
-      <el-select v-model="filters.material_tag" :placeholder="$t('分类标签')" clearable style="width:140px" @change="load">
-        <el-option v-for="item in MATERIAL_TAGS" :key="item.value" :label="$t(item.label)" :value="item.value" />
+
+      <template v-if="pricingTarget === 'product'">
+        <el-select v-model="filters.material_tag" :placeholder="$t('分类标签')" clearable style="width:150px" @change="load">
+          <el-option v-for="item in MATERIAL_TAGS" :key="item.value" :label="$t(item.label)" :value="item.value" />
+        </el-select>
+        <el-select v-model="filters.sale_status" :placeholder="$t('在售状态')" clearable style="width:130px" @change="load">
+          <el-option :label="$t('上架在售')" value="on_sale" />
+          <el-option :label="$t('已下架')" value="off_sale" />
+        </el-select>
+      </template>
+      <el-select
+        v-else
+        v-model="filters.service_pricing_mode"
+        :placeholder="$t('计价方式')"
+        clearable
+        style="width:150px"
+        @change="load"
+      >
+        <el-option :label="$t('固定价格')" value="fixed" />
+        <el-option :label="$t('按比例计算')" value="ratio" />
       </el-select>
-      <el-select v-model="filters.sale_status" :placeholder="$t('在售状态')" clearable style="width:120px" @change="load">
-        <el-option :label="$t('上架在售')" value="on_sale" />
-        <el-option :label="$t('已下架')" value="off_sale" />
-      </el-select>
-      <el-button @click="load">{{ $t('查询') }}</el-button>
+
+      <el-button type="primary" plain @click="load">{{ $t('查询') }}</el-button>
     </div>
 
-    <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 340px)">
+    <ScrollTable
+      :key="pricingTarget"
+      ref="tableRef"
+      :loader="fetchPage"
+      :height="isMobile ? 'calc(100vh - 390px)' : 'calc(100vh - 340px)'"
+    >
       <el-table-column prop="code" :label="$t('编码')" min-width="110" sortable="custom" />
-      <el-table-column prop="name" :label="$t('产品名称')" min-width="200" sortable="custom" />
-      <el-table-column :label="$t('品牌 / 型号')" min-width="170">
-        <template #default="{ row }">{{ [row.brand, row.model].filter(Boolean).join(' / ') || '-' }}</template>
+      <el-table-column prop="name" :label="$pricingTarget === 'service' ? $t('服务名称') : $t('产品名称')" min-width="210" sortable="custom" />
+      <el-table-column :label="$t('分类')" min-width="110">
+        <template #default="{ row }">{{ row.category ? $t(row.category) : '-' }}</template>
       </el-table-column>
-      <el-table-column :label="$t('供应商')" min-width="160">
-        <template #default="{ row }">{{ row.supplier_name || '-' }}</template>
-      </el-table-column>
-      <el-table-column prop="cost_price" :label="$t('采购成本价')" min-width="115" align="right" sortable="custom">
-        <template #default="{ row }">{{ money(row.cost_price) }}</template>
-      </el-table-column>
-      <el-table-column :label="$t('毛利配置')" min-width="140">
-        <template #default="{ row }">
-          <span v-if="row.margin_mode === 'amount'">{{ $t('固定毛利额') }}：{{ money(row.margin_amount) }}</span>
-          <span v-else>{{ $t('毛利率') }}：{{ Number(row.margin_rate || 0) }}%</span>
-        </template>
-      </el-table-column>
-      <el-table-column prop="sale_price" :label="$t('销售价')" min-width="115" align="right" sortable="custom">
-        <template #default="{ row }">{{ money(row.sale_price) }}</template>
-      </el-table-column>
+
+      <template v-if="pricingTarget === 'product'">
+        <el-table-column :label="$t('品牌 / 型号')" min-width="170">
+          <template #default="{ row }">{{ [row.brand, row.model].filter(Boolean).join(' / ') || '-' }}</template>
+        </el-table-column>
+        <el-table-column :label="$t('供应商')" min-width="160">
+          <template #default="{ row }">{{ row.supplier_name || '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="cost_price" :label="$t('采购成本价')" min-width="115" align="right" sortable="custom">
+          <template #default="{ row }">{{ money(row.cost_price) }}</template>
+        </el-table-column>
+        <el-table-column :label="$t('毛利配置')" min-width="140">
+          <template #default="{ row }">
+            <span v-if="row.margin_mode === 'amount'">{{ $t('固定毛利额') }}：{{ money(row.margin_amount) }}</span>
+            <span v-else>{{ $t('毛利率') }}：{{ Number(row.margin_rate || 0) }}%</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="sale_price" :label="$t('销售价')" min-width="115" align="right" sortable="custom">
+          <template #default="{ row }">{{ money(row.sale_price) }}</template>
+        </el-table-column>
+      </template>
+
+      <template v-else>
+        <el-table-column :label="$t('计价方式')" min-width="115">
+          <template #default="{ row }">
+            <el-tag :type="row.service_pricing_mode === 'ratio' ? 'warning' : 'success'" size="small">
+              {{ row.service_pricing_mode === 'ratio' ? $t('按比例计算') : $t('固定价格') }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="$t('服务用途')" min-width="150">
+          <template #default="{ row }">
+            <div class="usage-tags">
+              <el-tag v-if="Number(row.service_retail_enabled)" size="small" type="success">{{ $t('可零售') }}</el-tag>
+              <el-tag v-if="Number(row.service_package_enabled)" size="small" type="warning">{{ $t('套餐服务') }}</el-tag>
+              <span v-if="!Number(row.service_retail_enabled) && !Number(row.service_package_enabled)">-</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column :label="$t('销售价 / 比例')" min-width="210">
+          <template #default="{ row }">
+            <div v-if="row.service_pricing_mode === 'fixed'" class="service-price-fixed">
+              <b>{{ money(row.sale_price) }}</b>
+            </div>
+            <div v-else class="ratio-summary">
+              <span>{{ $t('光伏板') }} {{ Number(row.service_ratio_module || 0) }}%</span>
+              <span>{{ $t('逆变器') }} {{ Number(row.service_ratio_inverter || 0) }}%</span>
+              <span>{{ $t('电池') }} {{ Number(row.service_ratio_battery || 0) }}%</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="min_service_price" :label="$t('最低服务价')" min-width="120" align="right" sortable="custom">
+          <template #default="{ row }">{{ row.min_service_price === null || row.min_service_price === undefined ? '-' : money(row.min_service_price) }}</template>
+        </el-table-column>
+      </template>
+
       <el-table-column :label="$t('核算时间')" min-width="160">
-        <template #default="{ row }">{{ row.calculated_at || '-' }}</template>
+        <template #default="{ row }">{{ row.calculated_at || row.updated_at || '-' }}</template>
       </el-table-column>
-      <el-table-column :label="$t('操作')" width="130" fixed="right">
+      <el-table-column :label="$t('操作')" width="120" fixed="right">
         <template #default="{ row }">
-          <el-button size="small" text type="primary" @click="openConfig(row)">{{ $t('配置毛利') }}</el-button>
+          <el-button size="small" text type="primary" @click="openConfig(row)">
+            {{ pricingTarget === 'service' ? $t('配置价格') : $t('配置毛利') }}
+          </el-button>
         </template>
       </el-table-column>
     </ScrollTable>
 
-    <el-dialog v-model="dialog" :title="$t('配置销售毛利')" width="520px">
-      <el-form label-width="110px">
-        <el-form-item :label="$t('产品')">
+    <el-dialog
+      v-model="dialog"
+      :title="form.target === 'service' ? $t('配置服务定价') : $t('配置销售毛利')"
+      :width="isMobile ? 'calc(100vw - 24px)' : '540px'"
+      :label-position="isMobile ? 'top' : 'right'"
+      :label-width="isMobile ? 'auto' : '112px'"
+    >
+      <el-form class="pricing-form">
+        <el-form-item :label="form.target === 'service' ? $t('服务') : $t('产品')">
           <span>{{ current?.code }} {{ current?.name }}</span>
         </el-form-item>
-        <el-form-item :label="$t('采购成本价')">
-          <b>{{ money(current?.cost_price || 0) }}</b>
-        </el-form-item>
-        <el-form-item :label="$t('定价方式')">
-          <el-radio-group v-model="form.margin_mode">
-            <el-radio value="rate">{{ $t('毛利率(%)') }}</el-radio>
-            <el-radio value="amount">{{ $t('固定毛利额') }}</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item v-if="form.margin_mode === 'rate'" :label="$t('毛利率(%)')" required>
-          <el-input-number v-model="form.margin_rate" :min="0" :max="99.99" :precision="2" style="width:220px" />
-        </el-form-item>
-        <el-form-item v-else :label="$t('固定毛利额')" required>
-          <el-input-number v-model="form.margin_amount" :min="0" :precision="2" style="width:220px" />
-        </el-form-item>
-        <el-form-item :label="$t('核算销售价')">
-          <b>{{ money(previewSale) }}</b>
-          <span class="muted" style="margin-left:10px">
-            {{ form.margin_mode === 'rate' ? t('售价 = 成本价 ÷（1 - 毛利率）') : t('售价 = 成本价 + 固定毛利额') }}
-          </span>
-        </el-form-item>
+
+        <template v-if="form.target === 'product'">
+          <el-form-item :label="$t('采购成本价')">
+            <b>{{ money(current?.cost_price || 0) }}</b>
+          </el-form-item>
+          <el-form-item :label="$t('定价方式')">
+            <el-radio-group v-model="form.margin_mode">
+              <el-radio value="rate">{{ $t('毛利率(%)') }}</el-radio>
+              <el-radio value="amount">{{ $t('固定毛利额') }}</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item v-if="form.margin_mode === 'rate'" :label="$t('毛利率(%)')" required>
+            <el-input-number v-model="form.margin_rate" :min="0" :max="99.99" :precision="2" class="full-input" />
+          </el-form-item>
+          <el-form-item v-else :label="$t('固定毛利额')" required>
+            <el-input-number v-model="form.margin_amount" :min="0" :precision="2" class="full-input" />
+          </el-form-item>
+          <el-form-item :label="$t('核算销售价')">
+            <b>{{ money(previewSale) }}</b>
+            <span class="muted formula-hint">
+              {{ form.margin_mode === 'rate' ? t('售价 = 成本价 ÷（1 - 毛利率）') : t('售价 = 成本价 + 固定毛利额') }}
+            </span>
+          </el-form-item>
+        </template>
+
+        <template v-else>
+          <el-form-item v-if="current?.service_description" :label="$t('服务简介')">
+            <div class="service-description">{{ current.service_description }}</div>
+          </el-form-item>
+          <el-form-item :label="$t('计价方式')" required>
+            <el-radio-group v-model="form.service_pricing_mode">
+              <el-radio value="fixed">{{ $t('固定价格') }}</el-radio>
+              <el-radio value="ratio">{{ $t('按比例计算') }}</el-radio>
+            </el-radio-group>
+          </el-form-item>
+
+          <el-form-item v-if="form.service_pricing_mode === 'fixed'" :label="$t('服务销售价')" required>
+            <el-input-number v-model="form.sale_price" :min="0" :precision="2" class="full-input" />
+          </el-form-item>
+
+          <template v-else>
+            <el-form-item :label="$t('光伏板价格比例')">
+              <el-input-number v-model="form.service_ratio_module" :min="0" :max="100" :precision="2" class="ratio-input" />
+              <span class="ratio-unit">%</span>
+            </el-form-item>
+            <el-form-item :label="$t('逆变器价格比例')">
+              <el-input-number v-model="form.service_ratio_inverter" :min="0" :max="100" :precision="2" class="ratio-input" />
+              <span class="ratio-unit">%</span>
+            </el-form-item>
+            <el-form-item :label="$t('电池价格比例')">
+              <el-input-number v-model="form.service_ratio_battery" :min="0" :max="100" :precision="2" class="ratio-input" />
+              <span class="ratio-unit">%</span>
+            </el-form-item>
+            <el-alert
+              type="warning"
+              :closable="false"
+              class="mb12"
+              :title="$t('服务项售价 = 套餐内光伏板金额 × 光伏板比例 + 套餐内逆变器金额 × 逆变器比例 + 套餐内电池金额 × 电池比例')"
+            />
+          </template>
+
+          <el-form-item :label="$t('最低服务价')">
+            <el-input-number
+              v-model="form.min_service_price"
+              :min="0"
+              :precision="2"
+              :value-on-clear="null"
+              class="full-input"
+            />
+          </el-form-item>
+        </template>
       </el-form>
       <template #footer>
         <el-button @click="dialog = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" :loading="saving" @click="save">{{ $t('保存并确认销售价') }}</el-button>
+        <el-button type="primary" :loading="saving" @click="save">
+          {{ form.target === 'service' ? $t('保存服务定价') : $t('保存并确认销售价') }}
+        </el-button>
       </template>
     </el-dialog>
   </div>
@@ -175,4 +402,47 @@ async function save() {
 
 <style scoped>
 .mb12 { margin-bottom: 12px; }
+.pricing-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.usage-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ratio-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: #6b7280;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.service-price-fixed b { color: #16a34a; }
+.full-input { width: 220px; max-width: 100%; }
+.ratio-input { width: 190px; max-width: calc(100% - 34px); }
+.ratio-unit { margin-left: 8px; color: #6b7280; }
+.formula-hint { margin-left: 10px; font-size: 12px; }
+.service-description {
+  color: #4b5563;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+@media (max-width: 768px) {
+  .pricing-header {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .pricing-header :deep(.el-radio-group) { width: 100%; }
+  .pricing-header :deep(.el-radio-button) { width: 50%; }
+  .pricing-header :deep(.el-radio-button__inner) { width: 100%; }
+  .full-input,
+  .ratio-input { width: 100%; }
+  .formula-hint { display: block; margin: 6px 0 0; }
+}
 </style>

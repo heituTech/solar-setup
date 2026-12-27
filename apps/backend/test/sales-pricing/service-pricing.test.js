@@ -1,0 +1,88 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const pricing = require('../../src/sales-pricing/service');
+
+test('normalizePricingTarget defaults to product and recognizes service', () => {
+  assert.equal(pricing.normalizePricingTarget(undefined), 'product');
+  assert.equal(pricing.normalizePricingTarget('product'), 'product');
+  assert.equal(pricing.normalizePricingTarget('service'), 'service');
+  assert.equal(pricing.normalizePricingTarget('other'), 'product');
+});
+
+test('parseServicePricingBody parses fixed price and falls back to existing ratios', () => {
+  const result = pricing.parseServicePricingBody(
+    { service_pricing_mode: 'fixed', sale_price: '12.345' },
+    {
+      service_ratio_module: 10,
+      service_ratio_inverter: '20.5',
+      service_ratio_battery: 30,
+      min_service_price: '5.2',
+    }
+  );
+  assert.deepEqual(result, {
+    service_pricing_mode: 'fixed',
+    service_ratio_module: 10,
+    service_ratio_inverter: 20.5,
+    service_ratio_battery: 30,
+    min_service_price: 5.2,
+    sale_price: 12.35,
+  });
+});
+
+test('parseServicePricingBody forces ratio service sale price to zero and normalizes min price', () => {
+  const result = pricing.parseServicePricingBody({
+    service_pricing_mode: 'ratio',
+    service_ratio_module: '12.345',
+    service_ratio_inverter: 8,
+    service_ratio_battery: 0,
+    min_service_price: '',
+    sale_price: 999,
+  });
+  assert.equal(result.service_pricing_mode, 'ratio');
+  assert.equal(result.sale_price, 0);
+  assert.equal(result.service_ratio_module, 12.35);
+  assert.equal(result.min_service_price, null);
+});
+
+test('parseServicePricingBody rejects invalid ratio and negative fixed price', () => {
+  assert.throws(
+    () => pricing.parseServicePricingBody({ service_pricing_mode: 'ratio', service_ratio_module: 101 }),
+    /invalid_service_ratio/
+  );
+  assert.throws(
+    () => pricing.parseServicePricingBody({ service_pricing_mode: 'fixed', sale_price: -1 }),
+    /invalid_sale_price/
+  );
+  assert.throws(
+    () => pricing.parseServicePricingBody({ service_pricing_mode: 'fixed', sale_price: '' }),
+    /invalid_sale_price/
+  );
+});
+
+test('mapPricingRow exposes manual service pricing fields', () => {
+  const row = pricing.mapPricingRow({
+    product_id: 100,
+    code: 'PRD0176',
+    name: 'Warranty',
+    product_type: 'service',
+    margin_mode: 'manual',
+    service_pricing_mode: 'ratio',
+    service_ratio_module: 12.3,
+    service_ratio_inverter: 4,
+    service_ratio_battery: 6,
+    min_service_price: 100,
+    service_retail_enabled: 0,
+    service_package_enabled: 1,
+    cost_price: 0,
+    sale_price: 0,
+  });
+  assert.equal(row.product_type, 'service');
+  assert.equal(row.margin_mode, 'manual');
+  assert.equal(row.service_pricing_mode, 'ratio');
+  assert.equal(row.min_service_price, 100);
+  assert.equal(row.service_package_enabled, 1);
+  assert.equal(row.service_retail_enabled, 0);
+});

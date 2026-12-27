@@ -1186,7 +1186,10 @@ async function deleteProspectLevel(db, id, user) {
 // ---------------------------------------------------------------------------
 // 线索
 // ---------------------------------------------------------------------------
-const LEAD_STATUS = ['new', 'unassigned', 'assigned', 'contacted', 'qualified', 'disqualified', 'lost_lead'];
+// 线索可写入状态（2026-12-27 起历史初始态 new/新建 不再允许经接口写入：
+// 新线索初始状态由负责人有无自动归一为 unassigned/assigned；存量 new 由迁移 130 收敛。
+// 读取/统计侧的兼容白名单见 lead-prospect-stats.js，仍包含 new 以兼容未迁移环境的历史行。）
+const LEAD_STATUS = ['unassigned', 'assigned', 'contacted', 'qualified', 'disqualified', 'lost_lead'];
 // 旧状态仅作为入参兼容别名
 const LEGACY_LEAD_STATUS = { following: 'contacted', converted: 'qualified', lost: 'lost_lead' };
 

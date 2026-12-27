@@ -92,7 +92,8 @@ function onToggleShowQualified(value) {
 // 状态选项与系统其他页面保持同一套枚举（见 utils/format.js）
 const toStatusOptions = (map) => [{ value: '', label: '全部' }]
   .concat(Object.entries(map).map(([value, label]) => ({ value, label })));
-const LEAD_STATUS = toStatusOptions(LEAD_STATUS_MAP);
+// new(新建) 是已废弃的历史初始态，统一由 unassigned/assigned 表达，筛选器不再暴露
+const LEAD_STATUS = toStatusOptions(LEAD_STATUS_MAP).filter((option) => option.value !== 'new');
 const PROSPECT_STATUS = toStatusOptions(PROSPECT_STATUS_MAP);
 const ORDER_STATUS = toStatusOptions(ORDER_STATUS_MAP);
 const STATUS_TEXT = {
@@ -841,7 +842,6 @@ const showFollowup = ref(false);
 const followupSaving = ref(false);
 const followup = reactive({ content: '', status: '', next_follow_at: '' });
 const FOLLOWUP_STATUS_OPTIONS = [
-  { value: 'new', label: '新建' },
   { value: 'unassigned', label: '未分配' },
   { value: 'assigned', label: '已分配' },
   { value: 'contacted', label: '已联系' },

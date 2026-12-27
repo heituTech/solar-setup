@@ -136,8 +136,9 @@ const prospectQuizTotal = computed(() => QUIZ_ITEMS.reduce(
   (sum, item) => sum + (Number(prospectForm[item.key]) || 0), 0,
 ));
 
+// 线索初始状态只有「未分配（无负责人/在认领池）」与「已分配（已有负责人）」；
+// 历史枚举 new(新建) 已由迁移 130 归一，不再作为可选项，避免与未分配语义重复。
 const STATUS_OPTIONS = [
-  { value: 'new', label: '新建' },
   { value: 'unassigned', label: '未分配' },
   { value: 'assigned', label: '已分配' },
   { value: 'contacted', label: '已联系' },
@@ -364,7 +365,7 @@ function openEdit(row) {
  *  清空（仅可能发生在自动联动为已分配后）回到「未分配」，避免出现无负责人但状态已分配的矛盾。 */
 function onOwnerAssignChange(value) {
   if (value) {
-    if (['', 'new', 'unassigned'].includes(form.value.status)) {
+    if (['', 'unassigned'].includes(form.value.status)) {
       form.value.status = 'assigned';
     }
   } else if (form.value.status === 'assigned') {
@@ -411,9 +412,9 @@ async function save() {
       }
     }
     const payload = { ...form.value };
-    // 客户端兜底：无主线索选定负责人即「分配」，不能把新建/未分配状态一起提交回后端
+    // 客户端兜底：无主线索选定负责人即「分配」，不能把未分配状态一起提交回后端
     if (editingId.value && ownerAssignable.value && payload.owner_user_id
-      && ['', 'new', 'unassigned'].includes(payload.status || '')) {
+      && ['', 'unassigned'].includes(payload.status || '')) {
       payload.status = 'assigned';
     }
     if (!editingId.value) {

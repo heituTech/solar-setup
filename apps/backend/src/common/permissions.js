@@ -35,7 +35,7 @@ const PAGE_CATALOG = [
   { code: 'page:procurement-costs', module: 'procurement', name: '成本价管理', roles: ['procurement_specialist'] },
   { code: 'page:procurement-product-attributes', module: 'procurement', name: '采购业务属性', roles: ['procurement_specialist'] },
   { code: 'page:procurement-suppliers', module: 'procurement', name: '供应商主数据', roles: [] },
-  { code: 'page:sales-pricing', module: 'sales', name: '销售定价', roles: ['store_manager'] },
+  { code: 'page:sales-pricing', module: 'sales', name: '销售定价', roles: [] },
   { code: 'page:order-simulator', module: 'order-simulator', name: '订单模拟器', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:commissions', module: 'sales', name: '提成与成交当量', roles: ['store_manager', 'store_clerk'] },
   // 项目工单与售后服务不对公司仓库开放（仓库只关心库存与发料）
@@ -282,7 +282,13 @@ async function saveMatrix(db, payload, actor) {
     );
     const valid = new Set(exists.map((row) => row.code));
     for (const item of updates) {
-      if (!valid.has(String(item.code))) badRequest('unknown_permission');
+      const code = String(item.code || '');
+      if (!valid.has(code)) badRequest('unknown_permission');
+      const salesPricingAdminOnly = code === 'page:sales-pricing'
+        || (code.startsWith('api:') && (
+          code.includes('/sales/product-pricing') || code.includes('/sales/pricing/quote')
+        ));
+      if (item.allowed && salesPricingAdminOnly) badRequest('sales_pricing_admin_only');
       await conn.query(
         `INSERT INTO role_permissions (role, permission_code, allowed, updated_by)
          VALUES (?,?,?,?)

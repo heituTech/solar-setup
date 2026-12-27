@@ -19,6 +19,7 @@ const stages = require('./stages');
 const commissionService = require('./commission-service');
 const salesRules = require('./sales-rules');
 const settlementRules = require('./settlement-rules');
+const { normalizeReferrerInput } = require('./lead-referrer');
 
 /** 项目工单状态机（顺序即主链路） */
 const STATUS = {
@@ -1345,6 +1346,7 @@ async function createLead(db, payload, user) {
   const telegram = str(payload.telegram, { max: 120 });
   const whatsapp = str(payload.whatsapp, { max: 120 });
   const wechat = str(payload.wechat, { max: 120 });
+  const referrer = normalizeReferrerInput(payload);
   const intent = str(payload.intent, { max: 1000, field: 'intent' });
   const requestedStatus = leadStatusOf(payload.status);
   const remark = str(payload.remark, { max: 500 });
@@ -1398,12 +1400,15 @@ async function createLead(db, payload, user) {
     const leadNo = await nextCode(conn, 'lead', 'LD', { period: dayPeriod(), separator: '-', width: 4 });
     const [inserted] = await conn.query(
       `INSERT INTO leads
-       (lead_no, store_id, contact_name, phone, telegram, whatsapp, wechat, intent, status, lead_mode, claim_stage, source,
+       (lead_no, store_id, contact_name, phone, telegram, whatsapp, wechat,
+        referrer_name, referrer_contact, referrer_relationship,
+        intent, status, lead_mode, claim_stage, source,
         owner_user_id, owner_user_name, provider_user_id, provider_user_name, claimed_by, claimed_by_name, claimed_at,
         quiz_willingness, quiz_requirement, quiz_budget, quiz_timeline, quiz_authority, quiz_total, quiz_grade,
         customer_id, remark, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [leadNo, storeId, finalName, finalPhone, finalTelegram, finalWhatsapp, finalWechat,
+        referrer.referrer_name, referrer.referrer_contact, referrer.referrer_relationship,
         intent, status, mode, claimStage, source,
         owner ? owner.id : null, owner ? owner.name : null, provider.id, provider.name,
         isClerk ? user.id : null, isClerk ? user.name : null, isClerk ? new Date() : null,
@@ -2145,6 +2150,13 @@ async function updateLead(db, id, payload, user) {
   if (payload.wechat !== undefined) {
     sets.push('wechat = ?');
     params.push(str(payload.wechat, { max: 120 }));
+  }
+  const referrer = normalizeReferrerInput(payload, { partial: true });
+  for (const field of ['referrer_name', 'referrer_contact', 'referrer_relationship']) {
+    if (referrer[field] !== undefined) {
+      sets.push(`${field} = ?`);
+      params.push(referrer[field]);
+    }
   }
   if (payload.intent !== undefined) {
     sets.push('intent = ?');

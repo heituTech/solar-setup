@@ -2,8 +2,11 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const quote = require('../../src/sales-pricing/quote-service');
 const pdm = require('../../src/pdm/service');
+const permissions = require('../../src/common/permissions');
 
 test('quote normalizes and merges cart item references', () => {
   assert.deepEqual(
@@ -100,4 +103,18 @@ test('quoteCart uses canonical PDM pricing and strips cost for non-admin', async
     pdm.buildInputLines = originalBuild;
     pdm.priceLines = originalPrice;
   }
+});
+
+test('sales pricing HTTP module is admin-only while quote service remains reusable internally', () => {
+  const page = permissions.PAGE_CATALOG.find((item) => item.code === 'page:sales-pricing');
+  assert.deepEqual(page.roles, []);
+
+  const routeSource = fs.readFileSync(
+    path.resolve(__dirname, '../../src/sales-pricing/routes.js'),
+    'utf8'
+  );
+  assert.match(routeSource, /async function adminOnly\(ctx, next\)/);
+  assert.match(routeSource, /ctx\.state\.user\?\.role !== 'admin'/);
+  assert.match(routeSource, /router\.post\(`\$\{QUOTE_BASE\}\/quote`, app\.auth, adminOnly/);
+  assert.doesNotMatch(routeSource, /store_manager|store_clerk|salesTeam|roles\(/);
 });

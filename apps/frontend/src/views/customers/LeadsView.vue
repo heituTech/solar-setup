@@ -144,6 +144,9 @@ const STATUS_OPTIONS = [
 const FOLLOWUP_STATUS_OPTIONS = STATUS_OPTIONS.filter(
   (item) => !['qualified', 'disqualified', 'lost_lead'].includes(item.value),
 );
+const REFERRER_RELATIONSHIP_OPTIONS = [
+  '亲属', '朋友', '同事', '邻居', '商业伙伴', '老客户', '其他',
+];
 
 const statusLabel = (value) => t(LEAD_STATUS[value] || value || '-');
 const statusType = (value) => LEAD_STATUS_TYPE[value] || 'info';
@@ -230,6 +233,9 @@ function resetForm(row) {
     telegram: row?.telegram || '',
     whatsapp: row?.whatsapp || '',
     wechat: row?.wechat || '',
+    referrer_name: row?.referrer_name || '',
+    referrer_contact: row?.referrer_contact || '',
+    referrer_relationship: row?.referrer_relationship || '',
     intent: row?.intent || '',
     status: row?.status || '',
     store_id: row?.store_id || (auth.isAdmin ? null : auth.user?.store_id || null),
@@ -319,6 +325,11 @@ function openEdit(row) {
 
 async function save() {
   if (!String(form.value.contact_name || '').trim()) return ElMessage.warning(t('请填写联系人'));
+  if (!String(form.value.referrer_name || '').trim()) return ElMessage.warning(t('请填写中间人姓名'));
+  if (!String(form.value.referrer_contact || '').trim()) return ElMessage.warning(t('请填写中间人联系方式'));
+  if (!String(form.value.referrer_relationship || '').trim()) {
+    return ElMessage.warning(t('请选择或填写与客户关系'));
+  }
   if (auth.isAdmin && !form.value.store_id) return ElMessage.warning(t('请选择门店'));
   saving.value = true;
   try {
@@ -725,6 +736,13 @@ onMounted(async () => {
 
     <el-dialog v-model="dialog" :title="$t(editingId ? '编辑线索' : '新增线索')" width="680px">
       <el-form label-position="top">
+        <el-alert
+          type="warning"
+          show-icon
+          :closable="false"
+          class="referrer-privacy-alert"
+          :title="$t('中间人/介绍人属于敏感第三方信息；必须严格保护其信息安全与合法利益，不得泄露、出售、违规共享或不当使用相关资料。')"
+        />
         <el-form-item v-if="auth.isAdmin" :label="$t('门店')" required>
           <el-select v-model="form.store_id" style="width:100%" @change="onStoreChange">
             <el-option v-for="store in stores" :key="store.id" :value="store.id" :label="store.name" />
@@ -802,6 +820,35 @@ onMounted(async () => {
         <el-form-item :label="$t('WeChat')">
           <el-input v-model="form.wechat" maxlength="120" />
         </el-form-item>
+        <div class="referrer-fields">
+          <div class="referrer-fields__title">{{ $t('中间人/介绍人信息（必填）') }}</div>
+          <div class="referrer-fields__grid">
+            <el-form-item :label="$t('中间人姓名')" required>
+              <el-input v-model="form.referrer_name" maxlength="120" :placeholder="$t('请输入中间人姓名')" />
+            </el-form-item>
+            <el-form-item :label="$t('中间人联系方式')" required>
+              <el-input v-model="form.referrer_contact" maxlength="120" :placeholder="$t('请输入手机号或其他联系方式')" />
+            </el-form-item>
+            <el-form-item :label="$t('与客户关系')" required>
+              <el-select
+                v-model="form.referrer_relationship"
+                filterable
+                allow-create
+                default-first-option
+                clearable
+                style="width:100%"
+                :placeholder="$t('请选择或填写与客户关系')"
+              >
+                <el-option
+                  v-for="item in REFERRER_RELATIONSHIP_OPTIONS"
+                  :key="item"
+                  :label="$t(item)"
+                  :value="item"
+                />
+              </el-select>
+            </el-form-item>
+          </div>
+        </div>
         <el-form-item :label="$t('意向描述')">
           <el-input v-model="form.intent" type="textarea" :rows="3" maxlength="1000" show-word-limit />
         </el-form-item>
@@ -864,6 +911,9 @@ onMounted(async () => {
             <el-descriptions-item :label="$t('Telegram')">{{ detail.lead.telegram || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('WhatsApp')">{{ detail.lead.whatsapp || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('WeChat')">{{ detail.lead.wechat || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('中间人姓名')">{{ detail.lead.referrer_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('中间人联系方式')">{{ detail.lead.referrer_contact || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('与客户关系')">{{ detail.lead.referrer_relationship || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('意向描述')">{{ detail.lead.intent || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('资料完整度')">
               {{ detail.lead.completeness ?? '-' }}%
@@ -1048,6 +1098,17 @@ onMounted(async () => {
 .duplicate-lead-alert { margin-top: 6px; }
 .duplicate-group-title { font-weight: 600; margin: 4px 0 2px; }
 .duplicate-lead-item { font-size: 12px; line-height: 1.7; opacity: 0.9; }
+.referrer-privacy-alert { margin-bottom: 14px; }
+.referrer-privacy-alert :deep(.el-alert__title) { line-height: 1.6; font-weight: 600; }
+.referrer-fields {
+  margin: 4px 0 18px;
+  padding: 12px 14px 2px;
+  border: 1px solid var(--el-color-warning-light-5);
+  border-radius: 8px;
+  background: var(--el-color-warning-light-9);
+}
+.referrer-fields__title { margin-bottom: 10px; font-size: 14px; font-weight: 700; color: var(--el-color-warning-dark-2); }
+.referrer-fields__grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 12px; }
 
 /* 手机端自适应：页头按钮两列、筛选区两列、表格与跟进区按视口收缩 */
 @media (max-width: 768px) {
@@ -1082,6 +1143,8 @@ onMounted(async () => {
     margin-left: 0;
     min-height: 44px;
   }
+  .referrer-fields { padding: 10px 10px 0; }
+  .referrer-fields__grid { grid-template-columns: minmax(0, 1fr); }
   .leads-table { height: calc(100vh - 420px) !important; min-height: 320px; }
   .followup-row > .el-select,
   .followup-row > .el-date-editor { width: 100% !important; }

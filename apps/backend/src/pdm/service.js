@@ -832,14 +832,17 @@ async function createProduct(db, body, user) {
 
 async function updateProduct(db, id, body, user) {
   const before = await rawProduct(db, id);
-  const input = body || {};
+  // 已有服务的价格字段由销售定价模块统一维护；PDM 仅维护服务目录、简介、用途和 BOM。
+  const input = before.product_type === 'service'
+    ? salesPricing.omitServicePriceFields(body || {})
+    : (body || {});
   const nextType = input.product_type || before.product_type;
   assertNoMaterialPriceInput(input, nextType);
   assertNoProcurementAttributeInput(input);
   const actor = { id: user && user.id, name: user && user.name };
   // 套餐仅在模拟态可编辑；在售/作废仅允许管理员维护最低售价，避免改动已上架内容
   if (isPackage(before) && before.package_status !== 'draft') {
-    const changedKeys = Object.keys(body || {}).filter((key) => body[key] !== undefined);
+    const changedKeys = Object.keys(input || {}).filter((key) => input[key] !== undefined);
     const floorOnly = changedKeys.length > 0 && changedKeys.every((key) => key === 'min_sale_price');
     if (!floorOnly) conflict('package_not_editable');
     if (!isAdmin(user)) fail('package_edit_forbidden', 403);
@@ -848,7 +851,7 @@ async function updateProduct(db, id, body, user) {
     // 上架审批期间锁定套餐，避免审批内容与提交内容不一致
     await assertNoPendingPublish(db, id);
   }
-  const payload = buildPayload(body, { partial: true });
+  const payload = buildPayload(input, { partial: true });
   // 非物料类型不保存物料分类标签
   if (before.product_type !== 'material') delete payload.material_tag;
   // 最低限价按产品类型区分：服务类只保留最低服务价，其余只保留最低售价
@@ -865,24 +868,18 @@ async function updateProduct(db, id, body, user) {
       delete payload[field];
     }
   } else if (before.product_type === 'service') {
-    for (const field of ['product_type', 'category', 'cost_price', 'gross_margin']) delete payload[field];
+    for (const field of [
+      'product_type',
+      'category',
+      'cost_price',
+      'gross_margin',
+      ...salesPricing.SERVICE_PRICE_FIELDS,
+    ]) delete payload[field];
     payload.unit = '';
     const nextDescription = Object.prototype.hasOwnProperty.call(payload, 'service_description')
       ? payload.service_description
       : before.service_description;
     if (!nextDescription || !String(nextDescription).trim()) badRequest('service_description_required');
-    const mode = payload.service_pricing_mode || before.service_pricing_mode || 'fixed';
-    payload.service_pricing_mode = mode;
-    if (mode === 'ratio') {
-      payload.sale_price = 0;
-    } else if (payload.sale_price !== undefined) {
-      if (Number(payload.sale_price) < 0) badRequest('invalid_sale_price');
-      payload.sale_price = roundMoney(payload.sale_price);
-    } else {
-      payload.sale_price = roundMoney(before.sale_price || 0);
-    }
-    payload.cost_price = 0;
-    payload.gross_margin = 0;
   } else if (before.product_type === 'material') {
     // 产品管理不维护任何价格字段：成本价由采购管理维护，销售价由销售管理核算
     for (const field of MATERIAL_PRICE_FIELDS) delete payload[field];
@@ -2272,5 +2269,5 @@ module.exports = {
   requestPublish, reviewPublishRequest, setPackageStatus,
   listServicePackages, getServicePackage, createServicePackage,
   updateServicePackage, deleteServicePackage,
-  previewPackage, resolveProposalLines,
+  previewPackage, resolveProposalLines, recalcParentsForComponent,
 };

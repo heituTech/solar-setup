@@ -12,6 +12,33 @@ test('normalizePricingTarget defaults to product and recognizes service', () => 
   assert.equal(pricing.normalizePricingTarget('other'), 'product');
 });
 
+test('service price fields have one canonical list and PDM input sanitizer strips them', () => {
+  assert.deepEqual([...pricing.SERVICE_PRICE_FIELDS], [
+    'sale_price',
+    'service_pricing_mode',
+    'service_ratio_module',
+    'service_ratio_inverter',
+    'service_ratio_battery',
+    'min_service_price',
+  ]);
+  const cleaned = pricing.omitServicePriceFields({
+    name: 'Installation Service',
+    service_description: 'Install',
+    sale_price: 999,
+    service_pricing_mode: 'ratio',
+    service_ratio_module: 12,
+    service_ratio_inverter: 3,
+    service_ratio_battery: 4,
+    min_service_price: 50,
+    service_retail_enabled: true,
+  });
+  assert.deepEqual(cleaned, {
+    name: 'Installation Service',
+    service_description: 'Install',
+    service_retail_enabled: true,
+  });
+});
+
 test('parseServicePricingBody parses fixed price and falls back to existing ratios', () => {
   const result = pricing.parseServicePricingBody(
     { service_pricing_mode: 'fixed', sale_price: '12.345' },

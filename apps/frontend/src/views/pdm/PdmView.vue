@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Close } from '@element-plus/icons-vue';
 import { get, post, patch, put, del } from '@/api/client';
@@ -17,6 +18,7 @@ import ProductPicker from '@/components/ProductPicker.vue';
 import SelectPopupButton from '@/components/SelectPopupButton.vue';
 
 const auth = useAuthStore();
+const router = useRouter();
 // 产品主数据维护仅系统管理员；店长/店员只读查看，且接口层已对非管理员隐藏成本
 const canMaintain = computed(() => auth.role === 'admin');
 // 套餐：门店角色可自建模拟套餐（仅本人可见），上架需店长审批
@@ -236,6 +238,15 @@ async function openProductEdit(row) {
   productDialog.value = true;
   await loadCategoryTemplate(productForm.value.category);
   specForm.value = buildSpecForm(specFields.value, detail);
+}
+
+function goServicePricing() {
+  const productId = productEditingId.value;
+  productDialog.value = false;
+  router.push({
+    path: '/sales/product-pricing',
+    query: { target: 'service', ...(productId ? { product_id: productId } : {}) },
+  });
 }
 
 async function saveProduct() {
@@ -1536,36 +1547,63 @@ onMounted(loadOptions);
             <el-checkbox v-model="productForm.service_package_enabled">{{ $t('套餐服务') }}</el-checkbox>
             <div class="muted" style="width:100%">{{ $t('勾选“可零售服务”后可在门店销售选择；勾选“套餐服务”后可在套餐定制中选择') }}</div>
           </el-form-item>
-          <el-form-item :label="$t('定价方式')" required>
-            <el-radio-group v-model="productForm.service_pricing_mode">
-              <el-radio value="fixed">{{ $t('固定价格') }}</el-radio>
-              <el-radio value="ratio">{{ $t('按比例计算') }}</el-radio>
-            </el-radio-group>
-          </el-form-item>
-          <el-form-item v-if="productForm.service_pricing_mode === 'fixed'" :label="$t('固定价格')">
-            <el-input-number v-model="productForm.sale_price" :min="0" :precision="2" style="width:220px" />
-          </el-form-item>
-          <template v-else>
-            <el-form-item :label="$t('光伏板价格比例')">
-              <el-input-number v-model="productForm.service_ratio_module" :min="0" :max="100" :precision="2" style="width:180px" />
-              <span class="muted" style="margin-left:8px">%</span>
-            </el-form-item>
-            <el-form-item :label="$t('逆变器价格比例')">
-              <el-input-number v-model="productForm.service_ratio_inverter" :min="0" :max="100" :precision="2" style="width:180px" />
-              <span class="muted" style="margin-left:8px">%</span>
-            </el-form-item>
-            <el-form-item :label="$t('电池价格比例')">
-              <el-input-number v-model="productForm.service_ratio_battery" :min="0" :max="100" :precision="2" style="width:180px" />
-              <span class="muted" style="margin-left:8px">%</span>
-            </el-form-item>
-            <div class="muted" style="margin:0 0 12px 120px">
-              {{ $t('服务项售价 = 套餐内光伏板金额 × 光伏板比例 + 套餐内逆变器金额 × 逆变器比例 + 套餐内电池金额 × 电池比例') }}
+          <el-form-item v-if="productEditingId" :label="$t('当前定价')">
+            <div class="service-pricing-readonly">
+              <div class="service-pricing-readonly__line">
+                <el-tag :type="productForm.service_pricing_mode === 'ratio' ? 'warning' : 'success'" size="small">
+                  {{ productForm.service_pricing_mode === 'ratio' ? $t('按比例计算') : $t('固定价格') }}
+                </el-tag>
+                <b v-if="productForm.service_pricing_mode === 'fixed'">{{ money(productForm.sale_price) }}</b>
+              </div>
+              <div v-if="productForm.service_pricing_mode === 'ratio'" class="service-pricing-readonly__ratios">
+                <span>{{ $t('光伏板') }} {{ Number(productForm.service_ratio_module || 0) }}%</span>
+                <span>{{ $t('逆变器') }} {{ Number(productForm.service_ratio_inverter || 0) }}%</span>
+                <span>{{ $t('电池') }} {{ Number(productForm.service_ratio_battery || 0) }}%</span>
+              </div>
+              <div class="muted">
+                {{ $t('最低服务价') }}：{{ productForm.min_service_price === null || productForm.min_service_price === undefined || productForm.min_service_price === '' ? '-' : money(productForm.min_service_price) }}
+              </div>
+              <div class="muted service-pricing-readonly__tip">
+                {{ $t('服务价格已统一由「销售管理 - 销售定价」维护，避免两个入口重复修改导致口径不一致。') }}
+              </div>
+              <el-button type="primary" plain size="small" @click="goServicePricing">
+                {{ $t('前往销售定价配置') }}
+              </el-button>
             </div>
-          </template>
-          <el-form-item :label="$t('最低服务价')">
-            <el-input-number v-model="productForm.min_service_price" :min="0" :precision="2" :value-on-clear="null" style="width:220px" />
-            <span class="muted" style="margin-left:8px">{{ $t('促销后金额不得低于该价格，留空表示不限制') }}</span>
           </el-form-item>
+
+          <template v-else>
+            <el-form-item :label="$t('定价方式')" required>
+              <el-radio-group v-model="productForm.service_pricing_mode">
+                <el-radio value="fixed">{{ $t('固定价格') }}</el-radio>
+                <el-radio value="ratio">{{ $t('按比例计算') }}</el-radio>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item v-if="productForm.service_pricing_mode === 'fixed'" :label="$t('固定价格')">
+              <el-input-number v-model="productForm.sale_price" :min="0" :precision="2" style="width:220px" />
+            </el-form-item>
+            <template v-else>
+              <el-form-item :label="$t('光伏板价格比例')">
+                <el-input-number v-model="productForm.service_ratio_module" :min="0" :max="100" :precision="2" style="width:180px" />
+                <span class="muted" style="margin-left:8px">%</span>
+              </el-form-item>
+              <el-form-item :label="$t('逆变器价格比例')">
+                <el-input-number v-model="productForm.service_ratio_inverter" :min="0" :max="100" :precision="2" style="width:180px" />
+                <span class="muted" style="margin-left:8px">%</span>
+              </el-form-item>
+              <el-form-item :label="$t('电池价格比例')">
+                <el-input-number v-model="productForm.service_ratio_battery" :min="0" :max="100" :precision="2" style="width:180px" />
+                <span class="muted" style="margin-left:8px">%</span>
+              </el-form-item>
+              <div class="muted" style="margin:0 0 12px 120px">
+                {{ $t('服务项售价 = 套餐内光伏板金额 × 光伏板比例 + 套餐内逆变器金额 × 逆变器比例 + 套餐内电池金额 × 电池比例') }}
+              </div>
+            </template>
+            <el-form-item :label="$t('最低服务价')">
+              <el-input-number v-model="productForm.min_service_price" :min="0" :precision="2" :value-on-clear="null" style="width:220px" />
+              <span class="muted" style="margin-left:8px">{{ $t('促销后金额不得低于该价格，留空表示不限制') }}</span>
+            </el-form-item>
+          </template>
         </template>
 
         <template v-else>
@@ -1906,6 +1944,34 @@ onMounted(loadOptions);
 .delete-blocked-intro { margin-bottom: 10px; color: #606266; font-size: 13px; }
 .delete-blocked-item { padding: 10px 12px; margin-bottom: 8px; border-radius: 6px; background: var(--el-fill-color-light); font-size: 13px; line-height: 1.7; }
 .delete-blocked-item b { color: #303133; }
+.service-pricing-readonly {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-fill-color-lighter);
+}
+.service-pricing-readonly__line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.service-pricing-readonly__ratios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+}
+.service-pricing-readonly__tip {
+  line-height: 1.55;
+  max-width: 460px;
+}
 
 @media (max-width: 768px) {
   .picker-filters { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); }

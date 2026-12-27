@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { get, put } from '@/api/client';
 import { money } from '@/utils/format';
@@ -7,8 +8,9 @@ import { MATERIAL_TAGS } from '@/utils/materialCategory';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
 
+const route = useRoute();
 const tableRef = ref(null);
-const pricingTarget = ref('product');
+const pricingTarget = ref(route.query.target === 'service' ? 'service' : 'product');
 // 与产品主数据页面一致的筛选维度：关键字 / 分类 / 分类标签 / 在售状态（停用产品不展示）
 const filters = reactive({
   keyword: '',
@@ -57,9 +59,23 @@ async function loadOptions() {
     options.value = { product_categories: [] };
   }
 }
+async function openServiceFromRouteQuery() {
+  if (route.query.target !== 'service') return;
+  const productId = Number(route.query.product_id);
+  if (!Number.isInteger(productId) || productId < 1) return;
+  try {
+    const row = await get(`/sales/product-pricing/${productId}`);
+    pricingTarget.value = 'service';
+    openConfig(row);
+  } catch (error) {
+    ElMessage.error(error.message || t('加载失败'));
+  }
+}
+
 onMounted(() => {
   window.addEventListener('resize', handleViewportResize, { passive: true });
   loadOptions();
+  openServiceFromRouteQuery();
 });
 onBeforeUnmount(() => window.removeEventListener('resize', handleViewportResize));
 

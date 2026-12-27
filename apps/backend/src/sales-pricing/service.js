@@ -8,6 +8,15 @@ const DEFAULT_MARGIN_RATE = 30;
 const MARGIN_MODES = ['rate', 'amount'];
 const PRICING_TARGETS = ['product', 'service'];
 const SERVICE_PRICING_MODES = ['fixed', 'ratio'];
+// 服务价格字段的唯一写入入口为销售定价；PDM 更新已有服务目录时必须剥离这些字段。
+const SERVICE_PRICE_FIELDS = Object.freeze([
+  'sale_price',
+  'service_pricing_mode',
+  'service_ratio_module',
+  'service_ratio_inverter',
+  'service_ratio_battery',
+  'min_service_price',
+]);
 
 function roundMoney(value) {
   const num = Number(value);
@@ -47,6 +56,12 @@ function normalizeOptionalMoney(value) {
   const num = Number(value);
   if (!Number.isFinite(num) || num < 0) badRequest('invalid_service_price');
   return roundMoney(num);
+}
+
+function omitServicePriceFields(input = {}) {
+  const cleaned = { ...input };
+  for (const field of SERVICE_PRICE_FIELDS) delete cleaned[field];
+  return cleaned;
 }
 
 /** 销售价核算：毛利率模式 cost/(1-rate)；固定毛利额模式 cost+amount。 */
@@ -536,6 +551,12 @@ async function updateServicePricingWithConn(conn, product, body = {}, user = {})
      WHERE product_id = ?`,
     [config.sale_price, user.id || null, user.name || null, id]
   );
+  // 复用 PDM 已有的父级组合/服务包/套餐重算，保证从销售定价改比例或固定价后上层汇总同步。
+  // 运行时懒引用可避免 pdm/service ↔ sales-pricing/service 在模块加载期形成循环依赖。
+  const pdm = require('../pdm/service');
+  if (typeof pdm.recalcParentsForComponent === 'function') {
+    await pdm.recalcParentsForComponent(conn, id);
+  }
   await record(conn, {
     module: 'sales-pricing',
     entity: 'service_pricing',
@@ -611,10 +632,12 @@ module.exports = {
   MARGIN_MODES,
   PRICING_TARGETS,
   SERVICE_PRICING_MODES,
+  SERVICE_PRICE_FIELDS,
   roundMoney,
   normalizeRate,
   normalizePricingTarget,
   normalizeServiceMode,
+  omitServicePriceFields,
   calculateSalePrice,
   deriveGrossMargin,
   mapPricingRow,

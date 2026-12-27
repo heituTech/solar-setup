@@ -1,6 +1,10 @@
 // 产品数据（PDM / 套餐）页面词条
 export default {
   产品管理: 'Product Management',
+  当前定价: 'Current Pricing',
+  前往销售定价配置: 'Go to Sales Pricing',
+  '服务价格已统一由「销售管理 - 销售定价」维护，避免两个入口重复修改导致口径不一致。':
+    'Service prices are now maintained centrally under Sales Management - Sales Pricing to prevent inconsistent changes from two entries.',
   '产品主数据（PDM）': 'Product Master Data (PDM)',
   产品主数据: 'Product Master Data',
   产品参数: 'Product Parameters',

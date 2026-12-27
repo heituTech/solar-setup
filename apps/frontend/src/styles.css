@@ -323,3 +323,29 @@ td.col-actions .el-button { flex-shrink: 0; white-space: nowrap; vertical-align:
 .el-button > span { white-space: nowrap; }
 .el-descriptions__label { white-space: nowrap; }
 .el-form-item__label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 手机端：表单/描述列表的长标签（含英文、高棉语）必须换行完整显示，
+   覆盖上方全局单行省略规则，避免「提成规则」等弹窗标签在窄屏被截断 */
+@media (max-width: 768px) {
+  .el-form-item__label,
+  .el-form-item--label-top .el-form-item__label,
+  .el-form-item--label-right .el-form-item__label,
+  .el-form-item--label-left .el-form-item__label {
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    max-height: none;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.45;
+    word-break: break-word;
+    overflow-wrap: break-word;
+  }
+  .el-descriptions__label,
+  .el-descriptions__content {
+    white-space: normal;
+    word-break: break-word;
+    overflow-wrap: break-word;
+  }
+}

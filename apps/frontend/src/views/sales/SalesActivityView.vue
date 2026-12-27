@@ -234,12 +234,17 @@ function statusTextOf(type, item) {
   return map?.[item.status] ? t(map[item.status]) : item.status;
 }
 
-/** 末端大卡片的两行内容：主标题 + 副标题（日期/单号/状态） */
+/** 末端大卡片的两行内容：主标题 + 副标题（日期/单号/状态/介绍人） */
 function leafCard(type, item) {
   if (type === 'lead') {
     const date = fmtDate(item.created_at);
     const title = item.name || item.lead_no || `#${item.id}`;
-    const sub = [date, item.lead_no, statusTextOf('lead', item)].filter(Boolean).join(' · ');
+    const subParts = [date, item.lead_no, statusTextOf('lead', item)];
+    // 看板卡片统一展示介绍人姓名；介绍人仅作为外部引荐来源，与标题同名（仅介绍人线索）时不重复
+    if (item.referrer_name && item.referrer_name !== item.name) {
+      subParts.push(`${t('介绍人')} ${item.referrer_name}`);
+    }
+    const sub = subParts.filter(Boolean).join(' · ');
     return { title, sub };
   }
   if (type === 'prospect') {
@@ -1510,8 +1515,13 @@ onBeforeUnmount(() => {
             <el-descriptions-item label="WhatsApp">{{ leadDetail.lead.whatsapp || '-' }}</el-descriptions-item>
             <el-descriptions-item label="WeChat">{{ leadDetail.lead.wechat || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('门店')">{{ leadDetail.lead.store_name || '-' }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('负责人')">{{ leadDetail.lead.owner_user_name || $t('未分配') }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('线索提供人')">{{ leadDetail.lead.provider_user_name || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('线索负责人')">{{ leadDetail.lead.owner_user_name || $t('未分配') }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('介绍人')">
+              <template v-if="leadDetail.lead.referrer_name">
+                {{ leadDetail.lead.referrer_name }}<span v-if="leadDetail.lead.referrer_relationship">（{{ leadDetail.lead.referrer_relationship }}）</span><span v-if="leadDetail.lead.referrer_contact"> · {{ leadDetail.lead.referrer_contact }}</span>
+              </template>
+              <template v-else>-</template>
+            </el-descriptions-item>
             <el-descriptions-item :label="$t('来源')">{{ leadDetail.lead.source || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('创建时间')">{{ fmtDateTime(leadDetail.lead.created_at) || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('意向描述')">{{ leadDetail.lead.intent || '-' }}</el-descriptions-item>

@@ -698,6 +698,9 @@ export default {
   // 线索双角色与成交提成
   线索提供人: 'Lead Provider',
   跟进负责人: 'Follow-up Owner',
+  线索负责人: 'Lead Owner',
+  介绍人: 'Referrer',
+  '不选择负责人时，线索将进入门店认领池，状态为未分配': 'If no owner is selected, the lead enters the store claim pool with status Unassigned',
   请至少变更一个角色: 'Change at least one role',
   移交成功: 'Transferred successfully',
   移交: 'Transfer',

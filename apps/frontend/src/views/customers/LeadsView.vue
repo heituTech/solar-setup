@@ -12,7 +12,7 @@ import { QUIZ_ITEMS } from '@/constants/quiz';
 const auth = useAuthStore();
 const tableRef = ref(null);
 const filters = reactive({
-  keyword: '', status: '', owner_user_id: '', provider_user_id: '', claim_stage: '', source: '', unassigned: false,
+  keyword: '', status: '', owner_user_id: '', claim_stage: '', source: '', unassigned: false,
   convertible: false,
 });
 const owners = ref([]);
@@ -45,7 +45,7 @@ const claimStageType = (row) => ({ manager: 'warning', clerk: 'info', claimed: '
 
 const dialog = ref(false);
 const editingId = ref(null);
-// 打开编辑弹窗时该线索是否仍无负责人：决定弹窗内是否展示「跟进负责人（分配）」。
+// 打开编辑弹窗时该线索是否仍无负责人：决定弹窗内是否展示「线索负责人（分配）」。
 // 必须用独立标记，不能用 !form.owner_user_id 做 v-if，否则选中负责人的瞬间整个下拉项会被卸载。
 const ownerAssignable = ref(false);
 const saving = ref(false);
@@ -218,7 +218,6 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size, keyword: filters.keyword });
   if (filters.status) params.set('status', filters.status);
   if (filters.owner_user_id) params.set('owner_user_id', filters.owner_user_id);
-  if (filters.provider_user_id) params.set('provider_user_id', filters.provider_user_id);
   if (filters.claim_stage) params.set('claim_stage', filters.claim_stage);
   if (filters.source) params.set('source', filters.source);
   if (filters.unassigned) params.set('unassigned', '1');
@@ -260,7 +259,6 @@ function resetForm(row) {
     store_id: row?.store_id || (auth.isAdmin ? null : auth.user?.store_id || null),
     source: row?.source || 'store_visit',
     owner_user_id: row?.owner_user_id ?? null,
-    provider_user_id: row?.provider_user_id ?? (auth.role === 'store_clerk' ? auth.user?.id : null),
     remark: row?.remark || '',
   };
   matchedCustomer.value = row?.customer_id
@@ -327,7 +325,6 @@ function onCustomerInput(value) {
 function onStoreChange() {
   // 管理员更换门店后原负责人失效，线索回到新门店的店员认领池
   form.value.owner_user_id = null;
-  form.value.provider_user_id = null;
 }
 
 function onContactTypeChange(type) {
@@ -363,10 +360,15 @@ function openEdit(row) {
   dialog.value = true;
 }
 
-/** 分配下拉选中负责人后联动状态：仍停留在分配前口径（新建/未分配/空）时自动转为「已分配」。 */
+/** 分配下拉选中/清空负责人后联动状态：选中且状态仍为分配前口径时自动转为「已分配」；
+ *  清空（仅可能发生在自动联动为已分配后）回到「未分配」，避免出现无负责人但状态已分配的矛盾。 */
 function onOwnerAssignChange(value) {
-  if (value && ['', 'new', 'unassigned'].includes(form.value.status)) {
-    form.value.status = 'assigned';
+  if (value) {
+    if (['', 'new', 'unassigned'].includes(form.value.status)) {
+      form.value.status = 'assigned';
+    }
+  } else if (form.value.status === 'assigned') {
+    form.value.status = 'unassigned';
   }
 }
 
@@ -429,7 +431,8 @@ async function save() {
         delete payload.sync_customer_profile;
       }
     }
-    if (editingId.value || !payload.provider_user_id) delete payload.provider_user_id;
+    // 线索提供人字段已下线：不再由前端提交 provider_user_id，后端默认记为创建人
+    delete payload.provider_user_id;
     if (editingId.value) delete payload.sync_customer_profile;
     if (editingId.value) await patch(`/project/leads/${editingId.value}`, payload);
     else await post('/project/leads', payload);
@@ -701,11 +704,7 @@ onMounted(async () => {
         <el-option v-for="item in SOURCE_OPTIONS" :key="item.value" :value="item.value" :label="$t(item.label)" />
       </el-select>
       <el-select v-model="filters.owner_user_id" clearable filterable style="width:160px"
-        :placeholder="$t('跟进负责人')" @change="load">
-        <el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="owner.name" />
-      </el-select>
-      <el-select v-model="filters.provider_user_id" clearable filterable style="width:160px"
-        :placeholder="$t('线索提供人')" @change="load">
+        :placeholder="$t('线索负责人')" @change="load">
         <el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="owner.name" />
       </el-select>
       <el-checkbox v-model="filters.unassigned" @change="load">{{ $t('仅看待认领') }}</el-checkbox>
@@ -760,10 +759,18 @@ onMounted(async () => {
       <el-table-column :label="$t('来源')" width="110">
         <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
       </el-table-column>
-      <el-table-column prop="provider_user_name" :label="$t('线索提供人')" width="140" sortable="custom">
-        <template #default="{ row }">{{ row.provider_user_name || '-' }}</template>
+      <el-table-column :label="$t('介绍人')" width="175">
+        <template #default="{ row }">
+          <div v-if="row.referrer_name" class="referrer-cell">
+            <span class="referrer-cell__name">{{ row.referrer_name }}</span>
+            <span class="referrer-cell__meta">
+              {{ [row.referrer_relationship, row.referrer_contact].filter(Boolean).join(' · ') || '-' }}
+            </span>
+          </div>
+          <span v-else class="muted">-</span>
+        </template>
       </el-table-column>
-      <el-table-column :label="$t('跟进负责人')" width="150" sortable="custom" prop="owner_user_name">
+      <el-table-column :label="$t('线索负责人')" width="150" sortable="custom" prop="owner_user_name">
         <template #default="{ row }">
           <el-tag v-if="!row.owner_user_id" size="small" type="danger">{{ $t('待认领') }}</el-tag>
           <span v-else>{{ row.owner_user_name || '-' }}</span>
@@ -959,14 +966,10 @@ onMounted(async () => {
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="!editingId && auth.role !== 'store_clerk'" :label="$t('线索提供人')">
-          <el-select v-model="form.provider_user_id" filterable clearable style="width:100%"
-            :placeholder="$t('不选择则默认为创建人')">
-            <el-option v-for="owner in ownersForStore(form.store_id)" :key="owner.id" :value="owner.id"
-              :label="owner.store_name ? `${owner.name}（${owner.store_name}）` : owner.name" />
-          </el-select>
-        </el-form-item>
-        <el-form-item v-if="editingId && ownerAssignable && auth.role !== 'store_clerk'" :label="$t('跟进负责人')">
+        <el-form-item
+          v-if="auth.role !== 'store_clerk' && (!editingId || ownerAssignable)"
+          :label="$t('线索负责人')"
+        >
           <el-select
             v-model="form.owner_user_id"
             filterable clearable style="width:100%"
@@ -980,6 +983,9 @@ onMounted(async () => {
               :label="owner.store_name ? `${owner.name}（${owner.store_name}）` : owner.name"
             />
           </el-select>
+          <div v-if="!editingId" class="muted form-field-hint">
+            {{ $t('不选择负责人时，线索将进入门店认领池，状态为未分配') }}
+          </div>
         </el-form-item>
         <el-form-item :label="$t('备注')">
           <el-input v-model="form.remark" type="textarea" :rows="2" maxlength="500" />
@@ -1021,8 +1027,7 @@ onMounted(async () => {
               <el-tag size="small" :type="claimStageType(detail.lead)">{{ claimStageLabel(detail.lead) }}</el-tag>
             </el-descriptions-item>
             <el-descriptions-item :label="$t('来源')">{{ sourceLabel(detail.lead.source) }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('线索提供人')">{{ detail.lead.provider_user_name || '-' }}</el-descriptions-item>
-            <el-descriptions-item :label="$t('跟进负责人')">{{ detail.lead.owner_user_name || $t('待认领') }}</el-descriptions-item>
+            <el-descriptions-item :label="$t('线索负责人')">{{ detail.lead.owner_user_name || $t('待认领') }}</el-descriptions-item>
             <el-descriptions-item :label="$t('认领人')">{{ detail.lead.claimed_by_name || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('认领时间')">{{ detail.lead.claimed_at || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('门店')">{{ detail.lead.store_name || '-' }}</el-descriptions-item>
@@ -1249,4 +1254,13 @@ onMounted(async () => {
   .transfer-dialog-footer { display: flex; gap: 8px; }
   .transfer-dialog-footer .el-button { flex: 1; margin-left: 0; min-height: 42px; }
 }
+
+/* 列表「介绍人」双行单元格：姓名 + 关系·联系方式（超长省略，完整内容见详情） */
+.referrer-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.referrer-cell__name { font-weight: 600; color: #303133; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.referrer-cell__meta {
+  font-size: 12px; color: #909399; line-height: 1.4;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.form-field-hint { font-size: 12px; line-height: 1.5; margin-top: 4px; }
 </style>

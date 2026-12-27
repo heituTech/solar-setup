@@ -27,7 +27,7 @@ const {
 
 const RULE = { rule_month: '2026-12', owner_commission_rate: 2.1, lead_commission_rate: 0.4 };
 const OWNER = { id: 7, prospect_no: 'PR000007', owner_user_id: 11, owner_user_name: '店长A' };
-const LEAD = { id: 70, provider_user_id: 22, provider_user_name: '销售B' };
+const LEAD = { id: 70, owner_user_id: 22, owner_user_name: '销售B' };
 
 function order(overrides) {
   return {

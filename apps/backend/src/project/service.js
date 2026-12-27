@@ -1364,20 +1364,29 @@ async function createLead(db, payload, user) {
   return withTransaction(db, async (conn) => {
     const storeId = await resolveLeadStore(conn, payload.store_id, user);
     if (!storeId) badRequest('store_required');
-    // 默认线索提供人为创建人；店员不能代他人登记贡献，店长/管理员可指定本店提供人
-    let provider = { id: user.id, name: user.name };
-    if (payload.provider_user_id !== undefined
-      && Number(payload.provider_user_id) !== Number(user.id)) {
-      if (isClerk) fail('lead_provider_change_forbidden', 403);
-      provider = await resolveLeadProvider(conn, payload.provider_user_id, storeId);
-    }
+    // 2026-12-27 起线索不再由界面单独维护「提供人」：provider_user_id 始终默认记为创建人，
+    // 仅保留字段用于历史数据/通知受众兼容；线索提成主体统一为线索负责人（owner）或转化操作人。
+    const provider = { id: user.id, name: user.name };
     // 5 题全部作答后才根据总分自动输出线索质量分级
     const quizGrade = quiz && quiz.quiz_complete ? quizGradeOf(quiz.quiz_total) : null;
-    const claimStage = isClerk ? 'claimed' : (isAdmin(user) ? 'manager' : 'clerk');
+    let claimStage = isClerk ? 'claimed' : (isAdmin(user) ? 'manager' : 'clerk');
     const mode = isClerk ? 'self' : 'public';
-    const owner = isClerk ? { id: user.id, name: user.name } : null;
-    // 公共池线索为 unassigned，已有负责人则为 assigned
-    const status = requestedStatus || (owner ? 'assigned' : 'unassigned');
+    // 销售店员创建：负责人默认本人，线索直接已分配。
+    let owner = isClerk ? { id: user.id, name: user.name, store_id: user.store_id } : null;
+    // 店长/系统管理员创建时可直接指定线索负责人：指定后立即归属并进入已分配，
+    // 不再需要创建后再走一次「分配」编辑；未指定则维持门店认领池流程。
+    if (!isClerk && payload.owner_user_id !== undefined
+      && payload.owner_user_id !== null && payload.owner_user_id !== '') {
+      const assignedOwner = await resolveLeadOwner(conn, payload, user);
+      if (Number(assignedOwner.store_id) !== Number(storeId)) fail('store_forbidden', 403);
+      owner = { id: assignedOwner.id, name: assignedOwner.name, store_id: assignedOwner.store_id };
+      claimStage = 'claimed';
+    }
+    // 状态不变量：已有负责人时新建/未分配/空状态统一纠正为已分配；
+    // 显式选择的推进状态（已联系/已合格/不合格/流失）予以保留。
+    let status = requestedStatus;
+    if (owner && (!status || status === 'new' || status === 'unassigned')) status = 'assigned';
+    if (!status) status = owner ? 'assigned' : 'unassigned';
     if (status === 'qualified' && !owner) badRequest('lead_owner_required');
 
     // 客户资料唯一：优先按 customer_id 关联；未指定时按同门店手机号自动匹配已有客户并回填资料。
@@ -1626,13 +1635,17 @@ async function listLeads(db, query, user) {
   if (query.keyword) {
     const keyword = String(query.keyword);
     const like = `%${keyword}%`;
+    // 介绍人（外部引荐人）姓名/联系方式同样可检索，方便按介绍来源反查线索
     const phoneCond = phoneKeywordCondition('l.phone', keyword);
     if (phoneCond) {
-      where.push(`(l.lead_no LIKE ? OR l.contact_name LIKE ? OR l.phone LIKE ? OR l.intent LIKE ? OR ${phoneCond.sql})`);
-      params.push(like, like, like, like, ...phoneCond.params);
+      where.push(`(l.lead_no LIKE ? OR l.contact_name LIKE ? OR l.phone LIKE ? OR l.intent LIKE ?
+        OR l.referrer_name LIKE ? OR l.referrer_contact LIKE ?
+        OR ${phoneCond.sql})`);
+      params.push(like, like, like, like, like, like, ...phoneCond.params);
     } else {
-      where.push('(l.lead_no LIKE ? OR l.contact_name LIKE ? OR l.phone LIKE ? OR l.intent LIKE ?)');
-      params.push(like, like, like, like);
+      where.push(`(l.lead_no LIKE ? OR l.contact_name LIKE ? OR l.phone LIKE ? OR l.intent LIKE ?
+        OR l.referrer_name LIKE ? OR l.referrer_contact LIKE ?)`);
+      params.push(like, like, like, like, like, like);
     }
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';

@@ -7,7 +7,7 @@
  * 1. 一个商机聚合其全部关联订单（1 个项目订单 + N 个零售订单）；
  * 2. 有效金额：cancelled 订单整单排除；draft（未确认）不计提；
  *    已完成退款(customer_refunds.status='completed')按累计退款额冲减，全额退款计 0；
- * 3. 商机归属人(prospects.owner_user_id)与线索归属人(leads.provider_user_id)
+ * 3. 商机归属人(prospects.owner_user_id)与线索负责人(leads.owner_user_id)
  *    使用各自独立比例，基于同一有效合计分别计算，互不拆分、互不影响；
  *    线索必须已转化为商机（存在 prospects 行且 lead_id 非空）才有线索提成；
  * 4. 店长提成 = 门店当月已确认收款(receipts.status='confirmed')合计 × 店长比例。
@@ -63,7 +63,7 @@ function orderEffectiveAmount(order, refundedAmount) {
  *
  * @param {object} input
  * @param {object} input.prospect  { id, prospect_no, owner_user_id, owner_user_name }
- * @param {object|null} input.lead { id, provider_user_id, provider_user_name } 线索归属人（转化后有效）
+ * @param {object|null} input.lead { id, owner_user_id, owner_user_name } 线索负责人（转化后有效）
  * @param {Array}  input.orders    [{ order_id, order_no, order_kind, status, total_amount, refunded_amount }]
  * @param {object} input.rule      { rule_month, owner_commission_rate, lead_commission_rate, [rule_version] }
  * @returns {object} 可直接序列化入库的结果（含 order_lines / totals / owner / lead / calc_log）
@@ -142,9 +142,9 @@ function computeProspectSettlement(input = {}) {
     result: ownerAmount,
   });
 
-  // 第四步：线索归属人提成（独立计算；线索必须已转化为商机）
+  // 第四步：线索负责人提成（独立计算；线索必须已转化为商机）
   const leadId = lead && lead.id ? Number(lead.id) : (prospect.lead_id ? Number(prospect.lead_id) : null);
-  const leadUserId = lead && lead.provider_user_id ? Number(lead.provider_user_id) : null;
+  const leadUserId = lead && lead.owner_user_id ? Number(lead.owner_user_id) : null;
   // 结算对象本身就是 prospect；lead_id 非空即代表线索已转化（prospects.uk_prospects_lead 保证 1:1）
   const leadEligible = Boolean(leadId && leadUserId);
   const leadAmount = leadEligible ? round2(gross * leadRate / 100) : 0;
@@ -171,7 +171,7 @@ function computeProspectSettlement(input = {}) {
     lead: {
       lead_id: leadId,
       user_id: leadUserId,
-      user_name: lead && lead.provider_user_name ? lead.provider_user_name : null,
+      user_name: lead && lead.owner_user_name ? lead.owner_user_name : null,
       eligible: leadEligible,
       rate: leadRate,
       amount: leadAmount,

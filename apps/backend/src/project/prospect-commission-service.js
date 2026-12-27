@@ -210,10 +210,10 @@ async function removeOrderLink(db, linkId, user) {
 // 商机提成结算
 // ---------------------------------------------------------------------------
 
-/** 读取商机 + 线索归属人 + 全部关联订单（含已完成退款额）。 */
+/** 读取商机 + 线索负责人 + 全部关联订单（含已完成退款额）。 */
 async function loadProspectBasis(db, prospectId) {
   const [prospectRows] = await db.query(
-    `SELECT pr.*, l.id AS lead_row_id, l.provider_user_id, l.provider_user_name
+    `SELECT pr.*, l.id AS lead_row_id, l.owner_user_id, l.owner_user_name
      FROM prospects pr
      LEFT JOIN leads l ON l.id = pr.lead_id
      WHERE pr.id = ? LIMIT 1`,
@@ -227,8 +227,8 @@ async function loadProspectBasis(db, prospectId) {
   };
   const lead = row.lead_id ? {
     id: row.lead_row_id || row.lead_id,
-    provider_user_id: row.provider_user_id,
-    provider_user_name: row.provider_user_name,
+    owner_user_id: row.owner_user_id,
+    owner_user_name: row.owner_user_name,
   } : null;
 
   const [orders] = await db.query(

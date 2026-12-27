@@ -159,7 +159,7 @@ test('提成场景②：未绑商机的项目工单 → 创建人拿全部个人
   assert.equal(d.flags.unbound_project, true);
 });
 
-test('提成场景③：绑商机常规单 → 跟进人=owner，线索提成唯一归转化操作人（优先于 provider）', () => {
+test('提成场景③：绑商机常规单 → 跟进人=owner，线索提成唯一归转化操作人（优先于线索负责人）', () => {
   const d = rules.resolveCommissionParties({
     kind: 'project',
     order: { id: 3, created_by: clerk.id, total_amount: 10000 },
@@ -168,26 +168,26 @@ test('提成场景③：绑商机常规单 → 跟进人=owner，线索提成唯
       id: 100, owner_user_id: clerk2.id, owner_user_name: '赵销售',
       converter_user_id: clerk.id, converter_user_name: '李销售', lead_id: 9,
     },
-    lead: { id: 9, provider_user_id: clerk2.id, provider_user_name: '赵销售' },
+    lead: { id: 9, owner_user_id: clerk2.id, owner_user_name: '赵销售' },
     users, paidAmount: 10000,
   });
   assert.equal(d.mode, 'prospect_split');
   assert.deepEqual(d.owner, { id: clerk2.id, name: '赵销售' });
   assert.deepEqual(d.lead, { id: clerk.id, name: '李销售' });
-  assert.equal(d.flags.legacy_provider_fallback, false);
+  assert.equal(d.flags.lead_owner_fallback, false);
 });
 
-test('提成场景④：历史商机无转化人记录 → 保守回退线索提供人并打标', () => {
+test('提成场景④：历史商机无转化人记录 → 保守回退线索负责人并打标', () => {
   const d = rules.resolveCommissionParties({
     kind: 'project',
     order: { id: 4, created_by: clerk.id, total_amount: 1000 },
     project: { id: 52, created_by: clerk.id },
     prospect: { id: 101, owner_user_id: clerk2.id, owner_user_name: '赵销售', lead_id: 10 },
-    lead: { id: 10, provider_user_id: clerk.id, provider_user_name: '李销售' },
+    lead: { id: 10, owner_user_id: clerk.id, owner_user_name: '李销售' },
     users, paidAmount: 1000,
   });
   assert.deepEqual(d.lead, { id: clerk.id, name: '李销售' });
-  assert.equal(d.flags.legacy_provider_fallback, true);
+  assert.equal(d.flags.lead_owner_fallback, true);
 });
 
 test('提成场景⑤：转化操作人与跟进 owner 为同一人 → 不重复计发线索部分', () => {

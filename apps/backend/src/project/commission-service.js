@@ -219,7 +219,7 @@ async function settleOrderAfterPayment(conn, orderId, { actor = {}, trigger = 'r
   let lead = null;
   if (prospectId) {
     const [prospectRows] = await conn.query(
-      `SELECT p.*, l.id AS lead_row_id, l.provider_user_id, l.provider_user_name
+      `SELECT p.*, l.id AS lead_row_id, l.owner_user_id AS lead_owner_user_id, l.owner_user_name AS lead_owner_user_name
        FROM prospects p LEFT JOIN leads l ON l.id = p.lead_id
        WHERE p.id = ? LIMIT 1`,
       [prospectId]
@@ -229,8 +229,8 @@ async function settleOrderAfterPayment(conn, orderId, { actor = {}, trigger = 'r
       prospect = row;
       lead = row.lead_id ? {
         id: row.lead_row_id || row.lead_id,
-        provider_user_id: row.provider_user_id,
-        provider_user_name: row.provider_user_name,
+        owner_user_id: row.lead_owner_user_id,
+        owner_user_name: row.lead_owner_user_name,
       } : null;
     }
   }
@@ -238,7 +238,7 @@ async function settleOrderAfterPayment(conn, orderId, { actor = {}, trigger = 'r
   const userIds = [...new Set([
     order.created_by, project && project.created_by, project && project.sales_user_id,
     prospect && prospect.owner_user_id, prospect && prospect.converter_user_id,
-    lead && lead.provider_user_id,
+    lead && lead.owner_user_id,
   ].map(salesRules.toId).filter(Boolean))];
   const userMap = new Map();
   if (userIds.length) {

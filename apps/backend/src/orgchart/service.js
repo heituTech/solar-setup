@@ -306,7 +306,8 @@ async function kanbanOverview(db, user, query = {}) {
     || String(query.include_qualified_leads || '') === 'true';
   let leadSql = `SELECT l.id, l.lead_no, l.contact_name AS name, l.status,
                         l.owner_user_id, l.owner_user_name, l.store_id,
-                        l.created_at, l.customer_id, l.claim_stage
+                        l.created_at, l.customer_id, l.claim_stage,
+                        l.referrer_name, l.referrer_contact, l.referrer_relationship
                  FROM leads l
                  WHERE l.store_id IN (${placeholders})`;
   const leadParams = [...effectiveStoreIds];

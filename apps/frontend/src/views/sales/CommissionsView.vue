@@ -112,7 +112,6 @@ const ruleForm = reactive({
   rule_month: currentMonth,
   mode: 'split',
   commission_rate: 2.5,
-  provider_share_pct: 16,
   team_commission_rate: 1,
   owner_commission_rate: 2.1,
   lead_commission_rate: 0.4,
@@ -120,13 +119,14 @@ const ruleForm = reactive({
   can_edit: false,
 });
 
-// 拆分预览：个人提成总额按提供人占比拆分，跟进人拿剩余；同一人时全额领取
+// 拆分预览：个人提成总额按内部线索侧拆分系数（provider_share_pct，界面已下线该配置）
+// 计算线索归属人/商机归属人的等效百分比；同一人时全额领取
 const rulePreview = computed(() => {
   const total = Number(ruleForm.commission_rate) || 0;
-  const pct = Math.min(100, Math.max(0, Number(ruleForm.provider_share_pct) || 0));
-  const provider = Math.round(total * pct) / 100;
-  const owner = Math.round((total - provider) * 100) / 100;
-  return { provider, owner, team: Number(ruleForm.team_commission_rate) || 0 };
+  const pct = Math.min(100, Math.max(0, Number(rule.value?.provider_share_pct ?? 16) || 0));
+  const lead = Math.round(total * pct) / 100;
+  const owner = Math.round((total - lead) * 100) / 100;
+  return { lead, owner, team: Number(ruleForm.team_commission_rate) || 0 };
 });
 
 async function loadRule() {
@@ -142,7 +142,6 @@ async function loadRule() {
     Object.assign(ruleForm, {
       mode: 'split',
       commission_rate: Number(data.commission_rate ?? 2.5),
-      provider_share_pct: Number(data.provider_share_pct ?? 16),
       team_commission_rate: Number(data.team_commission_rate ?? 1),
       owner_commission_rate: Number(data.owner_commission_rate ?? 2.1),
       lead_commission_rate: Number(data.lead_commission_rate ?? 0.4),
@@ -173,7 +172,6 @@ async function saveRule() {
       rule_month: ruleForm.rule_month,
       mode: 'split',
       commission_rate: ruleForm.commission_rate,
-      provider_share_pct: ruleForm.provider_share_pct,
       team_commission_rate: ruleForm.team_commission_rate,
       owner_commission_rate: ruleForm.owner_commission_rate,
       lead_commission_rate: ruleForm.lead_commission_rate,
@@ -420,22 +418,22 @@ async function openDetail(row) {
       <el-table-column :label="$t('分配模式')" width="130">
         <template #default="{ row }"><el-tag size="small">{{ modeLabel(row.mode) }}</el-tag></template>
       </el-table-column>
-      <el-table-column :label="$t('线索提供人')" min-width="130">
+      <el-table-column :label="$t('线索归属人')" min-width="130">
         <template #default="{ row }">{{ row.provider_user_name || '-' }}</template>
       </el-table-column>
-      <el-table-column prop="provider_amount" :label="$t('提供人提成')" width="125" align="right" sortable="custom">
+      <el-table-column prop="provider_amount" :label="$t('线索提成')" width="125" align="right" sortable="custom">
         <template #default="{ row }">{{ row.provider_user_id ? fmt(row.provider_amount) : '-' }}</template>
       </el-table-column>
-      <el-table-column :label="$t('提供人当量')" width="115" align="right">
+      <el-table-column :label="$t('线索当量')" width="115" align="right">
         <template #default="{ row }">{{ row.provider_user_id ? fmtCredit(row.provider_credit) : '-' }}</template>
       </el-table-column>
-      <el-table-column :label="$t('跟进负责人')" min-width="130">
+      <el-table-column :label="$t('商机归属人')" min-width="130">
         <template #default="{ row }">{{ row.owner_user_name || '-' }}</template>
       </el-table-column>
-      <el-table-column prop="owner_amount" :label="$t('跟进人提成')" width="125" align="right" sortable="custom">
+      <el-table-column prop="owner_amount" :label="$t('商机提成')" width="125" align="right" sortable="custom">
         <template #default="{ row }">{{ fmt(row.owner_amount) }}</template>
       </el-table-column>
-      <el-table-column :label="$t('跟进人当量')" width="115" align="right">
+      <el-table-column :label="$t('商机当量')" width="115" align="right">
         <template #default="{ row }">{{ fmtCredit(row.owner_credit) }}</template>
       </el-table-column>
       <el-table-column prop="status" :label="$t('状态')" width="95" sortable="custom">
@@ -594,9 +592,6 @@ async function openDetail(row) {
             <el-form-item :label="$t('个人提成总额（%）')">
               <el-input-number v-model="ruleForm.commission_rate" :min="0" :max="100" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
             </el-form-item>
-            <el-form-item :label="$t('线索提供人占比（%）')">
-              <el-input-number v-model="ruleForm.provider_share_pct" :min="0" :max="100" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
-            </el-form-item>
             <el-form-item :label="$t('门店团队提成比例（%）')">
               <el-input-number v-model="ruleForm.team_commission_rate" :min="0" :max="100" :precision="2" :disabled="!ruleForm.can_edit" style="width:100%" />
             </el-form-item>
@@ -614,7 +609,7 @@ async function openDetail(row) {
           </div>
           <el-alert
             type="success" :closable="false"
-            :title="$t('拆分预览：线索提供人 {provider}%，跟进成交人 {owner}%；线索提供人与跟进人为同一人时全额领取 {total}%。团队提成 {team}% 需门店月度达成目标后由在职销售店员平分，店长成交不额外增加管理提成。', { provider: rulePreview.provider, owner: rulePreview.owner, total: Number(ruleForm.commission_rate).toFixed(2), team: rulePreview.team })"
+            :title="$t('拆分预览：线索归属人 {lead}%，商机归属人 {owner}%；两者为同一人时全额领取 {total}%。团队提成 {team}% 需门店月度达成目标后由在职销售店员平分，店长成交不额外增加管理提成。', { lead: rulePreview.lead, owner: rulePreview.owner, total: Number(ruleForm.commission_rate).toFixed(2), team: rulePreview.team })"
           />
           <div class="muted rule-hint">
             {{ $t('个人提成在下单确认时按订单营收计提，线索移交、分润、退单扣减与抢单仲裁规则统一适用；历史月份规则只读。') }}
@@ -632,21 +627,21 @@ async function openDetail(row) {
       <el-descriptions v-if="adjustTarget" :column="2" border size="small" style="margin:16px 0">
         <el-descriptions-item :label="$t('订单')">{{ adjustTarget.order_no }}</el-descriptions-item>
         <el-descriptions-item :label="$t('提成月份')">{{ adjustTarget.rule_month }}</el-descriptions-item>
-        <el-descriptions-item :label="$t('线索提供人')">{{ adjustTarget.provider_user_name || '-' }}</el-descriptions-item>
-        <el-descriptions-item :label="$t('跟进负责人')">{{ adjustTarget.owner_user_name || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('线索归属人')">{{ adjustTarget.provider_user_name || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('商机归属人')">{{ adjustTarget.owner_user_name || '-' }}</el-descriptions-item>
       </el-descriptions>
       <el-form label-position="top">
         <div class="form-row">
-          <el-form-item :label="$t('提供人提成')">
+          <el-form-item :label="$t('线索提成')">
             <el-input-number v-model="adjustForm.provider_amount" :min="0" :precision="2" style="width:100%" />
           </el-form-item>
-          <el-form-item :label="$t('跟进人提成')">
+          <el-form-item :label="$t('商机提成')">
             <el-input-number v-model="adjustForm.owner_amount" :min="0" :precision="2" style="width:100%" />
           </el-form-item>
-          <el-form-item :label="$t('提供人当量')">
+          <el-form-item :label="$t('线索当量')">
             <el-input-number v-model="adjustForm.provider_credit" :min="0" :precision="3" :step="0.1" style="width:100%" />
           </el-form-item>
-          <el-form-item :label="$t('跟进人当量')">
+          <el-form-item :label="$t('商机当量')">
             <el-input-number v-model="adjustForm.owner_credit" :min="0" :precision="3" :step="0.1" style="width:100%" />
           </el-form-item>
         </div>
@@ -665,16 +660,16 @@ async function openDetail(row) {
       <ScrollTable ref="historyTableRef" :loader="fetchHistory" height="55vh" size="small">
         <el-table-column prop="created_by_name" :label="$t('操作人')" width="110" />
         <el-table-column prop="reason" :label="$t('仲裁原因')" min-width="170" show-overflow-tooltip />
-        <el-table-column :label="$t('提供人提成')" width="140" align="right">
+        <el-table-column :label="$t('线索提成')" width="140" align="right">
           <template #default="{ row }">{{ fmt(row.before.provider_amount) }} → {{ fmt(row.after.provider_amount) }}</template>
         </el-table-column>
-        <el-table-column :label="$t('跟进人提成')" width="140" align="right">
+        <el-table-column :label="$t('商机提成')" width="140" align="right">
           <template #default="{ row }">{{ fmt(row.before.owner_amount) }} → {{ fmt(row.after.owner_amount) }}</template>
         </el-table-column>
-        <el-table-column :label="$t('提供人当量')" width="135" align="right">
+        <el-table-column :label="$t('线索当量')" width="135" align="right">
           <template #default="{ row }">{{ fmtCredit(row.before.provider_credit) }} → {{ fmtCredit(row.after.provider_credit) }}</template>
         </el-table-column>
-        <el-table-column :label="$t('跟进人当量')" width="135" align="right">
+        <el-table-column :label="$t('商机当量')" width="135" align="right">
           <template #default="{ row }">{{ fmtCredit(row.before.owner_credit) }} → {{ fmtCredit(row.after.owner_credit) }}</template>
         </el-table-column>
         <el-table-column prop="created_at" :label="$t('时间')" width="160" />

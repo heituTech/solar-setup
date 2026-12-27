@@ -222,7 +222,7 @@
               </div>
             </div>
             <div class="muted">
-              {{ $t('个人提成总额按订单营收 {personal}% 计提：线索提供人 {provider}% + 跟进成交人 {owner}%，同一人成交全额领取；门店团队提成 {team}% 需当月成交金额达成目标后由在职销售店员平分；线索移交、分润、退单扣减与抢单仲裁规则统一适用。', { personal: fmtRate(summary.commission?.personal_rate), provider: providerShareOf(summary.commission), owner: ownerShareOf(summary.commission), team: fmtRate(summary.commission?.team_rate) }) }}
+              {{ $t('个人提成总额按订单营收 {personal}% 计提：线索归属人 {provider}% + 商机归属人 {owner}%，同一人成交全额领取；门店团队提成 {team}% 需当月成交金额达成目标后由在职销售店员平分；线索移交、分润、退单扣减与抢单仲裁规则统一适用。', { personal: fmtRate(summary.commission?.personal_rate), provider: providerShareOf(summary.commission), owner: ownerShareOf(summary.commission), team: fmtRate(summary.commission?.team_rate) }) }}
             </div>
           </div>
 

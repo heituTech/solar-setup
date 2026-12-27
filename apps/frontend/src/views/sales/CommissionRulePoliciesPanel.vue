@@ -108,7 +108,6 @@ function emptyForm() {
     priority: 100,
     mode: 'split',
     commission_rate: 2.5,
-    provider_share_pct: 16,
     team_commission_rate: 1,
     owner_commission_rate: 2.1,
     lead_commission_rate: 0.4,
@@ -133,7 +132,6 @@ function openEdit(row) {
     priority: Number(row.priority ?? 100),
     mode: 'split',
     commission_rate: Number(row.commission_rate ?? 2.5),
-    provider_share_pct: Number(row.provider_share_pct ?? 16),
     team_commission_rate: Number(row.team_commission_rate ?? 1),
     owner_commission_rate: Number(row.owner_commission_rate ?? 2.1),
     lead_commission_rate: Number(row.lead_commission_rate ?? 0.4),
@@ -157,7 +155,6 @@ async function save() {
     priority: Number(form.priority) || 100,
     mode: 'split',
     commission_rate: Number(form.commission_rate) || 0,
-    provider_share_pct: Number(form.provider_share_pct) || 0,
     team_commission_rate: Number(form.team_commission_rate) || 0,
     owner_commission_rate: Number(form.owner_commission_rate) || 0,
     lead_commission_rate: Number(form.lead_commission_rate) || 0,
@@ -256,7 +253,7 @@ onMounted(load);
       <el-table-column :label="$t('优先级')" width="76" align="center" prop="priority" />
       <el-table-column :label="$t('提成比例')" min-width="210">
         <template #default="{ row }">
-          <div class="rate-line">{{ $t('订单总额') }} {{ Number(row.commission_rate ?? 0) }}% · {{ $t('提供人') }} {{ Number(row.provider_share_pct ?? 0) }}%</div>
+          <div class="rate-line">{{ $t('订单总额') }} {{ Number(row.commission_rate ?? 0) }}%</div>
           <div class="rate-line muted">
             {{ $t('商机') }} {{ Number(row.owner_commission_rate ?? 0) }}% ·
             {{ $t('线索') }} {{ Number(row.lead_commission_rate ?? 0) }}% ·
@@ -335,9 +332,6 @@ onMounted(load);
         </el-form-item>
         <el-form-item :label="$t('订单提成总额%')">
           <el-input-number v-model="form.commission_rate" :min="0" :max="100" :precision="2" />
-        </el-form-item>
-        <el-form-item :label="$t('线索提供人占比%')">
-          <el-input-number v-model="form.provider_share_pct" :min="0" :max="100" :precision="2" />
         </el-form-item>
         <el-form-item :label="$t('团队提成池%')">
           <el-input-number v-model="form.team_commission_rate" :min="0" :max="100" :precision="2" />

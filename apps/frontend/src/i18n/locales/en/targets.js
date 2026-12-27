@@ -96,8 +96,8 @@ export default {
   "未达标不发放": 'Target not achieved — not payable',
   "参与平分销售": 'Sales sharing the pool',
   "每人团队提成": 'Team commission per person',
-  "个人提成总额按订单营收 {personal}% 计提：线索提供人 {provider}% + 跟进成交人 {owner}%，同一人成交全额领取；门店团队提成 {team}% 需当月成交金额达成目标后由在职销售店员平分；线索移交、分润、退单扣减与抢单仲裁规则统一适用。":
-    'Total personal commission accrues at {personal}% of order revenue: {provider}% to the lead source and {owner}% to the follow-up closer; one person receives the full amount when both roles coincide. The store team pool is {team}%, split equally among active sales staff only after the monthly store amount target is achieved. Lead transfer, profit sharing, refund deductions and lead-claim arbitration rules apply consistently.',
+  "个人提成总额按订单营收 {personal}% 计提：线索归属人 {provider}% + 商机归属人 {owner}%，同一人成交全额领取；门店团队提成 {team}% 需当月成交金额达成目标后由在职销售店员平分；线索移交、分润、退单扣减与抢单仲裁规则统一适用。":
+    'Total personal commission accrues at {personal}% of order revenue: {provider}% to the lead owner and {owner}% to the prospect owner; one person receives the full amount when both roles coincide. The store team pool is {team}%, split equally among active sales staff only after the monthly store amount target is achieved. Lead transfer, profit sharing, refund deductions and lead-claim arbitration rules apply consistently.',
   "店员目标": 'Staff targets',
   '个人金额目标(USD)': 'Individual amount target (USD)',
   "团队提成": 'Team commission',

@@ -159,7 +159,7 @@ test('提成场景②：未绑商机的项目工单 → 创建人拿全部个人
   assert.equal(d.flags.unbound_project, true);
 });
 
-test('提成场景③：绑商机常规单 → 跟进人=owner，线索提成唯一归转化操作人（优先于线索负责人）', () => {
+test('提成场景③：绑商机常规单 → 商机归属人=prospect.owner，线索提成归线索归属人 lead.owner（转化操作人仅审计）', () => {
   const d = rules.resolveCommissionParties({
     kind: 'project',
     order: { id: 3, created_by: clerk.id, total_amount: 10000 },
@@ -168,16 +168,17 @@ test('提成场景③：绑商机常规单 → 跟进人=owner，线索提成唯
       id: 100, owner_user_id: clerk2.id, owner_user_name: '赵销售',
       converter_user_id: clerk.id, converter_user_name: '李销售', lead_id: 9,
     },
-    lead: { id: 9, owner_user_id: clerk2.id, owner_user_name: '赵销售' },
+    lead: { id: 9, owner_user_id: clerk.id, owner_user_name: '李销售' },
     users, paidAmount: 10000,
   });
   assert.equal(d.mode, 'prospect_split');
   assert.deepEqual(d.owner, { id: clerk2.id, name: '赵销售' });
   assert.deepEqual(d.lead, { id: clerk.id, name: '李销售' });
-  assert.equal(d.flags.lead_owner_fallback, false);
+  assert.equal(d.flags.lead_owner_present, true);
+  assert.equal(d.flags.converter_recorded, true);
 });
 
-test('提成场景④：历史商机无转化人记录 → 保守回退线索负责人并打标', () => {
+test('提成场景④：历史商机无转化人记录 → 线索提成仍归线索负责人', () => {
   const d = rules.resolveCommissionParties({
     kind: 'project',
     order: { id: 4, created_by: clerk.id, total_amount: 1000 },
@@ -187,10 +188,11 @@ test('提成场景④：历史商机无转化人记录 → 保守回退线索负
     users, paidAmount: 1000,
   });
   assert.deepEqual(d.lead, { id: clerk.id, name: '李销售' });
-  assert.equal(d.flags.lead_owner_fallback, true);
+  assert.equal(d.flags.lead_owner_present, true);
+  assert.equal(d.flags.converter_recorded, false);
 });
 
-test('提成场景⑤：转化操作人与跟进 owner 为同一人 → 不重复计发线索部分', () => {
+test('提成场景⑤：线索归属人与商机归属人为同一人 → 不重复计发线索部分', () => {
   const d = rules.resolveCommissionParties({
     kind: 'project',
     order: { id: 5, created_by: clerk.id, total_amount: 2000 },
@@ -199,7 +201,7 @@ test('提成场景⑤：转化操作人与跟进 owner 为同一人 → 不重�
       id: 102, owner_user_id: clerk.id, owner_user_name: '李销售',
       converter_user_id: clerk.id, converter_user_name: '李销售', lead_id: 11,
     },
-    lead: { id: 11, provider_user_id: clerk.id },
+    lead: { id: 11, owner_user_id: clerk.id, owner_user_name: '李销售' },
     users, paidAmount: 2000,
   });
   assert.equal(d.lead, null);
@@ -268,7 +270,7 @@ test('提成场景⑨：店长转化无 owner 线索（商机 owner 为空）且
   assert.equal(d.flags.manager_self_full_flow, true);
 });
 
-test('提成场景⑩：店长代转化但商机归属销售店员 → 不属于店长全程独立，不豁免', () => {
+test('提成场景⑩：店长代转化、线索与商机均归属同一销售店员 → 店长不取得线索提成，不豁免', () => {
   const d = rules.resolveCommissionParties({
     kind: 'project',
     order: { id: 10, created_by: manager.id, total_amount: 20000 },
@@ -277,13 +279,32 @@ test('提成场景⑩：店长代转化但商机归属销售店员 → 不属于
       id: 107, owner_user_id: clerk.id, owner_user_name: '李销售',
       converter_user_id: manager.id, converter_user_name: '王店长', lead_id: 16,
     },
-    lead: { id: 16, provider_user_id: clerk.id },
+    lead: { id: 16, owner_user_id: clerk.id, owner_user_name: '李销售' },
     users, paidAmount: 20000,
   });
   assert.equal(d.suppress_personal, undefined);
   assert.equal(d.flags.manager_self_full_flow, false);
   assert.deepEqual(d.owner, { id: clerk.id, name: '李销售' });
-  assert.deepEqual(d.lead, { id: manager.id, name: '王店长' });
+  // 线索归属人与商机归属人同为李销售 → 线索部分并入其全额，不单独计发
+  assert.equal(d.lead, null);
+});
+
+test('提成场景⑪：管理员/店长代转化但线索归属人与商机归属人不一致 → 线索提成归 lead.owner，而非转化操作人', () => {
+  const d = rules.resolveCommissionParties({
+    kind: 'project',
+    order: { id: 11, created_by: clerk2.id, total_amount: 20000 },
+    project: { id: 59, created_by: clerk2.id, sales_user_id: clerk2.id },
+    prospect: {
+      id: 108, owner_user_id: clerk2.id, owner_user_name: '赵销售',
+      converter_user_id: manager.id, converter_user_name: '王店长', lead_id: 17,
+    },
+    lead: { id: 17, owner_user_id: clerk.id, owner_user_name: '李销售' },
+    users, paidAmount: 20000,
+  });
+  assert.equal(d.suppress_personal, undefined);
+  assert.equal(d.flags.manager_self_full_flow, false);
+  assert.deepEqual(d.owner, { id: clerk2.id, name: '赵销售' });
+  assert.deepEqual(d.lead, { id: clerk.id, name: '李销售' });
 });
 
 // ---------------------------------------------------------------------------

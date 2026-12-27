@@ -8,8 +8,9 @@ const {
 const { isAdmin, storeFilter } = require('../common/scope');
 const salesRules = require('./sales-rules');
 
-// 默认规则：个人提成总额 2.5%，其中线索提供人 16%（=0.4%），跟进成交人 84%（=2.1%）；
-// 门店团队提成 1%，需月度成交金额达成目标后发放。占位与比例均支持管理员按月维护。
+// 默认规则：个人提成总额 2.5%，其中线索归属人 16%（=0.4%），商机归属人 84%（=2.1%，同一人全额领取）；
+// 门店团队提成 1%，需月度成交金额达成目标后发放。比例支持管理员按月维护。
+// 注：provider_share_pct 为 V1 线索侧拆分系数的内部列名（历史命名），界面已下线该配置项。
 const DEFAULT_RULE = {
   mode: 'split', commission_rate: 2.5, provider_share_pct: 16, fixed_reward: 0,
   team_commission_rate: 1,
@@ -619,13 +620,25 @@ async function putRule(db, payload, user) {
   const ruleMode = payload.mode === 'fixed' ? 'split' : payload.mode;
   if (!MODES.includes(ruleMode)) badRequest('invalid_commission_mode');
   const rate = Number(payload.commission_rate);
-  const pct = Number(payload.provider_share_pct);
+  // 「线索提供人占比」配置项已下线，界面不再提交 provider_share_pct：
+  // 保存其他规则时原样保留该门店月存量拆分比例（新规则取默认 16，等价线索侧 0.4%）；
+  // 旧客户端/脚本显式提交合法值时仍兼容采用。
+  let pct;
+  if (payload.provider_share_pct === undefined || payload.provider_share_pct === null || payload.provider_share_pct === '') {
+    const [existingShare] = await db.query(
+      'SELECT provider_share_pct FROM commission_rules WHERE store_id = ? AND rule_month = ? LIMIT 1',
+      [storeId, ruleMonth]
+    );
+    pct = existingShare.length ? Number(existingShare[0].provider_share_pct) : Number(DEFAULT_RULE.provider_share_pct);
+  } else {
+    pct = Number(payload.provider_share_pct);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) badRequest('invalid_provider_share');
+  }
   const teamRate = Number(payload.team_commission_rate ?? DEFAULT_RULE.team_commission_rate);
   const ownerRate = Number(payload.owner_commission_rate ?? DEFAULT_RULE.owner_commission_rate);
   const leadRate = Number(payload.lead_commission_rate ?? DEFAULT_RULE.lead_commission_rate);
   const managerRate = Number(payload.manager_receipt_rate ?? DEFAULT_RULE.manager_receipt_rate);
   if (!Number.isFinite(rate) || rate < 0 || rate > 100) badRequest('invalid_commission_rate');
-  if (!Number.isFinite(pct) || pct < 0 || pct > 100) badRequest('invalid_provider_share');
   if (!Number.isFinite(teamRate) || teamRate < 0 || teamRate > 100) badRequest('invalid_team_commission_rate');
   if (!Number.isFinite(ownerRate) || ownerRate < 0 || ownerRate > 100) badRequest('invalid_owner_commission_rate');
   if (!Number.isFinite(leadRate) || leadRate < 0 || leadRate > 100) badRequest('invalid_lead_commission_rate');

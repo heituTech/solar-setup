@@ -181,27 +181,30 @@ function resolveCommissionParties(input = {}) {
     };
   }
 
-  // 常规场景：商机跟进人（owner）+ 线索提成主体
-  // 线索提成优先归「线索转商机操作人」；无转化人记录时回退到线索负责人（lead.owner_user_id）。
-  // 2026-12-27 起线索不再单独维护「提供人」，线索负责人即有效跟踪并转化线索的人。
+  // 常规场景：商机归属人（prospect.owner_user_id）拿商机跟进提成；
+  // 线索侧提成唯一归「线索归属人」（leads.owner_user_id）——即被赋予 Owner 且其线索已转化为商机的销售。
+  // 线索必须已转化：本分支 prospect 存在且 lead_id 非空（prospects.uk_prospects_lead 保证 1:1）。
+  // converter_user_id（实际点转化的操作人）仅用于审计与下方店长全程独立判定：
+  //   管理员/店长代转化不改变提成归属，也不作为线索提成主体；
+  //   线索创建人 created_by 与历史 provider_user_id（原「提供人」）同样不参与提成。
   const ownerId = toId(prospect.owner_user_id);
   const converterId = toId(prospect.converter_user_id);
   const leadOwnerId = toId(lead && lead.owner_user_id);
-  const leadSubjectId = converterId || leadOwnerId;
+  const leadSubjectId = leadOwnerId;
   const ownerUser = userOf(ownerId);
-  const converterUser = userOf(leadSubjectId);
 
   const flags = {
     prospect_bound: true,
+    converted: Boolean(prospect.lead_id),
     converter_recorded: Boolean(converterId),
-    lead_owner_fallback: !converterId && Boolean(leadOwnerId),
+    lead_owner_present: Boolean(leadOwnerId),
     lead_owner_same_person: Boolean(leadSubjectId && ownerId && leadSubjectId === ownerId),
     manager_self_full_flow: false,
   };
 
   let ownerParty = ownerId ? { id: ownerId, name: prospect.owner_user_name || ownerUser?.name || null } : null;
   let leadParty = leadSubjectId
-    ? { id: leadSubjectId, name: converterId ? (prospect.converter_user_name || converterUser?.name || null) : (lead?.owner_user_name || converterUser?.name || null) }
+    ? { id: leadSubjectId, name: lead?.owner_user_name || null }
     : null;
 
   // 规则二：店长全程独立完成「线索转商机」+「商机转订单」→ 无个人提成，仅团队当月到账提成。

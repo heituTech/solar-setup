@@ -438,7 +438,9 @@
           <el-table-column :label="$t('识别口径')" width="130">
             <template #default="{ row }">{{ categoryLabel(row.category) }}</template>
           </el-table-column>
-          <el-table-column prop="name" :label="$t('状态名称')" min-width="130" />
+          <el-table-column :label="$t('状态名称')" min-width="150" show-overflow-tooltip>
+            <template #default="{ row }">{{ $t(row.name) }}</template>
+          </el-table-column>
           <el-table-column :label="$t('启用')" width="80">
             <template #default="{ row }">{{ row.enabled ? $t('是') : $t('否') }}</template>
           </el-table-column>
@@ -555,7 +557,23 @@
           </el-select>
         </el-form-item>
         <el-form-item :label="$t('状态名称')">
-          <el-input v-model="statusForm.name" maxlength="80" />
+          <el-select
+            v-model="statusForm.name"
+            filterable
+            allow-create
+            default-first-option
+            clearable
+            maxlength="80"
+            style="width:100%"
+            :placeholder="$t('状态名称')"
+          >
+            <el-option
+              v-for="name in STATUS_NAME_OPTIONS"
+              :key="name"
+              :label="$t(name)"
+              :value="name"
+            />
+          </el-select>
         </el-form-item>
         <el-form-item :label="$t('启用')">
           <el-switch v-model="statusForm.enabled" />
@@ -716,6 +734,10 @@ const CATEGORIES = [
   { value: 'new_customer', label: '新增客户' },
   { value: 'deal', label: '成交' },
   { value: 'exclude', label: '不计入' },
+];
+const STATUS_NAME_OPTIONS = [
+  '新建', '跟进中', '已转客户', '已流失', '未分配', '已分配', '已联系', '已合格',
+  '不合格', '流失线索', '新增客户', '草稿', '已确认', '已作废',
 ];
 const SUMMARY_METRICS = [
   { key: 'converted_deal', label: '折算成交' },
@@ -1056,7 +1078,7 @@ onMounted(async () => {
 
 @media (max-width: 768px) {
   .summary-grid { grid-template-columns: 1fr; }
-  .form-row, .form-row:nth-child(3) { grid-template-columns: 1fr; }
+  .form-row, .form-row.three, .form-row:nth-child(3) { grid-template-columns: 1fr; }
   .amount-hero { grid-template-columns: 1fr; gap: 8px; }
   .amount-card--store { grid-column: auto; }
   .amount-card__value { font-size: 24px; }

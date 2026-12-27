@@ -59,7 +59,7 @@
         <el-table-column :label="$t('绩效资格')" min-width="150">
           <template #default="{ row }">
             <el-tooltip
-              v-if="rewardOf(row)" :content="rewardOf(row).reason || rewardText(row)"
+              v-if="rewardOf(row)" :content="rewardReasonText(row)"
               :disabled="!rewardOf(row)?.reason" placement="top"
             >
               <el-tag size="small" :type="rewardOf(row).type">{{ rewardOf(row).text }}</el-tag>
@@ -110,7 +110,7 @@
           <el-descriptions-item :label="$t('绩效资格')">
             <template v-if="rewardOf(currentCase)">
               <el-tag size="small" :type="rewardOf(currentCase).type">{{ rewardOf(currentCase).text }}</el-tag>
-              <span v-if="rewardOf(currentCase).reason" class="reward-reason">{{ rewardOf(currentCase).reason }}</span>
+              <span v-if="rewardOf(currentCase).reason" class="reward-reason">{{ rewardReasonText(currentCase) }}</span>
             </template>
             <span v-else>-</span>
           </el-descriptions-item>
@@ -159,7 +159,7 @@
                 <el-tag size="small" :type="eventTagType(ev.event_type)">{{ eventTypeLabel(ev.event_type) }}</el-tag>
                 <span class="muted event-operator">{{ ev.created_by_name || ev.operator_name || '' }}</span>
               </div>
-              <div class="event-content">{{ ev.content || ev.note || '-' }}</div>
+              <div class="event-content">{{ eventContentText(ev) }}</div>
             </el-timeline-item>
           </el-timeline>
           <el-empty v-else :description="$t('暂无跟进事件')" :image-size="60" />
@@ -248,6 +248,44 @@ function rewardOf(row) {
 function rewardText(row) {
   const meta = rewardMeta(row?.performance_reward);
   return meta ? meta.text : '-';
+}
+
+function localizeRewardReason(reason) {
+  const text = String(reason || '');
+  if (!text) return '';
+  const missed = text.match(/^连续\s*(\d+)\s*个月未达标，暂不具备绩效奖励资格$/);
+  if (missed) {
+    return t('连续 {n} 个月未达标，暂不具备绩效奖励资格', { n: missed[1] });
+  }
+  if (text === 'exempt_from_reward') return t('豁免绩效奖励门槛');
+  if (text === 'target_achieved') return t('最近一次评估达标');
+  if (text === 'below_target' || text === 'exempt_below_target') return t('暂不具备绩效奖励资格');
+  return t(text);
+}
+
+function rewardReasonText(row) {
+  const meta = rewardOf(row);
+  return meta?.reason ? localizeRewardReason(meta.reason) : rewardText(row);
+}
+
+function eventContentText(event) {
+  const metadata = event?.metadata && typeof event.metadata === 'object' ? event.metadata : {};
+  if (event?.event_type === 'monthly_evaluation') {
+    return t('{month} 未达标：成交 {actual} / 目标 {target}；连续 {count} 月，阶段 {stage}', {
+      month: metadata.month || event.event_month || '',
+      actual: metadata.actual ?? '',
+      target: metadata.target ?? '',
+      count: metadata.consecutive_miss_count ?? '',
+      stage: stageLabel(metadata.stage_to || event?.stage_to || metadata.stage),
+    });
+  }
+  if (event?.event_type === 'exempt_neutral') {
+    return t('{month} 为豁免/免考核月，连续未达标计数保持 {count}，不生成预警', {
+      month: metadata.month || event.event_month || '',
+      count: metadata.consecutive_miss_count ?? '',
+    });
+  }
+  return event?.content || event?.note || '-';
 }
 
 async function loadCases() {
@@ -388,20 +426,21 @@ async function onRecovered() {
 }
 
 function eventTypeLabel(type) {
-  return ({
-    review: '复盘',
-    coaching: '帮扶记录',
-    note: '备注',
-    assistance_failed: '帮扶无效',
-    close: '关闭案例',
-    evaluation: '月度评估',
-    monthly_evaluation: '月度评估',
-    auto_close: '达标自动关单',
-    exempt_neutral: '豁免月中立',
-    stage_change: '阶段变更',
-    recovery: '回收重分配',
-    recover: '回收重分配',
-  })[type] || type || '事件';
+  const labels = {
+    review: t('复盘'),
+    coaching: t('帮扶记录'),
+    note: t('备注'),
+    assistance_failed: t('帮扶无效'),
+    close: t('关闭案例'),
+    evaluation: t('月度评估'),
+    monthly_evaluation: t('月度评估'),
+    auto_close: t('达标自动关单'),
+    exempt_neutral: t('豁免月中立'),
+    stage_change: t('阶段变更'),
+    recovery: t('回收重分配'),
+    recover: t('回收重分配'),
+  };
+  return labels[type] || type || t('事件');
 }
 function eventTagType(type) {
   return ({

@@ -20,8 +20,13 @@ const chartHeight = computed(() => {
   if (!props.horizontal) return props.height;
   return Math.max(150, props.data.length * 34 + 24);
 });
+const horizontalLabelWidth = computed(() => {
+  if (!props.horizontal) return 96;
+  const longest = props.data.reduce((max, item) => Math.max(max, t(item.label).length), 0);
+  return Math.min(176, Math.max(88, longest * 6.1 + 14));
+});
 const margin = computed(() => (props.horizontal
-  ? { top: 8, right: 56, bottom: 20, left: 96 }
+  ? { top: 8, right: 56, bottom: 20, left: horizontalLabelWidth.value }
   : { top: 18, right: 12, bottom: 26, left: 52 }));
 const innerWidth = computed(() => Math.max(20, width.value - margin.value.left - margin.value.right));
 const innerHeight = computed(() => Math.max(20, chartHeight.value - margin.value.top - margin.value.bottom));
@@ -57,7 +62,7 @@ const vLabels = computed(() => {
   const maxTicks = Math.max(3, Math.floor(innerWidth.value / 64));
   return tickIndexes(props.data.length, maxTicks).map((index) => ({
     x: (vBand.value(String(index)) || 0) + vBand.value.bandwidth() / 2,
-    label: props.data[index] ? props.data[index].label : '',
+    label: props.data[index] ? t(props.data[index].label) : '',
   }));
 });
 
@@ -68,14 +73,14 @@ const hover = computed(() => {
     return {
       x: margin.value.left + hScale.value(Number(item.value) || 0),
       y: margin.value.top + (hBand.value(String(hoverIndex.value)) || 0) + hBand.value.bandwidth() / 2,
-      label: item.label,
+      label: t(item.label),
       text: formatTooltip(item.value, props.unit),
     };
   }
   return {
     x: margin.value.left + (vBand.value(String(hoverIndex.value)) || 0) + vBand.value.bandwidth() / 2,
     y: margin.value.top + vScale.value(Number(item.value) || 0),
-    label: item.label,
+    label: t(item.label),
     text: formatTooltip(item.value, props.unit),
   };
 });
@@ -85,7 +90,8 @@ const tipStyle = computed(() => (hover.value
 
 const shortLabel = (label) => {
   const text = String(label || '');
-  return text.length > 10 ? `${text.slice(0, 9)}…` : text;
+  const maxChars = Math.max(10, Math.floor((margin.value.left - 16) / 6.1));
+  return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
 };
 </script>
 
@@ -109,7 +115,7 @@ const shortLabel = (label) => {
             <text
               :x="-8" :y="(hBand(String(index)) || 0) + hBand.bandwidth() / 2"
               text-anchor="end" dominant-baseline="middle" class="axis cat"
-            >{{ shortLabel(item.label) }}</text>
+            >{{ shortLabel(t(item.label)) }}</text>
             <rect
               x="0" :y="hBand(String(index))" :width="Math.max(2, hScale(Number(item.value) || 0))"
               :height="hBand.bandwidth()" rx="3"

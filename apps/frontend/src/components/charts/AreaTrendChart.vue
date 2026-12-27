@@ -51,7 +51,7 @@ const xTicks = computed(() => {
   const maxTicks = Math.max(3, Math.floor(innerWidth.value / 72));
   return tickIndexes(props.data.length, maxTicks).map((index) => ({
     x: xScale.value(String(index)),
-    label: props.data[index] ? props.data[index].label : '',
+    label: props.data[index] ? t(props.data[index].label) : '',
   }));
 });
 
@@ -61,7 +61,7 @@ const hoverPoint = computed(() => {
   return {
     x: xScale.value(String(hoverIndex.value)),
     y: yScale.value(Number(item.value) || 0),
-    label: item.label,
+    label: t(item.label),
     text: formatTooltip(item.value, props.unit),
   };
 });

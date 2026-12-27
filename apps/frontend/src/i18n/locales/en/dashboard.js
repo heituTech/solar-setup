@@ -70,6 +70,7 @@ export default {
   我的本月业绩: 'My Monthly Sales',
   待跟进线索: 'Leads to Follow Up',
   待跟进商机: 'Prospects to Follow Up',
+  跟进中商机: 'Prospects Being Followed Up',
   已成交商机: 'Won Prospects',
   我的客户: 'My Customers',
   逾期应收: 'Overdue Receivables',

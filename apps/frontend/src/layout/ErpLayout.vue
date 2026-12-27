@@ -590,10 +590,27 @@ onBeforeUnmount(() => {
 }
 
 .breadcrumb-container {
+  display: flex;
+  align-items: center;
   min-width: 0;
+  min-height: 32px;
   margin-left: 8px;
+  padding: 4px 0 7px;
   overflow: hidden;
   white-space: nowrap;
+  line-height: 22px;
+}
+
+.breadcrumb-container :deep(.el-breadcrumb__item),
+.breadcrumb-container :deep(.el-breadcrumb__inner) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  line-height: 22px;
+}
+
+.breadcrumb-container :deep(.el-breadcrumb__inner) {
+  padding-bottom: 1px;
 }
 
 .navbar-right {

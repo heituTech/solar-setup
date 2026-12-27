@@ -53,7 +53,7 @@ function setHover(index) {
           :opacity="hoverIndex === -1 || hoverIndex === index ? 1 : 0.45"
           @mouseenter="setHover(index)" @mouseleave="setHover(-1)"
         >
-          <title>{{ slice.label }} {{ formatTooltip(slice.value, unit) }}</title>
+          <title>{{ t(slice.label) }} {{ formatTooltip(slice.value, unit) }}</title>
         </path>
         <text text-anchor="middle" y="2" class="donut-center">{{ centerText }}</text>
         <text text-anchor="middle" y="20" class="donut-sub">{{ t('合计') }}</text>

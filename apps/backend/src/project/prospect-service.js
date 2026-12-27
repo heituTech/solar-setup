@@ -560,6 +560,27 @@ async function winProspect(db, id, payload, user) {
     const wonAmount = payload.won_amount !== undefined
       ? money(payload.won_amount, 0)
       : money(current.quoted_amount || current.expected_amount, 0);
+
+    // 成交一致性告警（不阻断操作）：提示手动赢单与销售订单事实的差异，供前端二次确认展示。
+    const warnings = [];
+    const [linkedOrderRows] = await conn.query(
+      `SELECT id, order_no, total_amount, status
+       FROM sales_orders WHERE prospect_id = ? AND status <> 'cancelled' ORDER BY id LIMIT 1`,
+      [current.id]
+    );
+    if (linkedOrderRows.length) {
+      const linkedOrder = linkedOrderRows[0];
+      if (wonAmount > 0 && Math.abs(Number(linkedOrder.total_amount) - wonAmount) > 1) {
+        warnings.push({
+          code: 'won_amount_differs_from_order',
+          order_no: linkedOrder.order_no,
+          order_amount: Number(linkedOrder.total_amount),
+          won_amount: wonAmount,
+        });
+      }
+    } else {
+      warnings.push({ code: 'win_without_order' });
+    }
     // 商机等级由线索问卷总分维护，成交不改变等级；此处只刷新客户价值分层
     await conn.query(
       `UPDATE prospects SET status = 'won', customer_id = ?, won_amount = ?,
@@ -585,7 +606,7 @@ async function winProspect(db, id, payload, user) {
     return {
       prospect_id: Number(current.id), status: 'won',
       customer_id: customerId, customer_code: customerCode, customer_name: customerName,
-      won_amount: wonAmount,
+      won_amount: wonAmount, warnings,
     };
   });
 }

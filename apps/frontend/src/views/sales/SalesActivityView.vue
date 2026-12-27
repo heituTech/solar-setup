@@ -1042,6 +1042,19 @@ async function submitTransfer() {
 // ---------------------------------------------------------------------------
 // 商机操作：成交 / 暂缓 / 流失（流失店员触发审批）
 // ---------------------------------------------------------------------------
+function notifyWinWarnings(warnings) {
+  if (!Array.isArray(warnings)) return;
+  warnings.forEach((w) => {
+    if (w.code === 'win_without_order') {
+      ElMessage.warning(t('该商机没有关联有效销售订单；正常流程由订单确认自动赢单，请核对是否需要补开订单。'));
+    } else if (w.code === 'won_amount_differs_from_order') {
+      ElMessage.warning(t('赢单金额 {won} 与订单 {order_no} 金额 {order_amount} 不一致，请核对。', {
+        won: w.won_amount, order_no: w.order_no, order_amount: w.order_amount,
+      }));
+    }
+  });
+}
+
 async function winProspect() {
   const prospect = currentProspect.value;
   if (!prospect) return;
@@ -1055,6 +1068,7 @@ async function winProspect() {
   try {
     const result = await post(`/project/prospects/${prospect.id}/win`, {});
     ElMessage.success(t('已成交并转为客户 {code}', { code: result.customer_code || '-' }));
+    notifyWinWarnings(result.warnings);
     await afterMutation();
   } catch (error) {
     ElMessage.error(error.code === 'prospect_already_won'

@@ -393,6 +393,15 @@ async function openDetail(row) {
       </el-tab-pane>
 
       <el-tab-pane :label="$t('商机结算（聚合提成）')" name="prospect">
+        <el-alert
+          class="settle-trial-alert"
+          style="margin-bottom:12px"
+          type="warning"
+          show-icon
+          :closable="false"
+          :title="$t('试算分析口径，暂不参与工资发放')"
+          :description="$t('本 Tab 的商机聚合结算是 V2 试算台账，按商机全量累计生成快照（可重算并保留历史版本），不是当月应发金额。月度佣金账单目前只包含「订单提成（逐单计提）」与「店长到账提成」，请勿将本 Tab 金额与订单提成相加——同一业绩存在重复计算。待增量结算明细与双跑对账完成后，才会切换为正式发放口径。')"
+        />
         <div class="filters">
           <el-date-picker
             v-model="settleFilters.rule_month" type="month" value-format="YYYY-MM"

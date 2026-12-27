@@ -2,7 +2,7 @@
 
 const { roles } = require('../common/auth');
 const { withTransaction } = require('../common/db');
-const { actorOf } = require('../common/http');
+const { actorOf, fail } = require('../common/http');
 const projectService = require('./service');
 const prospectService = require('./prospect-service');
 const commissionService = require('./commission-service');
@@ -353,10 +353,13 @@ async function addLeadFollowup(ctx) {
   ctx.status = 201;
 }
 
-async function convertLead(ctx) {
-  ctx.body = await projectService.convertLeadToCustomer(
-    ctx.app.db, ctx.params.id, ctx.request.body || {}, ctx.state.user
-  );
+// @deprecated 旧“线索直接转客户并虚构一条已成交商机”的侧门已停用（评审 P1-5）：
+// 它绕过意愿问卷、线索完整度校验与重复商机仲裁，且会产生无订单的虚假成交与错误业绩。
+// 统一正门：POST /leads/:id/qualify（问卷评分 → 合格商机）；
+// 成交事实以订单为准：订单确认事务内自动赢单（sales/service.js syncProspectWonOnConfirm）。
+// 路由暂时保留，仅为向旧版前端/脚本返回明确错误码，避免静默落入旧流程。
+async function convertLead() {
+  fail('lead_convert_deprecated_use_qualify', 410);
 }
 
 async function respondProspectConversion(ctx, result) {
@@ -1251,6 +1254,7 @@ function mount(router, app) {
   router.delete('/pv/api/erp/project/leads/:id', app.auth, storeTeam, deleteLead);
   router.post('/pv/api/erp/project/leads/:id/sync-customer', app.auth, storeTeam, syncLeadCustomer);
   router.post('/pv/api/erp/project/leads/:id/followups', app.auth, storeTeam, addLeadFollowup);
+  // @deprecated 已停用，调用返回 410 lead_convert_deprecated_use_qualify；保留挂载仅为明确报错
   router.post('/pv/api/erp/project/leads/:id/convert', app.auth, storeTeam, convertLead);
   router.post('/pv/api/erp/project/leads/:id/qualify', app.auth, storeTeam, qualifyLead);
 

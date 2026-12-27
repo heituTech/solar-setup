@@ -245,12 +245,12 @@ async function createOrder(db, payload, user) {
     const [inserted] = await conn.query(
       `INSERT INTO sales_orders
        (order_no, store_id, customer_id, prospect_id, customer_name, customer_phone, customer_address,
-        total_amount, deposit_amount, status, remark, include_minor_items, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,'draft',?,?,?,?)`,
+        total_amount, deposit_amount, status, remark, include_minor_items, created_by, sales_user_id, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?,?,'draft',?,?,?,?,?)`,
       [orderNo, storeId, customerId, prospectId, customerSnapshot.name,
         customerSnapshot.phone || null, customerSnapshot.address || null,
         totalAmount, depositAmount, str(payload.remark, { max: 500 }),
-        payload.include_minor_items ? 1 : 0, user.id, user.name]
+        payload.include_minor_items ? 1 : 0, user.id, user.id, user.name]
     );
     for (const line of finalLines) {
       await conn.query(
@@ -421,12 +421,22 @@ async function createOrderFromQuote(db, payload, user) {
     const current = locked[0];
     // 项目订单继承项目绑定的商机；同一商机只能对应一张有效订单
     const prospectId = current.prospect_id || null;
+    // 业绩归属人（目标/PIP/看板口径）：优先商机跟进人，其次项目销售，最后开单操作人。
+    // created_by 始终记录实际操作人用于审计；代转单不会再抢走商机 owner 的业绩。
+    let performanceOwnerId = current.sales_user_id || user.id;
+    let performanceOwnerName = current.sales_user_name || user.name;
     if (prospectId) {
-      await conn.query('SELECT id FROM prospects WHERE id = ? FOR UPDATE', [prospectId]);
+      const [lockedProspect] = await conn.query(
+        'SELECT id, owner_user_id, owner_user_name FROM prospects WHERE id = ? FOR UPDATE', [prospectId]
+      );
       const [bound] = await conn.query(
         "SELECT id FROM sales_orders WHERE prospect_id = ? AND status <> 'cancelled' LIMIT 1", [prospectId]
       );
       if (bound.length) fail('prospect_already_ordered', 409);
+      if (lockedProspect.length && lockedProspect[0].owner_user_id) {
+        performanceOwnerId = lockedProspect[0].owner_user_id;
+        performanceOwnerName = lockedProspect[0].owner_user_name || performanceOwnerName;
+      }
     }
 
     const availability = await inventoryService.checkAvailability(conn, current.store_id, precheckItems);
@@ -448,12 +458,12 @@ async function createOrderFromQuote(db, payload, user) {
     const [inserted] = await conn.query(
       `INSERT INTO sales_orders
        (order_no, store_id, customer_id, prospect_id, customer_name, customer_phone, customer_address,
-        total_amount, deposit_amount, status, remark, include_minor_items, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,'draft',?,?,?,?)`,
+        total_amount, deposit_amount, status, remark, include_minor_items, created_by, sales_user_id, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?,?,'draft',?,?,?,?,?)`,
       [orderNo, current.store_id, current.customer_id || null, prospectId, current.customer_name,
         current.customer_phone || null, current.customer_address || null,
         totalAmount, depositAmount, str(payload.remark, { max: 500 }),
-        payload.include_minor_items ? 1 : 0, user.id, user.name]
+        payload.include_minor_items ? 1 : 0, user.id, performanceOwnerId, user.name]
     );
     for (const line of finalLines) {
       await conn.query(
@@ -489,7 +499,7 @@ async function createOrderFromQuote(db, payload, user) {
     await conn.query(
       `UPDATE projects SET sales_order_id = ?, contract_amount = ?, sales_user_id = ?, sales_user_name = ?
        WHERE id = ?`,
-      [inserted.insertId, totalAmount, user.id, user.name, current.id]
+      [inserted.insertId, totalAmount, performanceOwnerId, performanceOwnerName, current.id]
     );
     await record(conn, {
       module: 'sales', entity: 'sales_order', entityId: inserted.insertId, action: 'create_from_quote',
@@ -520,6 +530,52 @@ async function createOrderFromQuote(db, payload, user) {
   });
 }
 
+/**
+ * 成交事实统一：项目订单确认即视为其绑定商机成交，保证漏斗「商机成交」与目标「订单业绩」
+ * 使用同一成交事件（订单确认月 + 订单金额）。
+ * - 仅推进 in_progress/hold 等非终态商机；已 won 不重复处理；已 lost 不自动覆盖（需人工 reopen）。
+ * - 赢单金额缺省时回填订单成交金额；已手工填写的 won_amount 保留。
+ * - 同步补写线索 converted_at（旧数据可能缺失）。
+ * 返回联动结果供接口/审计记录；无商机时返回 null。
+ */
+async function syncProspectWonOnConfirm(conn, order, user) {
+  const prospectId = Number(order.prospect_id);
+  if (!prospectId) return null;
+  const [prospectRows] = await conn.query(
+    'SELECT id, lead_id, status, won_amount FROM prospects WHERE id = ? FOR UPDATE',
+    [prospectId]
+  );
+  const prospect = prospectRows[0];
+  if (!prospect) return null;
+  if (prospect.status === 'won') return { prospect_id: prospectId, status: 'won', source: 'already_won' };
+  if (prospect.status === 'lost') {
+    return { prospect_id: prospectId, status: 'lost', source: 'skipped_lost', warning: 'prospect_lost_manual_reopen_required' };
+  }
+  const orderAmount = Number(order.total_amount) || 0;
+  await conn.query(
+    `UPDATE prospects
+       SET status = 'won', won_at = COALESCE(won_at, NOW()),
+           won_amount = CASE WHEN COALESCE(won_amount, 0) > 0 THEN won_amount ELSE ? END,
+           updated_at = NOW()
+     WHERE id = ?`,
+    [orderAmount, prospectId]
+  );
+  if (prospect.lead_id) {
+    await conn.query(
+      `UPDATE leads SET converted_at = COALESCE(converted_at, NOW())
+       WHERE id = ? AND converted_at IS NULL`,
+      [prospect.lead_id]
+    );
+  }
+  await record(conn, {
+    module: 'project', entity: 'prospect', entityId: prospectId, action: 'auto_win_on_order_confirm',
+    actor: { id: user.id, name: user.name },
+    before: { status: prospect.status },
+    after: { status: 'won', source_order_id: order.id, won_amount: orderAmount },
+  });
+  return { prospect_id: prospectId, status: 'won', source: 'order_confirm', won_amount: orderAmount };
+}
+
 async function confirmOrder(db, id, user) {
   const [rows] = await db.query('SELECT * FROM sales_orders WHERE id = ? LIMIT 1', [id]);
   if (!rows.length) notFound('sales_order_not_found');
@@ -527,6 +583,8 @@ async function confirmOrder(db, id, user) {
   if (rows[0].status !== 'draft') fail('order_not_draft', 409);
   return withTransaction(db, async (conn) => {
     await conn.query("UPDATE sales_orders SET status = 'confirmed', confirmed_by = ?, confirmed_at = NOW() WHERE id = ?", [user.id, id]);
+    // 成交事实联动：订单确认 → 绑定商机自动赢单（lost 商机跳过并返回告警）
+    const autoWin = await syncProspectWonOnConfirm(conn, rows[0], user);
     // 提成触发节点：订单状态变更为「成交」(confirmed) 且客户全额付款。
     // 零售单开单即全额收款，此处闸口通过即核算；项目单尾款未结清时返回 deferred，
     // 由财务收款确认（finance.confirmReceipt）在全款到账时再次触发，不得提前计提。
@@ -536,9 +594,9 @@ async function confirmOrder(db, id, user) {
     await record(conn, {
       module: 'sales', entity: 'sales_order', entityId: id, action: 'confirm',
       actor: { id: user.id, name: user.name }, before: { status: 'draft' },
-      after: { status: 'confirmed', commission_trigger: commission || null },
+      after: { status: 'confirmed', commission_trigger: commission || null, prospect_win: autoWin },
     });
-    return { id: Number(id), status: 'confirmed', commission };
+    return { id: Number(id), status: 'confirmed', commission, prospect_win: autoWin };
   });
 }
 

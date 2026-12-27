@@ -176,7 +176,15 @@ onMounted(async () => {
         </div>
       </template>
       <template v-if="target">
-        <div v-if="!target.has_target" class="muted">{{ $t('本月尚未设置门店目标，请到「门店目标」维护。') }}</div>
+        <div v-if="!target.has_target" class="muted">
+          <div>{{ $t('本月尚未设置门店目标，请到「门店目标」维护。') }}</div>
+          <div class="funnel-hint-line">
+            {{ $t('线索→商机率（基准 / 实际）') }}：
+            <strong>{{ fmt(target.actual.lead_to_prospect_rate ?? target.actual.conversion_rate) }}%</strong>
+            · {{ $t('转商机 {a} / 新增线索 {b}', { a: target.actual.lead_to_prospect_count, b: target.actual.new_lead_count }) }}
+            · {{ $t('商机赢单率 {rate}%（赢 {won} / 失 {lost}）', { rate: fmt(target.actual.prospect_win_rate), won: target.actual.prospect_deal_count, lost: target.actual.prospect_lost }) }}
+          </div>
+        </div>
         <template v-else>
           <div class="target-grid">
             <div class="target-item">
@@ -222,13 +230,14 @@ onMounted(async () => {
               </el-tag>
             </div>
             <div class="target-item">
-              <div class="muted">{{ $t('转化率（基准 / 实际）') }}</div>
+              <div class="muted">{{ $t('线索→商机率（基准 / 实际）') }}</div>
               <div class="target-value">
-                <strong>{{ fmt(target.actual.conversion_rate) }}%</strong>
+                <strong>{{ fmt(target.actual.lead_to_prospect_rate ?? target.actual.conversion_rate) }}%</strong>
                 <span class="muted"> / {{ fmt(target.target.baseline_conversion_rate) }}%</span>
               </div>
               <div class="muted">
-                {{ $t('成交单数') }} {{ target.actual.deal_count }} · {{ $t('新增客户数') }} {{ target.actual.new_customer_count }}
+                {{ $t('转商机 {a} / 新增线索 {b}', { a: target.actual.lead_to_prospect_count, b: target.actual.new_lead_count }) }}
+                · {{ $t('商机赢单率 {rate}%（赢 {won} / 失 {lost}）', { rate: fmt(target.actual.prospect_win_rate), won: target.actual.prospect_deal_count, lost: target.actual.prospect_lost }) }}
               </div>
             </div>
           </div>
@@ -323,6 +332,7 @@ onMounted(async () => {
 }
 .target-value strong { font-size: 22px; }
 .target-foot { margin-top: 12px; font-size: 12px; }
+.funnel-hint-line { margin-top: 8px; line-height: 1.8; }
 @media (max-width: 991px) {
   .panel-grid--c2,
   .panel-grid--c3,

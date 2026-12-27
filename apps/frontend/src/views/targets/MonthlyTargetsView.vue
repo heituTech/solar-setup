@@ -141,6 +141,37 @@
             </div>
           </div>
 
+          <!-- 漏斗质量比率：只做诊断参考，不参与提成/PIP 达成计算 -->
+          <div class="block-title funnel-rates-title">{{ $t('漏斗质量指标（参考）') }}</div>
+          <div class="summary-grid">
+            <div class="summary-card">
+              <div class="summary-label">{{ $t('线索→商机率') }}</div>
+              <div class="card-value">{{ fmt(summary.actual.lead_to_prospect_rate) }}%</div>
+              <div class="muted funnel-rate-hint">
+                {{ $t('当月转商机 {a} / 新增线索 {b}', { a: summary.actual.lead_to_prospect_count || 0, b: summary.actual.new_lead_count || 0 }) }}
+              </div>
+            </div>
+            <div class="summary-card">
+              <div class="summary-label">{{ $t('商机赢单率') }}</div>
+              <div class="card-value">{{ fmt(summary.actual.prospect_win_rate) }}%</div>
+              <div class="muted funnel-rate-hint">
+                {{ $t('当月赢单 {won} /（赢单 {won} + 流失 {lost}）', { won: summary.actual.prospect_deal_count || 0, lost: summary.actual.prospect_lost || 0 }) }}
+              </div>
+            </div>
+            <div class="summary-card">
+              <div class="summary-label">{{ $t('同期群线索转化率') }}</div>
+              <div class="card-value">{{ fmt(summary.actual.lead_cohort_conversion_rate) }}%</div>
+              <div class="muted funnel-rate-hint">
+                {{ $t('本月新建线索已转商机 {a}/{b}', { a: summary.actual.lead_cohort_converted || 0, b: summary.actual.lead_cohort_total || 0 }) }}
+              </div>
+            </div>
+            <div class="summary-card">
+              <div class="summary-label">{{ $t('客均成交当量') }}</div>
+              <div class="card-value">{{ fmt(summary.actual.avg_deal_equivalent_per_customer) }}</div>
+              <div class="muted funnel-rate-hint">{{ $t('成交当量 ÷ 新增客户当量') }}</div>
+            </div>
+          </div>
+
           <!-- 销售提成：个人按订单营收拆分（提供人 + 跟进人），团队提成月度达标后由在职店员平分 -->
           <div class="commission-block">
             <div class="block-title">{{ $t('销售提成') }}</div>
@@ -345,7 +376,7 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column :label="$t('转化率（基准/实际）')" width="150">
+          <el-table-column :label="$t('线索→商机率（基准/实际）')" width="250">
             <template #default="{ row }">
               {{ fmt(row.baseline_conversion_rate) }}% / <strong>{{ fmt(row.actual_conversion_rate) }}%</strong>
             </template>
@@ -491,8 +522,11 @@
             </div>
           </el-form-item>
         </div>
-        <el-form-item :label="$t('基准转化率（%）')">
+        <el-form-item :label="$t('基准线索→商机率（%）')">
           <el-input-number v-model="form.baseline_conversion_rate" :min="0" :max="100" :precision="2" style="width:220px" />
+          <div class="muted form-hint">
+            {{ $t('作为「线索→商机率」的基准参照值（当月转商机数 ÷ 当月新增线索数），仅用于对比展示，不参与提成与 PIP 计算。') }}
+          </div>
         </el-form-item>
         <el-form-item :label="$t('调整说明')">
           <el-input v-model="form.adjust_remark" maxlength="255" />

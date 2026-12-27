@@ -1,5 +1,7 @@
 # 销售店员业务操作流程
 
+> **⚠️ 本文档部分内容已过时（2026-12-27）**：文中「线索转为客户（converted）」的旧流程与旧弹窗已下线——后端 `POST /leads/:id/convert` 现返回 410 `lead_convert_deprecated_use_qualify`，前端入口与死代码已删除。当前店员标准动作以 **[guides/03-store-clerk.md](./guides/03-store-clerk.md)** 与权威手册 **[BUSINESS_MANUAL.md](./BUSINESS_MANUAL.md)** 为准：录线索 → 五维问卷转商机 → 报价（店长审批）→ 转订单 → **店长确认订单（系统自动赢单）** → 回款后计提提成。本文保留用于历史操作细节参考，与新文档冲突处以新文档为准。
+
 本文档面向门店店员（`store_clerk`），说明光伏 ERP 中的日常业务操作、状态流转与权限边界。适用于新员工培训、日常自查与验收。
 
 ## 1. 角色定位与数据范围

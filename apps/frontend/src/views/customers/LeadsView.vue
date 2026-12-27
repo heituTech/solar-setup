@@ -114,11 +114,6 @@ const detail = ref(null);
 const followup = reactive({ content: '', status: '', next_follow_at: '' });
 const followupSaving = ref(false);
 
-const convertDialog = ref(false);
-const convertTarget = ref(null);
-const converting = ref(false);
-const convertForm = ref({});
-
 // 转商机问卷：商机等级的分数来源
 const prospectDialog = ref(false);
 const prospectSaving = ref(false);
@@ -537,35 +532,6 @@ async function addFollowup() {
   }
 }
 
-function openConvert(lead) {
-  convertTarget.value = lead;
-  convertForm.value = {
-    name: lead.contact_name || '',
-    telegram: lead.telegram || '',
-    whatsapp: lead.whatsapp || '',
-    wechat: lead.wechat || '',
-    email: '',
-    address: '',
-  };
-  convertDialog.value = true;
-}
-
-async function submitConvert() {
-  if (!String(convertForm.value.name || '').trim()) return ElMessage.warning(t('请填写客户姓名'));
-  converting.value = true;
-  try {
-    const result = await post(`/project/leads/${convertTarget.value.id}/convert`, convertForm.value);
-    ElMessage.success(t('线索已转为客户 {code}', { code: result.customer_code }));
-    convertDialog.value = false;
-    drawer.value = false;
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message || t('操作失败'));
-  } finally {
-    converting.value = false;
-  }
-}
-
 const arbitrationDialog = ref(false);
 const arbitrationTableRef = ref(null);
 const arbitrationStatus = ref('pending');
@@ -967,37 +933,6 @@ onMounted(async () => {
         </template>
       </div>
     </el-drawer>
-
-    <!-- 线索转客户 -->
-    <el-dialog v-model="convertDialog" :title="$t('转为客户')" width="520px">
-      <div v-if="convertTarget && convertTarget.customer_id" class="customer-tip customer-tip-matched">
-        {{ $t('该线索已关联客户 {code}，转化后沿用该客户档案', { code: convertTarget.customer_code }) }}
-      </div>
-      <el-form v-else label-position="top">
-        <el-form-item :label="$t('客户姓名')" required>
-          <el-input v-model="convertForm.name" maxlength="120" />
-        </el-form-item>
-        <el-form-item :label="$t('邮箱')">
-          <el-input v-model="convertForm.email" />
-        </el-form-item>
-        <el-form-item :label="$t('Telegram')">
-          <el-input v-model="convertForm.telegram" maxlength="120" />
-        </el-form-item>
-        <el-form-item :label="$t('WhatsApp')">
-          <el-input v-model="convertForm.whatsapp" maxlength="120" />
-        </el-form-item>
-        <el-form-item :label="$t('WeChat')">
-          <el-input v-model="convertForm.wechat" maxlength="120" />
-        </el-form-item>
-        <el-form-item :label="$t('地址')">
-          <el-input v-model="convertForm.address" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="convertDialog = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" :loading="converting" @click="submitConvert">{{ $t('确认转化') }}</el-button>
-      </template>
-    </el-dialog>
 
     <!-- 重复机会仲裁：同一客户已有在途商机时，由店长判定是否同一业务机会 -->
     <el-dialog v-model="arbitrationDialog" :title="$t('重复机会仲裁')" width="920px">

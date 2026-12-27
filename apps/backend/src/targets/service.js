@@ -130,7 +130,8 @@ async function actualsOf(db, storeId, month, userId = null, mode = 'capacity') {
   const newCustomerWeighted = newCustomerCount;
 
   const dealStatuses = await activeStatuses(db, 'order', 'deal');
-  const dealOwner = userId ? ' AND o.created_by = ?' : '';
+  // 个人业绩按「业绩归属人」sales_user_id 过滤（迁移125）；历史/异常 NULL 回退 created_by。
+  const dealOwner = userId ? ' AND COALESCE(o.sales_user_id, o.created_by) = ?' : '';
   const dealOwnerParams = userId ? [userId] : [];
   let dealCount = 0;
   let dealWeighted = 0;
@@ -203,38 +204,73 @@ async function actualsOf(db, storeId, month, userId = null, mode = 'capacity') {
     }
   }
 
-  const conversionRate = newCustomerWeighted
-    ? round2((dealWeighted / newCustomerWeighted) * 100)
+  // 旧字段 conversion_rate 曾是「成交当量 / 新增客户数」，量纲是客均当量而非百分比，
+  // 已修正为真正的线索→商机率（事件月口径）；客均成交当量保留在 avg_deal_equivalent_per_customer。
+  const avgDealEquivalentPerCustomer = newCustomerWeighted
+    ? round2(dealWeighted / newCustomerWeighted)
     : 0;
 
-  // 销售漏斗指标：新增线索 / 线索转商机 / 商机成交 / 成交金额（扣除已完成退款）
+  // 销售漏斗指标：新增线索 / 线索转商机 / 商机成交 / 成交金额（扣除已完成退款）。
+  // 个人口径按线索/商机当前归属人过滤；门店口径（userId 为空）为全店。
+  const funnelOwnerParams = userId ? [userId] : [];
+  const newLeadOwner = userId ? ' AND l.owner_user_id = ?' : '';
+  const prospectOwner = userId ? ' AND pr.owner_user_id = ?' : '';
   const [[newLeadRow]] = await db.query(
-    `SELECT COUNT(*) AS total FROM leads
-     WHERE store_id = ? AND created_at >= ? AND created_at < ?`,
-    [storeId, start, end]
+    `SELECT COUNT(*) AS total FROM leads l
+     WHERE l.store_id = ? AND l.created_at >= ? AND l.created_at < ?${newLeadOwner}`,
+    [storeId, start, end, ...funnelOwnerParams]
   );
   const [[prospectRow]] = await db.query(
-    `SELECT COUNT(*) AS total FROM prospects
-     WHERE store_id = ? AND qualified_at >= ? AND qualified_at < ?`,
-    [storeId, start, end]
+    `SELECT COUNT(*) AS total FROM prospects pr
+     WHERE pr.store_id = ? AND pr.qualified_at >= ? AND pr.qualified_at < ?${prospectOwner}`,
+    [storeId, start, end, ...funnelOwnerParams]
   );
   const [[prospectDealRow]] = await db.query(
     `SELECT COUNT(*) AS total FROM prospects pr
-     WHERE pr.store_id = ? AND pr.won_at >= ? AND pr.won_at < ?
+     WHERE pr.store_id = ? AND pr.won_at >= ? AND pr.won_at < ?${prospectOwner}
        AND NOT EXISTS (
          SELECT 1 FROM customer_refunds r
          WHERE r.prospect_id = pr.id AND r.status = 'completed' AND r.refund_type = 'full'
        )`,
-    [storeId, start, end]
+    [storeId, start, end, ...funnelOwnerParams]
   );
+  const [[prospectLostRow]] = await db.query(
+    `SELECT COUNT(*) AS total FROM prospects pr
+     WHERE pr.store_id = ? AND pr.lost_at >= ? AND pr.lost_at < ?${prospectOwner}`,
+    [storeId, start, end, ...funnelOwnerParams]
+  );
+  // 同期群线索转化率：本月创建的线索中截至统计时已生成商机的比例，不受跨月转化错位影响；
+  // 最近月份会随后续转化成熟而上升，属于正常现象。
+  const [[leadCohortRow]] = await db.query(
+    `SELECT COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN EXISTS (
+              SELECT 1 FROM prospects pr WHERE pr.lead_id = l.id
+            ) THEN 1 ELSE 0 END), 0) AS converted
+     FROM leads l
+     WHERE l.store_id = ? AND l.created_at >= ? AND l.created_at < ?${newLeadOwner}`,
+    [storeId, start, end, ...funnelOwnerParams]
+  );
+
+  const newLeadCount = Number(newLeadRow.total) || 0;
+  const leadToProspectCount = Number(prospectRow.total) || 0;
+  const prospectDealCount = Number(prospectDealRow.total) || 0;
+  const prospectLostCount = Number(prospectLostRow.total) || 0;
+  const leadCohortTotal = Number(leadCohortRow.total) || 0;
+  const leadCohortConverted = Number(leadCohortRow.converted) || 0;
+  // 事件月口径：当月转商机数 / 当月新增线索数（跨月转化会使该比率偏低或波动）
+  const leadToProspectRate = newLeadCount ? round2((leadToProspectCount / newLeadCount) * 100) : 0;
+  // 商机赢单率：当月赢单 /（当月赢单 + 当月流失），只统计当月关闭的商机
+  const prospectCloseCount = prospectDealCount + prospectLostCount;
+  const prospectWinRate = prospectCloseCount ? round2((prospectDealCount / prospectCloseCount) * 100) : 0;
+  const leadCohortConversionRate = leadCohortTotal ? round2((leadCohortConverted / leadCohortTotal) * 100) : 0;
 
   let dealAmount = 0;
   if (dealStatuses.length) {
     const marks = dealStatuses.map(() => '?').join(',');
-    // 个人口径：成交额与退款子查询都必须按 o.created_by = userId 过滤，避免退款金额串到他人；
-    // 门店口径（userId 为空）仍为全店。
-    const amountOwner = userId ? ' AND o.created_by = ?' : '';
-    const refundOwner = userId ? ' AND o2.created_by = ?' : '';
+    // 个人口径：成交额与退款子查询都按业绩归属人过滤（sales_user_id，回退 created_by），
+    // 避免店长代转单时业绩与退款串到操作人；门店口径（userId 为空）仍为全店。
+    const amountOwner = userId ? ' AND COALESCE(o.sales_user_id, o.created_by) = ?' : '';
+    const refundOwner = userId ? ' AND COALESCE(o2.sales_user_id, o2.created_by) = ?' : '';
     const ownerParams = userId ? [userId] : [];
     const [[amountRow]] = await db.query(
       `SELECT
@@ -258,15 +294,23 @@ async function actualsOf(db, storeId, month, userId = null, mode = 'capacity') {
 
   return {
     valid_lead_count: validLeadCount,
-    new_lead_count: Number(newLeadRow.total) || 0,
-    lead_to_prospect_count: Number(prospectRow.total) || 0,
-    prospect_deal_count: Number(prospectDealRow.total) || 0,
+    new_lead_count: newLeadCount,
+    lead_to_prospect_count: leadToProspectCount,
+    prospect_deal_count: prospectDealCount,
+    prospect_lost_count: prospectLostCount,
+    lead_cohort_total: leadCohortTotal,
+    lead_cohort_converted: leadCohortConverted,
     deal_amount: dealAmount,
     new_customer_count: newCustomerCount,
     new_customer_weighted: newCustomerWeighted,
     deal_count: dealCount,
     deal_weighted: dealWeighted,
-    conversion_rate: conversionRate,
+    // conversion_rate 语义已修正为「线索→商机率（事件月）」，保留旧字段名以兼容现有前端/导出
+    conversion_rate: leadToProspectRate,
+    lead_to_prospect_rate: leadToProspectRate,
+    prospect_win_rate: prospectWinRate,
+    lead_cohort_conversion_rate: leadCohortConversionRate,
+    avg_deal_equivalent_per_customer: avgDealEquivalentPerCustomer,
   };
 }
 
@@ -484,6 +528,8 @@ async function buildSummary(db, store, month, target) {
     } : null,
     effective_target: effective,
     actual: {
+      // 透传 actualsOf 原始计数字段（*_count / lead_cohort_*），供前端漏斗卡片与导出直接绑定
+      ...actuals,
       converted_deal: actuals.deal_weighted,
       deal_count: actuals.deal_count,
       new_customer: actuals.new_customer_weighted,
@@ -492,8 +538,13 @@ async function buildSummary(db, store, month, target) {
       new_lead: actuals.new_lead_count,
       lead_to_prospect: actuals.lead_to_prospect_count,
       prospect_deal: actuals.prospect_deal_count,
+      prospect_lost: actuals.prospect_lost_count,
       deal_amount: actuals.deal_amount,
       conversion_rate: actuals.conversion_rate,
+      lead_to_prospect_rate: actuals.lead_to_prospect_rate,
+      prospect_win_rate: actuals.prospect_win_rate,
+      lead_cohort_conversion_rate: actuals.lead_cohort_conversion_rate,
+      avg_deal_equivalent_per_customer: actuals.avg_deal_equivalent_per_customer,
     },
     commission: {
       personal_rate: rates.personal_rate,
@@ -576,13 +627,23 @@ function buildStaffSummary(user, month, target, actuals, mode = 'capacity', comm
     } : null,
     effective_target: funnel,
     actual: {
+      // 透传 actualsOf 原始计数字段（*_count / lead_cohort_*），供前端漏斗卡片与导出直接绑定
+      ...actuals,
       converted_deal: actuals.deal_weighted,
       deal_count: actuals.deal_count,
       new_customer: actuals.new_customer_weighted,
       new_customer_count: actuals.new_customer_count,
       valid_lead: actuals.valid_lead_count,
+      new_lead: actuals.new_lead_count,
+      lead_to_prospect: actuals.lead_to_prospect_count,
+      prospect_deal: actuals.prospect_deal_count,
+      prospect_lost: actuals.prospect_lost_count,
       deal_amount: actuals.deal_amount,
       conversion_rate: actuals.conversion_rate,
+      lead_to_prospect_rate: actuals.lead_to_prospect_rate,
+      prospect_win_rate: actuals.prospect_win_rate,
+      lead_cohort_conversion_rate: actuals.lead_cohort_conversion_rate,
+      avg_deal_equivalent_per_customer: actuals.avg_deal_equivalent_per_customer,
     },
     commission: commission || {
       personal_rate: DEFAULT_PERSONAL_RATE,
@@ -749,6 +810,12 @@ async function listTargets(db, query, user) {
       actual_prospect_deal_count: summary.actual.prospect_deal,
       actual_deal_amount: summary.actual.deal_amount,
       actual_conversion_rate: summary.actual.conversion_rate,
+      actual_prospect_lost_count: summary.actual.prospect_lost,
+      actual_prospect_win_rate: summary.actual.prospect_win_rate,
+      actual_lead_cohort_total: summary.actual.lead_cohort_total,
+      actual_lead_cohort_converted: summary.actual.lead_cohort_converted,
+      actual_lead_cohort_conversion_rate: summary.actual.lead_cohort_conversion_rate,
+      actual_avg_deal_equivalent: summary.actual.avg_deal_equivalent_per_customer,
       achievement_deal: summary.achievement.converted_deal,
       achievement_new_customer: summary.achievement.new_customer,
       achievement_valid_lead: summary.achievement.valid_lead,
@@ -780,7 +847,13 @@ function emptySummary(month) {
     actual: {
       converted_deal: 0, deal_count: 0, new_customer: 0,
       new_customer_count: 0, valid_lead: 0, new_lead: 0,
-      lead_to_prospect: 0, prospect_deal: 0, deal_amount: 0, conversion_rate: 0,
+      lead_to_prospect: 0, prospect_deal: 0, prospect_lost: 0,
+      valid_lead_count: 0, new_lead_count: 0,
+      lead_to_prospect_count: 0, prospect_deal_count: 0, prospect_lost_count: 0,
+      lead_cohort_total: 0, lead_cohort_converted: 0,
+      deal_amount: 0, conversion_rate: 0,
+      lead_to_prospect_rate: 0, prospect_win_rate: 0,
+      lead_cohort_conversion_rate: 0, avg_deal_equivalent_per_customer: 0,
     },
     commission: {
       personal_rate: DEFAULT_PERSONAL_RATE,
@@ -1312,7 +1385,9 @@ async function exportTargets(db, query, user) {
     '线索转商机目标', '线索转商机实际', '线索转商机达成率%',
     '商机成交目标', '商机成交实际', '商机成交达成率%',
     '成交金额目标', '成交金额实际', '成交金额达成率%',
-    '基准转化率%', '实际转化率%', '调整说明'];
+    '基准线索转商机率%', '实际线索转商机率%',
+    '当月商机流失数', '商机赢单率%', '同期群新增线索数', '同期群已转商机数', '同期群线索转化率%', '客均成交当量',
+    '调整说明'];
   const lines = [header];
   for (const row of rows) {
     lines.push([
@@ -1326,7 +1401,11 @@ async function exportTargets(db, query, user) {
       row.effective_lead_to_prospect_target, row.actual_lead_to_prospect_count, row.achievement_lead_to_prospect,
       row.effective_prospect_deal_target, row.actual_prospect_deal_count, row.achievement_prospect_deal,
       row.effective_deal_amount_target, row.actual_deal_amount, row.achievement_deal_amount,
-      row.baseline_conversion_rate, row.actual_conversion_rate, row.adjust_remark || '',
+      row.baseline_conversion_rate, row.actual_conversion_rate,
+      row.actual_prospect_lost_count, row.actual_prospect_win_rate,
+      row.actual_lead_cohort_total, row.actual_lead_cohort_converted,
+      row.actual_lead_cohort_conversion_rate, row.actual_avg_deal_equivalent,
+      row.adjust_remark || '',
     ]);
   }
   const escape = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;

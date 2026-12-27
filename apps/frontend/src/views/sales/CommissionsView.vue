@@ -746,6 +746,19 @@ async function openDetail(row) {
 .section-title .muted { margin-left: 8px; font-size: 12px; font-weight: 400; }
 .records-title { margin-top: 12px; }
 .form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+/* 顶部标签限制在栅格列宽内并允许换行：否则长英文/高棉语标签（如提成比率说明）
+   会以 fit-content 溢出列宽，与相邻列标签重叠（PC 两列表单同样需要） */
+:deep(.el-form--label-top .el-form-item__label) {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.45;
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
 .row-actions { display: flex; align-items: center; gap: 8px; }
 .rule-hint { margin-top: 10px; font-size: 12px; line-height: 1.6; }
 .history-order { margin-bottom: 10px; }

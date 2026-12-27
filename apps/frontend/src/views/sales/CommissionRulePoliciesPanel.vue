@@ -376,6 +376,13 @@ onMounted(load);
   .policy-filters .el-date-editor { width: 100% !important; }
   .create-btn { margin-left: 0; width: 100%; }
   .pager { justify-content: center; }
-  .policy-form :deep(.el-form-item__label) { width: 104px !important; }
+  /* 手机端表单已全局改为上下堆叠，标签不再固定 104px 窄列，允许整行换行完整显示 */
+  .policy-form :deep(.el-form-item__label) {
+    width: auto !important;
+    max-width: 100%;
+    height: auto;
+    white-space: normal;
+    line-height: 1.45;
+  }
 }
 </style>

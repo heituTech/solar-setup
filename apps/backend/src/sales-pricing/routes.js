@@ -2,10 +2,13 @@
 
 const { roles } = require('../common/auth');
 const service = require('./service');
+const quoteService = require('./quote-service');
 const notificationEvents = require('../notification/events');
 
 const BASE = '/pv/api/erp/sales/product-pricing';
+const QUOTE_BASE = '/pv/api/erp/sales/pricing';
 const guard = roles('admin', 'store_manager');
+const salesTeam = roles('admin', 'store_manager', 'store_clerk');
 
 function bodyOf(ctx) {
   return (ctx.request && ctx.request.body && typeof ctx.request.body === 'object') ? ctx.request.body : {};
@@ -16,6 +19,9 @@ function queryOf(ctx) {
 }
 
 function mount(router, app) {
+  router.post(`${QUOTE_BASE}/quote`, app.auth, salesTeam, async (ctx) => {
+    ctx.body = await quoteService.quoteCart(ctx.app.db, bodyOf(ctx), ctx.state.user);
+  });
   router.get(BASE, app.auth, guard, async (ctx) => {
     ctx.body = await service.listPricing(ctx.app.db, queryOf(ctx));
   });

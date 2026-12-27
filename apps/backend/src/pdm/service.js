@@ -2270,4 +2270,5 @@ module.exports = {
   listServicePackages, getServicePackage, createServicePackage,
   updateServicePackage, deleteServicePackage,
   previewPackage, resolveProposalLines, recalcParentsForComponent,
+  buildInputLines, priceLines, calcServicePrice, computeBases,
 };

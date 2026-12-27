@@ -537,10 +537,23 @@ async function reassignOwner(db, user, body = {}) {
       fail('forbidden', 403);
     }
 
-    await conn.query(
-      `UPDATE ${table} SET owner_user_id = ?, owner_user_name = ? WHERE ${idField} = ?`,
-      [newOwnerId, newOwner.name, entityId]
-    );
+    if (entity_type === 'lead' && !before.owner_user_id) {
+      // 无主线索经 Kanban「分配 / 改派 Owner」首次指派：与线索列表分配同一口径，
+      // 同步 claim_stage=claimed，并把分配前状态（new/unassigned）纠正为 assigned，
+      // 避免出现「有负责人 + 状态未分配 + 认领阶段未分配」的矛盾数据。
+      await conn.query(
+        `UPDATE leads
+         SET owner_user_id = ?, owner_user_name = ?, claim_stage = 'claimed',
+             status = CASE WHEN status IN ('new', 'unassigned') THEN 'assigned' ELSE status END
+         WHERE id = ?`,
+        [newOwnerId, newOwner.name, entityId]
+      );
+    } else {
+      await conn.query(
+        `UPDATE ${table} SET owner_user_id = ?, owner_user_name = ? WHERE ${idField} = ?`,
+        [newOwnerId, newOwner.name, entityId]
+      );
+    }
 
     await record(conn, {
       module: 'org-chart', entity: entity_type, entityId, action: 'reassign_owner',

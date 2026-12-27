@@ -7,6 +7,7 @@ import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
 import { money, ORDER_STATUS, LEAD_STATUS } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
+import RefundCenterDrawer from '@/components/RefundCenterDrawer.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
 import MarqueeButton from '@/components/MarqueeButton.vue';
 
@@ -328,103 +329,22 @@ async function openDetail(row) {
   }
 }
 
-// 客户退款
-const REFUND_STATUS = {
-  pending_manager: '待店长审批',
-  pending_admin: '待管理员审批',
-  completed: '已完成',
-  rejected: '已驳回',
-};
+// 客户退款：统一使用共享退款中心抽屉（客户档案/销售订单/审批中心同一套接口与状态机）
 const refundDialog = ref(false);
-const refundLoading = ref(false);
-const refundSaving = ref(false);
 const refundTarget = ref(null);
-const refundOrders = ref([]);
-const refundTableRef = ref(null);
-const refundForm = reactive({ order_id: null, refund_type: 'partial', amount: 0, reason: '' });
 
-function fetchRefunds({ page, page_size, sort_by, sort_order }) {
-  const params = new URLSearchParams({ page, page_size, customer_id: refundTarget.value?.id || '' });
-  if (sort_by && sort_order) { params.set('sort_by', sort_by); params.set('sort_order', sort_order); }
-  return get(`/project/customer-refunds?${params.toString()}`);
-}
-
-function onRefundOrderChange(orderId) {
-  const order = refundOrders.value.find((item) => Number(item.id) === Number(orderId));
-  if (order) {
-    refundForm.amount = Number(order.total_amount) || 0;
-    refundForm.refund_type = 'full';
-  }
-}
-
-async function openRefunds(row) {
-  const mounted = Boolean(refundTableRef.value);
+function openRefunds(row) {
   refundTarget.value = row;
   refundDialog.value = true;
-  refundLoading.value = true;
-  Object.assign(refundForm, { order_id: null, refund_type: 'partial', amount: 0, reason: '' });
-  // 首次打开由 ScrollTable 挂载时自动加载；已挂载则重新查询该客户的退款记录
-  if (mounted) refundTableRef.value.reload();
-  try {
-    const detailData = await get(`/project/customers/${row.id}/orders`);
-    refundOrders.value = (detailData.orders || []).filter((order) => order.status === 'confirmed');
-  } catch (error) {
-    ElMessage.error(error.message || t('加载失败'));
-  } finally {
-    refundLoading.value = false;
-  }
-}
-
-async function submitRefund() {
-  if (!refundForm.order_id) return ElMessage.warning(t('请选择订单'));
-  if (!(Number(refundForm.amount) > 0)) return ElMessage.warning(t('请填写退款金额'));
-  refundSaving.value = true;
-  try {
-    await post('/project/customer-refunds', {
-      customer_id: refundTarget.value.id,
-      ...refundForm,
-    });
-    ElMessage.success(t('退款申请已提交'));
-    Object.assign(refundForm, { order_id: null, refund_type: 'partial', amount: 0, reason: '' });
-    await openRefunds(refundTarget.value);
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message || t('操作失败'));
-  } finally {
-    refundSaving.value = false;
-  }
-}
-
-async function reviewRefund(row, action) {
-  try {
-    if (action === 'reject') {
-      await ElMessageBox.confirm(t('确认驳回该退款申请？'), t('驳回退款'), {
-        confirmButtonText: t('确认驳回'), cancelButtonText: t('取消'), type: 'warning',
-      });
-    } else {
-      await ElMessageBox.confirm(t('确认通过该退款申请？'), t('审批退款'), {
-        confirmButtonText: t('确认通过'), cancelButtonText: t('取消'), type: 'warning',
-      });
-    }
-  } catch { return; }
-  try {
-    const path = action === 'reject'
-      ? `/project/customer-refunds/${row.id}/reject`
-      : (row.status === 'pending_admin'
-        ? `/project/customer-refunds/${row.id}/complete`
-        : `/project/customer-refunds/${row.id}/approve`);
-    await post(path, {});
-    ElMessage.success(t('已处理'));
-    await openRefunds(refundTarget.value);
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message || t('操作失败'));
-  }
 }
 
 onMounted(() => {
-  // 从审批管理等页面跳转时直接打开客户详情
-  if (route.query.customer_id) openDetail({ id: Number(route.query.customer_id) });
+  // 从审批中心退款待办跳转：直接打开该客户的退款中心抽屉；其余客户跳转打开客户详情
+  if (route.query.refund_id && route.query.customer_id) {
+    openRefunds({ id: Number(route.query.customer_id) });
+  } else if (route.query.customer_id) {
+    openDetail({ id: Number(route.query.customer_id) });
+  }
 });
 </script>
 
@@ -732,79 +652,14 @@ onMounted(() => {
       </ScrollTable>
     </el-dialog>
 
-    <!-- 客户退款 -->
-    <el-dialog v-model="refundDialog" :title="$t('客户退款')" width="760px">
-      <div v-loading="refundLoading">
-        <div class="detail-title">{{ $t('申请退款') }}</div>
-        <el-form label-position="top">
-          <div class="refund-row">
-            <el-form-item :label="$t('订单')">
-              <el-select v-model="refundForm.order_id" style="width:100%" @change="onRefundOrderChange">
-                <el-option v-for="order in refundOrders" :key="order.id" :value="order.id"
-                  :label="`${order.order_no} · ${Number(order.total_amount || 0).toFixed(2)}`" />
-              </el-select>
-            </el-form-item>
-            <el-form-item :label="$t('退款类型')">
-              <el-select v-model="refundForm.refund_type" style="width:100%">
-                <el-option :label="$t('全额退款')" value="full" />
-                <el-option :label="$t('部分退款')" value="partial" />
-              </el-select>
-            </el-form-item>
-            <el-form-item :label="$t('退款金额')">
-              <el-input-number v-model="refundForm.amount" :min="0" :precision="2" style="width:100%" />
-            </el-form-item>
-          </div>
-          <el-form-item :label="$t('退款原因')">
-            <el-input v-model="refundForm.reason" type="textarea" :rows="2" maxlength="500" />
-          </el-form-item>
-          <el-button type="primary" :loading="refundSaving" @click="submitRefund">{{ $t('提交申请') }}</el-button>
-        </el-form>
-
-        <div class="detail-title">{{ $t('退款记录') }}</div>
-        <ScrollTable ref="refundTableRef" :loader="fetchRefunds" height="320px" size="small">
-          <el-table-column prop="refund_no" :label="$t('退款单号')" width="140" />
-          <el-table-column prop="order_no" :label="$t('订单号')" width="150" />
-          <el-table-column :label="$t('类型')" width="100">
-            <template #default="{ row }">
-              {{ row.refund_type === 'full' ? $t('全额退款') : $t('部分退款') }}
-            </template>
-          </el-table-column>
-          <el-table-column :label="$t('退款金额')" width="110" align="right">
-            <template #default="{ row }">{{ Number(row.amount || 0).toFixed(2) }}</template>
-          </el-table-column>
-          <el-table-column :label="$t('状态')" width="120">
-            <template #default="{ row }">{{ $t(REFUND_STATUS[row.status] || row.status) }}</template>
-          </el-table-column>
-          <el-table-column prop="requested_by_name" :label="$t('申请人')" width="110" />
-          <el-table-column prop="created_at" :label="$t('申请时间')" width="160" />
-          <el-table-column :label="$t('操作')" width="150" class-name="col-actions" fixed="right">
-            <template #default="{ row }">
-              <template v-if="row.status === 'pending_manager' && auth.isManager">
-                <el-button size="small" text type="success" @click="reviewRefund(row, 'approve')">{{ $t('通过') }}</el-button>
-                <el-button size="small" text type="danger" @click="reviewRefund(row, 'reject')">{{ $t('驳回') }}</el-button>
-              </template>
-              <template v-else-if="row.status === 'pending_admin'">
-                <el-button v-if="auth.isAdmin" size="small" text type="success"
-                  @click="reviewRefund(row, 'approve')">{{ $t('通过') }}</el-button>
-                <el-button v-if="auth.isManager" size="small" text type="danger"
-                  @click="reviewRefund(row, 'reject')">{{ $t('驳回') }}</el-button>
-              </template>
-              <span v-else class="muted">-</span>
-            </template>
-          </el-table-column>
-        </ScrollTable>
-      </div>
-      <template #footer>
-        <el-button @click="refundDialog = false">{{ $t('关闭') }}</el-button>
-      </template>
-    </el-dialog>
+    <!-- 客户退款（共享退款中心抽屉） -->
+    <RefundCenterDrawer v-model="refundDialog" :customer="refundTarget" @changed="load" />
   </div>
 </template>
 
 <style scoped>
 .detail-title { margin: 16px 0 8px; font-weight: 600; }
 .level-row { display: flex; align-items: center; gap: 8px; width: 100%; }
-.refund-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 12px; }
 .score-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; width: 100%; }
 .score-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
 .score-item :deep(.el-input-number) { width: 110px; }

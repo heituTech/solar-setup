@@ -12,8 +12,9 @@ const unboundProjectService = require('../project/unbound-project-service');
 const inventoryService = require('../inventory/service');
 const pdmService = require('../pdm/service');
 const targetsService = require('../targets/service');
+const refundService = require('../project/refund-service');
 
-const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote', 'package_publish', 'prospect_loss', 'ownership_transfer', 'project_create', 'staff_target_change'];
+const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote', 'package_publish', 'prospect_loss', 'ownership_transfer', 'project_create', 'staff_target_change', 'customer_refund'];
 const APPROVER_ROLES = ['store_manager', 'admin'];
 
 const UNION_SQL = `
@@ -145,6 +146,18 @@ const UNION_SQL = `
   FROM staff_target_change_requests r
   LEFT JOIN stores st ON st.id = r.store_id
   LEFT JOIN users su ON su.id = r.user_id
+  UNION ALL
+  SELECT 'customer_refund' AS biz_type, r.id AS biz_id,
+         r.refund_no AS biz_no,
+         CONCAT('客户退款：', r.refund_no) AS title,
+         CONCAT('退款金额 ', FORMAT(r.amount, 2), ' · ', COALESCE(NULLIF(r.reason, ''), '未填写原因')) AS summary,
+         r.customer_id, NULL AS project_id,
+         r.requested_by, r.requested_by_name, r.store_id, s.name AS store_name,
+         r.status AS raw_status, r.created_at,
+         CASE WHEN r.status IN ('pending_manager', 'pending_admin') THEN 'pending'
+              WHEN r.status = 'completed' THEN 'approved' ELSE 'rejected' END AS status_group
+  FROM customer_refunds r
+  LEFT JOIN stores s ON s.id = r.store_id
 `;
 
 function scopeClause(user) {
@@ -175,6 +188,8 @@ function canDecide(user, row, flow) {
   // 店长自移交（销售名下 → 店长本人）必须系统管理员审批，店长不可决策
   if (row.biz_type === 'ownership_transfer') return false;
   if (row.biz_type === 'customer_delete' && row.raw_status !== 'pending_manager') return false;
+  // 客户退款：店长仅可初审 pending_manager；pending_admin 由管理员终审（admin 两阶段均可）
+  if (row.biz_type === 'customer_refund' && row.raw_status !== 'pending_manager') return false;
   return true;
 }
 
@@ -183,6 +198,9 @@ function detailPath(row) {
   if (row.biz_type === 'material_issue' && row.project_id) return `/projects/${row.project_id}`;
   if (row.biz_type === 'project_create') return '/projects';
   if (row.biz_type === 'prospect_loss') return '/prospects';
+  if (row.biz_type === 'customer_refund' && row.customer_id) {
+    return `/customers?customer_id=${row.customer_id}&refund_id=${row.biz_id}`;
+  }
   if (row.customer_id) return `/customers?customer_id=${row.customer_id}`;
   return '';
 }
@@ -252,6 +270,11 @@ async function approvalMeta(db, bizType, bizId) {
     const [rows] = await db.query('SELECT * FROM customer_delete_requests WHERE id = ? LIMIT 1', [bizId]);
     if (!rows.length) notFound('approval_not_found');
     return { ...rows[0], biz_no: rows[0].customer_code, title: rows[0].customer_name };
+  }
+  if (bizType === 'customer_refund') {
+    const [rows] = await db.query('SELECT * FROM customer_refunds WHERE id = ? LIMIT 1', [bizId]);
+    if (!rows.length) notFound('approval_not_found');
+    return { ...rows[0], biz_no: rows[0].refund_no, title: `客户退款 ${rows[0].refund_no}` };
   }
   if (bizType === 'customer_level') {
     const [rows] = await db.query('SELECT * FROM customer_level_change_requests WHERE id = ? LIMIT 1', [bizId]);
@@ -382,6 +405,9 @@ async function decideApproval(db, bizType, bizId, action, payload, user) {
     if (bizType === 'customer_delete' && meta.status !== 'pending_manager') {
       fail('approval_forbidden', 403);
     }
+    if (bizType === 'customer_refund' && meta.status !== 'pending_manager') {
+      fail('approval_forbidden', 403);
+    }
   }
   if (user.role === 'admin' && bizType === 'customer_delete' && meta.status !== 'pending_admin') {
     fail('delete_request_manager_approval_required', 409);
@@ -393,6 +419,10 @@ async function decideApproval(db, bizType, bizId, action, payload, user) {
   if (bizType === 'customer_delete') {
     const result = await projectService.reviewCustomerDeleteRequest(db, id, approve, payload || {}, user);
     stage = result.stage || null;
+  } else if (bizType === 'customer_refund') {
+    // 复用退款服务两阶段状态机与终审提成/凭证逻辑（店长初审→pending_admin；admin 可终审/跨阶段直审）
+    detail = await refundService.reviewRefund(db, id, approve ? 'approve' : 'reject', payload || {}, user);
+    stage = detail?.status === 'pending_admin' ? 'pending_admin' : (approve ? 'completed' : 'rejected');
   } else if (bizType === 'customer_level') {
     await projectService.reviewCustomerLevelChangeRequest(db, id, approve, payload || {}, user);
   } else if (bizType === 'customer_owner') {

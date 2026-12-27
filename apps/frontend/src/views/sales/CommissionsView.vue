@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { get, post, put } from '@/api/client';
+import { get, post, put, del } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
@@ -43,6 +43,63 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
 
 function load() {
   tableRef.value?.reload();
+}
+
+// ---- 月度锁账：锁账后跨月退款冻结原月记录，在退款发生月生成负向提成调整 ----
+const monthLocks = ref([]);
+const lockSaving = ref(false);
+const currentLock = computed(() => monthLocks.value.find(
+  (item) => Number(item.store_id) === Number(filters.store_id) && item.rule_month === filters.rule_month
+) || null);
+
+async function loadLocks() {
+  if (!filters.rule_month) { monthLocks.value = []; return; }
+  try {
+    const data = await get(`/project/commission-month-locks?rule_month=${encodeURIComponent(filters.rule_month)}`);
+    monthLocks.value = data.items || [];
+  } catch {
+    monthLocks.value = [];
+  }
+}
+
+async function lockCurrentMonth() {
+  if (!filters.store_id) return ElMessage.warning(t('请先选择需要锁账的门店'));
+  try {
+    await ElMessageBox.confirm(
+      t('确认锁定 {month} 该门店的提成账单？锁定后该月提成记录冻结；之后发生的退款将在退款当月生成负向调整，不再回改本月记录。', { month: filters.rule_month }),
+      t('确认月度账单并锁账'),
+      { confirmButtonText: t('确认锁账'), cancelButtonText: t('取消'), type: 'warning' }
+    );
+  } catch { return; }
+  lockSaving.value = true;
+  try {
+    await post('/project/commission-month-locks', { store_id: filters.store_id, rule_month: filters.rule_month });
+    ElMessage.success(t('已锁账'));
+    await loadLocks();
+  } catch (error) {
+    ElMessage.error(error.message || t('操作失败'));
+  } finally {
+    lockSaving.value = false;
+  }
+}
+
+async function unlockCurrentMonth() {
+  if (!currentLock.value) return;
+  try {
+    await ElMessageBox.confirm(
+      t('解锁后该月提成记录可再次被退款实时冲正，确认解锁？'),
+      t('解锁月度账单'),
+      { confirmButtonText: t('确认解锁'), cancelButtonText: t('取消'), type: 'warning' }
+    );
+  } catch { return; }
+  try {
+    await del(`/project/commission-month-locks/${currentLock.value.id}`);
+    ElMessage.success(t('已解锁'));
+    await loadLocks();
+    load();
+  } catch (error) {
+    ElMessage.error(error.message || t('操作失败'));
+  }
 }
 
 const ruleDialog = ref(false);
@@ -209,6 +266,7 @@ onMounted(async () => {
   } catch (error) {
     ElMessage.error(error.message || t('加载失败'));
   }
+  await loadLocks();
 });
 
 // ---- 商机维度提成结算 v2 ----
@@ -308,11 +366,13 @@ async function openDetail(row) {
     <div class="filters">
       <el-date-picker
         v-model="filters.rule_month" type="month" value-format="YYYY-MM"
-        :placeholder="$t('提成月份')" style="width:140px" @change="load"
+        :placeholder="$t('提成月份')" style="width:140px"
+        @change="() => { load(); loadLocks(); }"
       />
       <el-select
         v-if="auth.isAdmin" v-model="filters.store_id" clearable
-        :placeholder="$t('门店')" style="width:170px" @change="load"
+        :placeholder="$t('门店')" style="width:170px"
+        @change="() => { load(); loadLocks(); }"
       >
         <el-option v-for="store in stores" :key="store.id" :value="store.id" :label="store.name" />
       </el-select>
@@ -325,6 +385,15 @@ async function openDetail(row) {
         style="width:240px" @keyup.enter="load" @clear="load"
       />
       <el-button @click="load">{{ $t('查询') }}</el-button>
+      <el-tag v-if="currentLock" type="success" effect="dark">{{ $t('已锁账') }}</el-tag>
+      <el-button
+        v-if="canAdjust && filters.store_id && !currentLock"
+        type="warning" plain :loading="lockSaving" @click="lockCurrentMonth"
+      >{{ $t('确认月度账单并锁账') }}</el-button>
+      <el-button
+        v-if="auth.isAdmin && currentLock"
+        type="danger" plain @click="unlockCurrentMonth"
+      >{{ $t('解锁') }}</el-button>
     </div>
 
     <div class="summary-panel">

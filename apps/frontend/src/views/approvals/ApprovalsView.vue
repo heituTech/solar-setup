@@ -212,6 +212,7 @@ const BIZ_TYPES = [
   { value: 'ownership_transfer', label: '线索/商机移交' },
   { value: 'project_create', label: '无商机项目工单' },
   { value: 'staff_target_change', label: '个人指标/考核配置审批' },
+  { value: 'customer_refund', label: '客户退款审批' },
 ];
 
 const bizLabel = (value) => t((BIZ_TYPES.find((item) => item.value === value) || {}).label || value || '-');

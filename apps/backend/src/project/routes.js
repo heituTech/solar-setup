@@ -287,6 +287,19 @@ async function listCommissionAdjustments(ctx) {
   );
 }
 
+// ---- 提成月度锁账：确认月度账单后锁定，跨月退款走退款月负向调整 ----
+async function listCommissionMonthLocks(ctx) {
+  ctx.body = await commissionService.listMonthLocks(ctx.app.db, ctx.query, ctx.state.user);
+}
+
+async function lockCommissionMonth(ctx) {
+  ctx.body = await commissionService.lockMonth(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+}
+
+async function unlockCommissionMonth(ctx) {
+  ctx.body = await commissionService.unlockMonth(ctx.app.db, Number(ctx.params.id), ctx.state.user);
+}
+
 // ---- 商机维度提成结算 v2：商机关联订单映射 + 聚合结算 + 店长到账提成 ----
 async function listProspectOrderLinks(ctx) {
   ctx.body = await prospectCommissionService.listOrderLinks(
@@ -595,15 +608,46 @@ async function listRefunds(ctx) {
 }
 
 async function createRefund(ctx) {
-  ctx.body = await refundService.createRefund(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+  const refund = await refundService.createRefund(ctx.app.db, ctx.request.body || {}, ctx.state.user);
+  ctx.body = refund;
   ctx.status = 201;
+  // 新退款申请进入店长初审待办（审批中心与客户退款抽屉同源处理）
+  await notificationService.dispatch(ctx.app, {
+    roles: ['store_manager'], storeId: Number(refund.store_id),
+    title: '新客户退款申请待初审',
+    content: `退款单 ${refund.refund_no} 申请金额 $${Number(refund.amount || 0).toFixed(2)}，请及时初审。`,
+    type: 'approval', bizType: 'customer_refund', bizId: refund.id,
+  });
 }
 
 function reviewRefund(action) {
   return async function handler(ctx) {
-    ctx.body = await refundService.reviewRefund(
+    const result = await refundService.reviewRefund(
       ctx.app.db, ctx.params.id, action, ctx.request.body || {}, ctx.state.user
     );
+    ctx.body = result;
+    const refundNo = result?.refund_no || `#${ctx.params.id}`;
+    if (result?.status === 'pending_admin') {
+      // 店长初审通过 → 管理员终审待办
+      await notificationService.dispatch(ctx.app, {
+        roles: ['admin'],
+        title: '客户退款待管理员终审',
+        content: `退款单 ${refundNo} 已通过店长初审，待管理员终审完成退款与提成冲正。`,
+        type: 'approval', bizType: 'customer_refund', bizId: Number(ctx.params.id),
+      });
+    } else if (result?.status === 'completed' || result?.status === 'rejected') {
+      // 终审完成或驳回 → 通知申请人
+      if (result.requested_by) {
+        await notificationService.dispatch(ctx.app, {
+          userIds: [Number(result.requested_by)],
+          title: result.status === 'completed' ? '退款已完成' : '退款申请已驳回',
+          content: result.status === 'completed'
+            ? `退款单 ${refundNo} 已终审完成，提成与优惠已按规则处理。`
+            : `退款单 ${refundNo} 已被驳回，可在客户档案退款记录中查看原因或重新发起。`,
+          type: 'approval', bizType: 'customer_refund', bizId: Number(ctx.params.id),
+        });
+      }
+    }
   };
 }
 
@@ -1272,6 +1316,11 @@ function mount(router, app) {
   router.get('/pv/api/erp/project/commissions', app.auth, storeTeam, listCommissionRecords);
   router.post('/pv/api/erp/project/commissions/:id/adjust', app.auth, managers, adjustCommission);
   router.get('/pv/api/erp/project/commissions/:id/adjustments', app.auth, storeTeam, listCommissionAdjustments);
+
+  // 提成月度锁账（读：销售线；锁：店长/admin；解锁：仅 admin）
+  router.get('/pv/api/erp/project/commission-month-locks', app.auth, storeTeam, listCommissionMonthLocks);
+  router.post('/pv/api/erp/project/commission-month-locks', app.auth, managers, lockCommissionMonth);
+  router.delete('/pv/api/erp/project/commission-month-locks/:id', app.auth, roles('admin'), unlockCommissionMonth);
 
   // 商机维度提成结算 v2：映射维护 / 试算 / 结算快照 / 月度批量 / 店长到账提成
   router.get('/pv/api/erp/project/prospects/:id/order-links', app.auth, storeTeam, listProspectOrderLinks);

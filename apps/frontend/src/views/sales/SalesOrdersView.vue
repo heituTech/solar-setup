@@ -6,6 +6,7 @@ import { t } from '@/i18n';
 import { useAuthStore } from '@/stores/auth';
 import { money, ORDER_STATUS } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
+import RefundCenterDrawer from '@/components/RefundCenterDrawer.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
 import ProductPicker from '@/components/ProductPicker.vue';
 import SelectPopupButton from '@/components/SelectPopupButton.vue';
@@ -250,8 +251,32 @@ async function cancelOrder(row) {
     await post(`/sales/orders/${row.id}/cancel`);
     ElMessage.success(t('已作废'));
     load();
-  } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
+  } catch (error) {
+    if (error === 'cancel') return;
+    // 退款与作废分离后的后端守卫：给出可执行的引导，避免用户在死胡同里反复尝试
+    if (error?.code === 'refund_pending_exists') {
+      return ElMessage.warning(t('该订单已有退款申请在审批中，请先完成或驳回该退款后再作废'));
+    }
+    if (error?.code === 'order_refund_required_before_cancel') {
+      return ElMessage.warning(t('该订单已有收款，需先完成全额退款后才能作废'));
+    }
+    ElMessage.error(error.message);
+  }
 }
+
+// 退款中心抽屉（与客户档案共用同一组件/接口/审批状态机）
+const refundDialog = ref(false);
+const refundOrder = ref(null);
+function openRefund(row) {
+  refundOrder.value = row;
+  refundDialog.value = true;
+}
+const REFUND_STATUS_TAG = {
+  none: { type: 'info', label: '未退款' },
+  pending: { type: 'warning', label: '退款审批中' },
+  partial: { type: 'warning', label: '部分退款' },
+  full: { type: 'success', label: '已全额退款' },
+};
 
 async function deleteOrder(row) {
   try {
@@ -266,9 +291,14 @@ async function deleteOrder(row) {
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
 
-// 作废（软删除）：店长可作废本店草稿单，店员仅能作废本人开出的草稿单；硬删除仅管理员
-const canCancel = (row) => row.status === 'draft'
-  && (auth.isManager || (auth.role === 'store_clerk' && Number(row.created_by) === Number(auth.user?.id)));
+// 作废（软删除）：草稿单店长/本人店员可作废；已确认单在退款退清后由店长/admin/本人店员作废，
+// 是否满足资金条件由后端硬守卫判定并返回引导错误。
+const canCancel = (row) => {
+  const ownClerk = auth.role === 'store_clerk' && Number(row.created_by) === Number(auth.user?.id);
+  if (row.status === 'draft') return auth.isManager || ownClerk;
+  if (row.status === 'confirmed') return auth.isAdmin || auth.isManager || ownClerk;
+  return false;
+};
 
 onMounted(async () => { await loadOptions(); });
 </script>
@@ -306,6 +336,13 @@ onMounted(async () => { await loadOptions(); });
           </el-tag>
         </template>
       </el-table-column>
+      <el-table-column :label="$t('退款')" width="115">
+        <template #default="{ row }">
+          <el-tag size="small" :type="(REFUND_STATUS_TAG[row.refund_status] || REFUND_STATUS_TAG.none).type">
+            {{ $t((REFUND_STATUS_TAG[row.refund_status] || REFUND_STATUS_TAG.none).label) }}
+          </el-tag>
+        </template>
+      </el-table-column>
       <el-table-column prop="store_name" :label="$t('门店')" min-width="120" sortable="custom" />
       <el-table-column prop="created_by_name" :label="$t('开单人')" min-width="100" sortable="custom" />
       <el-table-column prop="created_at" :label="$t('开单时间')" min-width="160" sortable="custom" />
@@ -313,6 +350,7 @@ onMounted(async () => { await loadOptions(); });
         <template #default="{ row }">
           <div class="row-actions">
             <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('详情') }}</el-button>
+            <el-button v-if="row.status === 'confirmed'" size="small" text type="warning" @click="openRefund(row)">{{ $t('退款') }}</el-button>
             <el-button v-if="auth.isManager && row.status === 'draft'" size="small" text type="success" @click="confirmOrder(row)">{{ $t('确认') }}</el-button>
             <el-button v-if="canCancel(row)" size="small" text type="danger" @click="cancelOrder(row)">{{ $t('作废') }}</el-button>
             <el-button v-if="auth.isAdmin && row.status === 'cancelled'" size="small" text type="danger" @click="deleteOrder(row)">{{ $t('删除') }}</el-button>
@@ -320,6 +358,9 @@ onMounted(async () => { await loadOptions(); });
         </template>
       </el-table-column>
     </ScrollTable>
+
+    <!-- 订单退款（共享退款中心抽屉，自动预填当前订单） -->
+    <RefundCenterDrawer v-model="refundDialog" :order="refundOrder" @changed="load" />
 
     <el-dialog v-model="dialog" :title="$t('门店开单（POS）')" width="860px">
       <el-form label-position="top">

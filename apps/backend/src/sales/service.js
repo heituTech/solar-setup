@@ -66,14 +66,28 @@ async function listOrders(db, query, user) {
   }, 'o.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM sales_orders o ${clause}`, params);
   const [items] = await db.query(
-    `SELECT o.*, s.name AS store_name, pr.prospect_no
+    `SELECT o.*, s.name AS store_name, pr.prospect_no,
+            (SELECT COALESCE(SUM(r.amount), 0) FROM customer_refunds r
+              WHERE r.order_id = o.id AND r.status = 'completed') AS refunded_amount,
+            (SELECT COUNT(*) FROM customer_refunds r
+              WHERE r.order_id = o.id AND r.status IN ('pending_manager','pending_admin')) AS pending_refund_count
      FROM sales_orders o
      LEFT JOIN stores s ON s.id = o.store_id
      LEFT JOIN prospects pr ON pr.id = o.prospect_id
      ${clause} ${order} LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
-  return paged(items, total, page, pageSize);
+  // 派生退款进度（none/pending/partial/full），供销售订单列表统一展示与操作按钮判断
+  const decorated = items.map((row) => {
+    const refundedAmount = Math.round((Number(row.refunded_amount) || 0) * 100) / 100;
+    const pendingRefundCount = Number(row.pending_refund_count) || 0;
+    const orderTotal = Number(row.total_amount) || 0;
+    let refundStatus = 'none';
+    if (pendingRefundCount > 0) refundStatus = 'pending';
+    else if (refundedAmount > 0) refundStatus = refundedAmount + 0.009 >= orderTotal ? 'full' : 'partial';
+    return { ...row, refunded_amount: refundedAmount, pending_refund_count: pendingRefundCount, refund_status: refundStatus };
+  });
+  return paged(decorated, total, page, pageSize);
 }
 
 async function getOrder(db, id, user) {
@@ -609,6 +623,36 @@ async function cancelOrder(db, id, user) {
     fail('order_cancel_forbidden', 403);
   }
   if (!['draft', 'confirmed'].includes(rows[0].status)) fail('order_not_cancellable', 409);
+  // 退款与作废分离后的硬守卫（仅针对已确认单）：
+  // 1) 存在审批中的退款单时禁止作废，避免两条冲正路径并发；
+  // 2) 已有实收（订单实收字段或收款流水）但未完成全额退款时，必须先走退款流程退清款项。
+  // 草稿单无收款，不受影响；已全额退款单可作废，reverseForOrder 对已 reversed 记录幂等。
+  if (rows[0].status === 'confirmed') {
+    const [[pendingRow]] = await db.query(
+      "SELECT COUNT(*) AS total FROM customer_refunds WHERE order_id = ? AND status IN ('pending_manager','pending_admin')",
+      [id]
+    );
+    if (Number(pendingRow.total) > 0) fail('refund_pending_exists', 409);
+
+    const [[receiptRow]] = await db.query(
+      'SELECT COALESCE(SUM(amount), 0) AS total FROM receipts WHERE sales_order_id = ? AND status = \'confirmed\'',
+      [id]
+    );
+    const received = Math.max(
+      Number(rows[0].paid_amount) || 0,
+      Number(rows[0].deposit_amount) || 0,
+      Number(receiptRow.total) || 0
+    );
+    if (received > 0) {
+      const [[refundRow]] = await db.query(
+        "SELECT COALESCE(SUM(amount), 0) AS total FROM customer_refunds WHERE order_id = ? AND status = 'completed'",
+        [id]
+      );
+      if (Number(refundRow.total) + 0.009 < received) {
+        fail('order_refund_required_before_cancel', 409);
+      }
+    }
+  }
   return withTransaction(db, async (conn) => {
     await conn.query("UPDATE sales_orders SET status = 'cancelled' WHERE id = ?", [id]);
     await promotionService.rollbackForCancel(conn, {

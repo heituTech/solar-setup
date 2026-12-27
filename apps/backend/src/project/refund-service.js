@@ -75,6 +75,8 @@ async function createRefund(db, payload, user) {
   const refundType = str(payload.refund_type, { max: 10 }) || 'partial';
   if (!REFUND_TYPES.includes(refundType)) badRequest('invalid_refund_type');
   const reason = str(payload.reason, { max: 500 });
+  const refundMethod = str(payload.refund_method, { max: 20 }) || null;
+  const voucherNo = str(payload.voucher_no, { max: 80 }) || null;
   const amount = money(payload.amount, 0);
   if (amount <= 0) badRequest('invalid_refund_amount');
 
@@ -126,11 +128,11 @@ async function createRefund(db, payload, user) {
     const [inserted] = await conn.query(
       `INSERT INTO customer_refunds
        (refund_no, customer_id, order_id, prospect_id, store_id, sales_user_id, sales_user_name,
-        refund_type, amount, status, reason, requested_by, requested_by_name)
-       VALUES (?,?,?,?,?,?,?,?,?,'pending_manager',?,?,?)`,
+        refund_type, amount, status, reason, refund_method, voucher_no, requested_by, requested_by_name)
+       VALUES (?,?,?,?,?,?,?,?,?,'pending_manager',?,?,?,?,?)`,
       [refundNo, customerId, orderId, prospectId, order.store_id,
         order.created_by || null, order.created_by_name || null,
-        refundType, amount, reason, user.id, user.name]
+        refundType, amount, reason, refundMethod, voucherNo, user.id, user.name]
     );
     await record(conn, {
       module: 'project', entity: 'customer_refund', entityId: inserted.insertId, action: 'create',
@@ -169,7 +171,10 @@ async function reviewRefund(db, id, action, payload, user) {
         module: 'project', entity: 'customer_refund', entityId: current.id, action: 'reject',
         actor: { id: user.id, name: user.name }, before: { status: current.status }, after: { status: 'rejected' },
       });
-      return { id: Number(current.id), status: 'rejected' };
+      return {
+        id: Number(current.id), status: 'rejected',
+        refund_no: current.refund_no, store_id: Number(current.store_id), requested_by: current.requested_by || null,
+      };
     }
 
     // 店长只能审批本店 pending_manager，管理员可直接终审
@@ -186,14 +191,19 @@ async function reviewRefund(db, id, action, payload, user) {
         module: 'project', entity: 'customer_refund', entityId: current.id, action: 'manager_approve',
         actor: { id: user.id, name: user.name }, before: { status: 'pending_manager' }, after: { status: 'pending_admin' },
       });
-      return { id: Number(current.id), status: 'pending_admin' };
+      return {
+        id: Number(current.id), status: 'pending_admin',
+        refund_no: current.refund_no, store_id: Number(current.store_id), requested_by: current.requested_by || null,
+      };
     }
 
-    // 管理员终审：完成退款并扣减业绩
+    // 管理员终审：完成退款并扣减业绩；终审时可补登退款方式与凭证号
+    const finalMethod = str(payload.refund_method, { max: 20 }) || current.refund_method || null;
+    const finalVoucher = str(payload.voucher_no, { max: 80 }) || current.voucher_no || null;
     await conn.query(
       `UPDATE customer_refunds SET status = 'completed', reviewed_by = ?, reviewed_by_name = ?,
-         reviewed_at = NOW(), completed_at = NOW() WHERE id = ?`,
-      [user.id, user.name, current.id]
+         reviewed_at = NOW(), completed_at = NOW(), refund_method = ?, voucher_no = ? WHERE id = ?`,
+      [user.id, user.name, finalMethod, finalVoucher, current.id]
     );
     const [orders] = await conn.query('SELECT total_amount FROM sales_orders WHERE id = ? LIMIT 1', [current.order_id]);
     const [sumRows] = await conn.query(
@@ -204,7 +214,7 @@ async function reviewRefund(db, id, action, payload, user) {
     const refundedTotal = Number(sumRows[0].total) || 0;
     await commissionService.refundForOrder(conn, {
       orderId: current.order_id, refundAmount: Number(current.amount),
-      refundedTotal, orderTotal,
+      refundedTotal, orderTotal, refundId: current.id, user,
     });
     // 退款完成时按累计退款比例回滚促销优惠额度，并写入促销日志
     await promotionService.rollbackForRefund(conn, {
@@ -219,6 +229,7 @@ async function reviewRefund(db, id, action, payload, user) {
     });
     return {
       id: Number(current.id), status: 'completed',
+      refund_no: current.refund_no, store_id: Number(current.store_id), requested_by: current.requested_by || null,
       refunded_total: refundedTotal, order_total: orderTotal,
       remark: remark || null,
     };

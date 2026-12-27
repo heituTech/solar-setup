@@ -98,16 +98,18 @@ function addAmount(map, userId, userName, group, amount) {
   if (!id) return;
   const entry = map.get(id) || {
     user_id: id, name: userName || `#${id}`,
-    order_commission: 0, prospect_commission: 0, manager_commission: 0, total: 0,
+    order_commission: 0, prospect_commission: 0, manager_commission: 0, refund_adjustment: 0, total: 0,
   };
   if (userName && (!entry.name || entry.name.startsWith('#'))) entry.name = userName;
   const value = Math.round(Number(amount || 0) * 100) / 100;
   if (group === 'order') entry.order_commission = Math.round((entry.order_commission + value) * 100) / 100;
   if (group === 'prospect') entry.prospect_commission = Math.round((entry.prospect_commission + value) * 100) / 100;
   if (group === 'manager') entry.manager_commission = Math.round((entry.manager_commission + value) * 100) / 100;
-  // 发放口径只认 V1 逐单提成 + 店长到账提成；V2 商机聚合结算当前为试算分析台账
+  // 锁账后跨月退款生成的负向提成调整（金额本身为负），单独列示并计入应发合计
+  if (group === 'refund') entry.refund_adjustment = Math.round((entry.refund_adjustment + value) * 100) / 100;
+  // 发放口径只认 V1 逐单提成 + 店长到账提成 + 退款负向调整；V2 商机聚合结算当前为试算分析台账
   // （runMonth 为全量累计口径，尚未做按月增量），不得并入员工应发合计，避免同一笔订单重复发放。
-  entry.total = Math.round((entry.order_commission + entry.manager_commission) * 100) / 100;
+  entry.total = Math.round((entry.order_commission + entry.manager_commission + entry.refund_adjustment) * 100) / 100;
   map.set(id, entry);
 }
 
@@ -144,6 +146,15 @@ async function runMonthlyCommissionJob(app, options = {}) {
     );
     for (const row of orderRows) addAmount(employeeMap, row.uid, row.uname, 'order', row.amount);
 
+    // 2.1) 锁账后跨月退款的负向提成调整（计入退款发生月账单，金额为负）
+    const [refundAdjustRows] = await app.db.query(
+      `SELECT user_id AS uid, user_name AS uname, amount
+       FROM commission_refund_adjustments
+       WHERE rule_month = ? AND status = 'active' AND user_id IS NOT NULL`,
+      [month]
+    );
+    for (const row of refundAdjustRows) addAmount(employeeMap, row.uid, row.uname, 'refund', row.amount);
+
     // 注意：V2 商机聚合结算（prospect_commission_settlements）不进入员工账单汇总。
     // 其 runMonth 目前按商机全量订单累计、跨月结算单均为 active，直接汇总将导致同一笔
     // 订单在多个月份重复计付。待增量结算明细改造完成并与 V1 双跑对账后，再由管理员决定
@@ -163,9 +174,14 @@ async function runMonthlyCommissionJob(app, options = {}) {
         `提成月份：${month}`,
         `订单提成（逐单计提）：$${emp.order_commission.toFixed(2)}`,
         `店长到账提成：$${emp.manager_commission.toFixed(2)}`,
-        `本期应发合计（订单提成 + 店长到账提成）：$${emp.total.toFixed(2)}`,
-        '说明：商机聚合结算为试算分析台账，暂不参与发放；请勿将其与订单提成重复相加。',
       ];
+      if (Math.abs(emp.refund_adjustment || 0) > 0.001) {
+        lines.push(`退款跨月冲正调整：$${emp.refund_adjustment.toFixed(2)}`);
+      }
+      lines.push(
+        `本期应发合计（订单提成 + 店长到账提成 + 退款冲正调整）：$${emp.total.toFixed(2)}`,
+        '说明：商机聚合结算为试算分析台账，暂不参与发放；请勿将其与订单提成重复相加。',
+      );
       await notificationService.dispatch(app, {
         userIds: [emp.user_id],
         title: `月度提成账单（${month}）`,

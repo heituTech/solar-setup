@@ -17,6 +17,7 @@ const BIZ_LABELS = {
   ownership_transfer: '线索/商机/订单移交审批',
   project_create: '无商机项目工单审批',
   staff_target_change: '个人指标与考核配置变更审批',
+  customer_refund: '客户退款审批',
 };
 
 async function list(ctx) {

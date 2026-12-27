@@ -19,6 +19,7 @@ const DEFAULT_RULE = {
 const MODES = ['split', 'fixed'];
 
 function round2(value) { return Math.round((Number(value) || 0) * 100) / 100; }
+function round3(value) { return Math.round((Number(value) || 0) * 1000) / 1000; }
 function currentMonth(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 }
@@ -344,37 +345,154 @@ async function reverseForOrder(conn, orderId) {
   );
 }
 
-/** 退款完成：部分退款按比例扣减提成，全额退款冲正提成和成交当量。 */
+/**
+ * 纯函数：计算一次退款事件后订单提成记录的下一状态，以及各受益人的本次冲减增量（负数）。
+ * 累计比例数学与历史实现保持一致：多次部分退款按「本次退款 / 退款前剩余未退金额」缩放剩余提成与成交当量。
+ * 入参 record 允许是叠加了历史负向调整后的「虚拟记录」（锁账月多次退款场景）。
+ * @returns {null|{full:boolean, next:object, delta:object}}
+ */
+function computeRefundReversalState(record, { refundAmount, refundedTotal, orderTotal }) {
+  if (!record || record.status !== 'active') return null;
+  const amount = Number(refundAmount) || 0;
+  const refunded = Number(refundedTotal) || 0;
+  const total = Number(orderTotal) || 0;
+  if (total > 0 && refunded >= total) {
+    // 全额退款：记录置 reversed（保留原金额快照不清零，历史审计可追溯）；
+    // delta 给出各受益人剩余提成/当量的全额负向增量，供锁账月写入调整台账。
+    return {
+      full: true,
+      next: { status: 'reversed' },
+      delta: {
+        provider_amount: round2(-Number(record.provider_amount || 0)),
+        owner_amount: round2(-Number(record.owner_amount || 0)),
+        provider_credit: round3(-Number(record.provider_credit || 0)),
+        owner_credit: round3(-Number(record.owner_credit || 0)),
+      },
+    };
+  }
+  const previousRefunded = Math.max(0, refunded - amount);
+  const remainingBefore = Math.max(0, total - previousRefunded);
+  if (!remainingBefore || !amount) return null;
+  const ratio = Math.min(1, amount / remainingBefore);
+  const providerAmount = round2(Number(record.provider_amount || 0) * (1 - ratio));
+  const ownerAmount = round2(Number(record.owner_amount || 0) * (1 - ratio));
+  const providerCredit = round3(Number(record.provider_credit || 0) * (1 - ratio));
+  const ownerCredit = round3(Number(record.owner_credit || 0) * (1 - ratio));
+  return {
+    full: false,
+    next: {
+      status: 'active',
+      provider_amount: providerAmount,
+      owner_amount: ownerAmount,
+      provider_credit: providerCredit,
+      owner_credit: ownerCredit,
+    },
+    delta: {
+      provider_amount: round2(providerAmount - Number(record.provider_amount || 0)),
+      owner_amount: round2(ownerAmount - Number(record.owner_amount || 0)),
+      provider_credit: round3(providerCredit - Number(record.provider_credit || 0)),
+      owner_credit: round3(ownerCredit - Number(record.owner_credit || 0)),
+    },
+  };
+}
+
+/** 该店该提成月是否已锁账；返回锁账 id 或 null。 */
+async function isMonthLocked(conn, storeId, ruleMonth) {
+  if (!storeId || !ruleMonth) return null;
+  const [rows] = await conn.query(
+    'SELECT id FROM commission_month_locks WHERE store_id = ? AND rule_month = ? LIMIT 1',
+    [storeId, ruleMonth]
+  );
+  return rows.length ? Number(rows[0].id) : null;
+}
+
+/** 锁账月发生退款：把本次冲减增量写入退款完成月的负向调整台账（不改写已锁月份的提成记录）。 */
+async function recordRefundAdjustments(conn, { record, reversal, refundId, adjustMonth, user }) {
+  const delta = reversal.delta || {};
+  const parties = [
+    { userId: record.provider_user_id, userName: record.provider_user_name, amount: delta.provider_amount, credit: delta.provider_credit },
+    { userId: record.owner_user_id, userName: record.owner_user_name, amount: delta.owner_amount, credit: delta.owner_credit },
+  ].filter((p) => p.userId && (Math.abs(Number(p.amount) || 0) > 0.0001 || Math.abs(Number(p.credit) || 0) > 0.0001));
+  const ids = [];
+  for (const party of parties) {
+    const [inserted] = await conn.query(
+      `INSERT INTO commission_refund_adjustments
+       (store_id, rule_month, refund_id, order_id, commission_id, user_id, user_name,
+        amount, credit, kind, reason, status, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?,?, 'refund_reversal', ?, 'active', ?, ?)`,
+      [
+        record.store_id, adjustMonth, Number(refundId) || 0, record.order_id, record.id,
+        party.userId, party.userName, party.amount, party.credit,
+        `退款单 #${refundId || '-'} 提成冲正（锁账提成月 ${record.rule_month}，计入 ${adjustMonth}）`,
+        user?.id || null, user?.name || null,
+      ]
+    );
+    ids.push(Number(inserted.insertId));
+  }
+  return ids;
+}
+
+/**
+ * 退款完成冲正提成（在退款审批事务内调用）。
+ * - 未锁账月：按纯函数结果实时缩放提成金额与成交当量；全额退款置 reversed。
+ * - 已锁账月：原 commission_records 冻结不改写，按退款事件生成退款月负向调整；
+ *   同一订单锁账后发生多次退款时，叠加该订单历史负向调整得到虚拟剩余口径，保证累计冲正不重复。
+ */
 async function refundForOrder(conn, {
-  orderId, refundAmount, refundedTotal, orderTotal,
+  orderId, refundAmount, refundedTotal, orderTotal, refundId = null, user = null,
 }) {
   const [rows] = await conn.query(
     'SELECT * FROM commission_records WHERE order_id = ? FOR UPDATE', [orderId]
   );
   if (!rows.length || rows[0].status !== 'active') return null;
   const current = rows[0];
-  if (orderTotal > 0 && refundedTotal >= orderTotal) {
+
+  if (await isMonthLocked(conn, current.store_id, current.rule_month)) {
+    const [priorRows] = await conn.query(
+      `SELECT user_id, SUM(amount) AS amount, SUM(credit) AS credit
+       FROM commission_refund_adjustments
+       WHERE commission_id = ? AND status = 'active'
+       GROUP BY user_id`,
+      [current.id]
+    );
+    const virtual = { ...current };
+    for (const prior of priorRows) {
+      if (Number(prior.user_id) === Number(current.provider_user_id)) {
+        virtual.provider_amount = round2(Number(current.provider_amount || 0) + Number(prior.amount || 0));
+        virtual.provider_credit = round3(Number(current.provider_credit || 0) + Number(prior.credit || 0));
+      }
+      if (Number(prior.user_id) === Number(current.owner_user_id)) {
+        virtual.owner_amount = round2(Number(current.owner_amount || 0) + Number(prior.amount || 0));
+        virtual.owner_credit = round3(Number(current.owner_credit || 0) + Number(prior.credit || 0));
+      }
+    }
+    const reversal = computeRefundReversalState(virtual, { refundAmount, refundedTotal, orderTotal });
+    if (!reversal) return { id: Number(current.id), locked: true, adjustment_ids: [] };
+    const adjustmentIds = await recordRefundAdjustments(conn, {
+      record: current, reversal, refundId, adjustMonth: currentMonth(), user,
+    });
+    return { id: Number(current.id), status: current.status, locked: true, adjustment_ids: adjustmentIds };
+  }
+
+  const reversal = computeRefundReversalState(current, { refundAmount, refundedTotal, orderTotal });
+  if (!reversal) return null;
+  if (reversal.full) {
     await conn.query(
       "UPDATE commission_records SET status = 'reversed', reversed_at = NOW() WHERE id = ?",
       [current.id]
     );
-    return { id: Number(current.id), status: 'reversed', full: true };
+  } else {
+    await conn.query(
+      `UPDATE commission_records
+       SET provider_amount = ?, owner_amount = ?, provider_credit = ?, owner_credit = ?
+       WHERE id = ?`,
+      [
+        reversal.next.provider_amount, reversal.next.owner_amount,
+        reversal.next.provider_credit, reversal.next.owner_credit, current.id,
+      ]
+    );
   }
-
-  const previousRefunded = Math.max(0, refundedTotal - refundAmount);
-  const remainingBefore = Math.max(0, orderTotal - previousRefunded);
-  if (!remainingBefore || !refundAmount) return null;
-  const ratio = Math.min(1, refundAmount / remainingBefore);
-  const providerAmount = round2(Number(current.provider_amount) * (1 - ratio));
-  const ownerAmount = round2(Number(current.owner_amount) * (1 - ratio));
-  await conn.query(
-    'UPDATE commission_records SET provider_amount = ?, owner_amount = ? WHERE id = ?',
-    [providerAmount, ownerAmount, current.id]
-  );
-  return {
-    id: Number(current.id), status: 'active', full: false,
-    provider_amount: providerAmount, owner_amount: ownerAmount,
-  };
+  return { id: Number(current.id), locked: false, full: Boolean(reversal.full), ...reversal.next };
 }
 
 /**
@@ -397,9 +515,15 @@ async function personalCommissionsOf(db, storeId, month) {
               owner_amount, owner_credit, amount_basis
        FROM commission_records
        WHERE store_id = ? AND rule_month = ? AND status = 'active' AND owner_user_id IS NOT NULL
+       UNION ALL
+       -- 锁账后跨月退款生成的负向提成/当量调整，计入退款发生月；order_id 置 NULL 不参与成交单数
+       SELECT NULL AS order_id, user_id AS uid, user_name AS name,
+              amount, credit, 0 AS basis
+       FROM commission_refund_adjustments
+       WHERE store_id = ? AND rule_month = ? AND status = 'active' AND user_id IS NOT NULL
      ) t
      GROUP BY uid, name`,
-    [storeId, month, storeId, month]
+    [storeId, month, storeId, month, storeId, month]
   );
   const map = new Map();
   for (const row of rows) {
@@ -607,9 +731,72 @@ async function listAdjustments(db, id, query, user) {
   return paged(items, total, page, pageSize);
 }
 
+/** 月度提成锁账列表：admin 可查全部门店，店长限本店；可按月份过滤。 */
+async function listMonthLocks(db, query, user) {
+  const month = query.rule_month ? validMonth(query.rule_month) : null;
+  const where = [];
+  const params = [];
+  const scope = storeFilter(user, 'store_id');
+  if (scope.sql) { where.push(scope.sql); params.push(...scope.params); }
+  else if (query.store_id) { where.push('store_id = ?'); params.push(Number(query.store_id)); }
+  if (month) { where.push('rule_month = ?'); params.push(month); }
+  const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const [items] = await db.query(
+    `SELECT * FROM commission_month_locks ${clause} ORDER BY rule_month DESC, store_id ASC, id DESC`,
+    params
+  );
+  return { items };
+}
+
+/** 确认月度账单并锁账（admin/店长）；幂等：同店同月已锁则直接返回已有记录。 */
+async function lockMonth(db, payload, user) {
+  const storeId = await ruleStore(db, user, payload.store_id);
+  const ruleMonth = validMonth(payload.rule_month || payload.month);
+  const note = str(payload.note, { max: 255 }) || null;
+  return withTransaction(db, async (conn) => {
+    const [existing] = await conn.query(
+      'SELECT * FROM commission_month_locks WHERE store_id = ? AND rule_month = ? LIMIT 1',
+      [storeId, ruleMonth]
+    );
+    if (existing.length) {
+      return { ...existing[0], already_locked: true };
+    }
+    const [inserted] = await conn.query(
+      `INSERT INTO commission_month_locks (store_id, rule_month, note, locked_by, locked_by_name)
+       VALUES (?,?,?,?,?)`,
+      [storeId, ruleMonth, note, user.id, user.name]
+    );
+    await record(conn, {
+      module: 'project', entity: 'commission_month_lock', entityId: inserted.insertId, action: 'lock',
+      actor: { id: user.id, name: user.name },
+      after: { store_id: storeId, rule_month: ruleMonth, note },
+    });
+    const [rows] = await conn.query('SELECT * FROM commission_month_locks WHERE id = ?', [inserted.insertId]);
+    return rows[0];
+  });
+}
+
+/** 解锁仅系统管理员（账单纠错通道），保留 audit 轨迹。 */
+async function unlockMonth(db, id, user) {
+  if (!isAdmin(user)) fail('commission_lock_unlock_forbidden', 403);
+  const lockId = Number(id);
+  if (!lockId) badRequest('lock_id_required');
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM commission_month_locks WHERE id = ? LIMIT 1', [lockId]);
+    if (!rows.length) notFound('month_lock_not_found');
+    await conn.query('DELETE FROM commission_month_locks WHERE id = ?', [lockId]);
+    await record(conn, {
+      module: 'project', entity: 'commission_month_lock', entityId: lockId, action: 'unlock',
+      actor: { id: user.id, name: user.name }, before: rows[0],
+    });
+    return { ok: true, id: lockId };
+  });
+}
+
 module.exports = {
   DEFAULT_RULE, currentMonth, ruleFor, allocateForOrder, settleOrderAfterPayment,
-  reverseForOrder, refundForOrder,
+  reverseForOrder, refundForOrder, computeRefundReversalState,
+  isMonthLocked, listMonthLocks, lockMonth, unlockMonth,
   personalCommissionsOf,
   listRecords, getRule, putRule, adjust, listAdjustments,
 };

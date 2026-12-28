@@ -1655,7 +1655,13 @@ async function listLeads(db, query, user) {
              ORDER BY r.id DESC LIMIT 1) AS pending_claim_request_id,
             (SELECT r.requested_by_name FROM lead_claim_requests r
              WHERE r.lead_id = l.id AND r.status = 'pending'
-             ORDER BY r.id DESC LIMIT 1) AS pending_claim_by_name
+             ORDER BY r.id DESC LIMIT 1) AS pending_claim_by_name,
+            (SELECT cr.id FROM prospect_conversion_requests cr
+             WHERE cr.lead_id = l.id AND cr.status = 'pending'
+             ORDER BY cr.id DESC LIMIT 1) AS pending_conversion_id,
+            (SELECT cr.request_no FROM prospect_conversion_requests cr
+             WHERE cr.lead_id = l.id AND cr.status = 'pending'
+             ORDER BY cr.id DESC LIMIT 1) AS pending_conversion_no
      FROM leads l
      LEFT JOIN stores s ON s.id = l.store_id
      LEFT JOIN customers c ON c.id = l.customer_id
@@ -2122,6 +2128,11 @@ async function getLeadDetail(db, id, user) {
   const [prospects] = await db.query(
     'SELECT id, prospect_no, status FROM prospects WHERE lead_id = ? LIMIT 1', [lead.id]
   );
+  const [conversionRequests] = await db.query(
+    `SELECT id, request_no, status, quiz_total, expected_amount, review_remark, created_at, reviewed_at
+     FROM prospect_conversion_requests WHERE lead_id = ? ORDER BY id DESC LIMIT 1`,
+    [lead.id]
+  );
   let customer = null;
   if (lead.customer_id) {
     const [rows] = await db.query(
@@ -2135,6 +2146,7 @@ async function getLeadDetail(db, id, user) {
     transfers,
     customer,
     prospect: prospects[0] || null,
+    conversion_request: conversionRequests[0] || null,
   };
 }
 

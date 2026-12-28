@@ -377,6 +377,18 @@ async function convertLead() {
 
 async function respondProspectConversion(ctx, result) {
   ctx.body = result;
+  // 店员转化申请：落 pending 审批单，通知本店店长（admin 在审批中心同样可审）
+  if (result && result.conversion_approval_required) {
+    ctx.status = 202;
+    await notificationService.dispatch(ctx.app, {
+      roles: ['store_manager'], storeId: result.store_id,
+      title: '线索转化商机申请待审批',
+      content: `${ctx.state.user.name} 提交线索「${result.lead_no || result.lead_id}」转化商机申请`
+        + `（问卷 ${result.quiz_total ?? '-'} 分，单号 ${result.request_no}），请审批；通过后自动创建商机。`,
+      type: 'approval', bizType: 'prospect_conversion', bizId: result.request_id,
+    });
+    return;
+  }
   if (result && result.requires_approval) {
     ctx.status = 200;
     if (result.new_approval) {

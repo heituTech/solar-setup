@@ -14,7 +14,7 @@ const pdmService = require('../pdm/service');
 const targetsService = require('../targets/service');
 const refundService = require('../project/refund-service');
 
-const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote', 'package_publish', 'prospect_loss', 'ownership_transfer', 'project_create', 'staff_target_change', 'customer_refund'];
+const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote', 'package_publish', 'prospect_loss', 'prospect_conversion', 'ownership_transfer', 'project_create', 'staff_target_change', 'customer_refund'];
 const APPROVER_ROLES = ['store_manager', 'admin'];
 
 const UNION_SQL = `
@@ -108,6 +108,20 @@ const UNION_SQL = `
   JOIN prospects pr ON pr.id = r.prospect_id
   LEFT JOIN stores s ON s.id = r.store_id
   UNION ALL
+  SELECT 'prospect_conversion' AS biz_type, r.id AS biz_id,
+         r.request_no AS biz_no, COALESCE(r.customer_name, l.contact_name, r.lead_no) AS title,
+         CONCAT('线索转化商机申请 · 问卷 ', COALESCE(r.quiz_total, 0), ' 分',
+                CASE WHEN COALESCE(r.expected_amount, 0) > 0
+                     THEN CONCAT(' · 预计金额 ', FORMAT(r.expected_amount, 2)) ELSE '' END) AS summary,
+         r.customer_id, NULL AS project_id,
+         r.requested_by, r.requested_by_name, r.store_id, s.name AS store_name,
+         r.status AS raw_status, r.created_at,
+         CASE WHEN r.status = 'pending' THEN 'pending'
+              WHEN r.status = 'approved' THEN 'approved' ELSE 'rejected' END AS status_group
+  FROM prospect_conversion_requests r
+  LEFT JOIN leads l ON l.id = r.lead_id
+  LEFT JOIN stores s ON s.id = r.store_id
+  UNION ALL
   SELECT 'ownership_transfer' AS biz_type, r.id AS biz_id,
          COALESCE(r.object_no, CONCAT(r.object_type, '#', r.object_id)) AS biz_no,
          CONCAT(CASE r.object_type WHEN 'lead' THEN '线索移交审批：'
@@ -198,6 +212,7 @@ function detailPath(row) {
   if (row.biz_type === 'material_issue' && row.project_id) return `/projects/${row.project_id}`;
   if (row.biz_type === 'project_create') return '/projects';
   if (row.biz_type === 'prospect_loss') return '/prospects';
+  if (row.biz_type === 'prospect_conversion') return '/leads';
   if (row.biz_type === 'customer_refund' && row.customer_id) {
     return `/customers?customer_id=${row.customer_id}&refund_id=${row.biz_id}`;
   }
@@ -309,6 +324,24 @@ async function approvalMeta(db, bizType, bizId) {
     );
     if (!rows.length) notFound('approval_not_found');
     return { ...rows[0], biz_no: rows[0].prospect_no, title: rows[0].prospect_name };
+  }
+  if (bizType === 'prospect_conversion') {
+    const [rows] = await db.query(
+      `SELECT r.*, l.contact_name AS lead_contact_name, l.phone AS lead_phone, l.intent AS lead_intent
+       FROM prospect_conversion_requests r
+       LEFT JOIN leads l ON l.id = r.lead_id
+       WHERE r.id = ? LIMIT 1`, [bizId]
+    );
+    if (!rows.length) notFound('approval_not_found');
+    const request = rows[0];
+    let payload = null;
+    try { payload = JSON.parse(request.payload_json || '{}'); } catch { payload = null; }
+    return {
+      ...request,
+      payload,
+      biz_no: request.request_no,
+      title: request.customer_name || request.lead_no || `lead#${request.lead_id}`,
+    };
   }
   if (bizType === 'ownership_transfer') {
     const [rows] = await db.query('SELECT * FROM ownership_transfer_requests WHERE id = ? LIMIT 1', [bizId]);
@@ -437,6 +470,8 @@ async function decideApproval(db, bizType, bizId, action, payload, user) {
     detail = await projectService.reviewLeadClaimRequest(db, id, approve, payload || {}, user);
   } else if (bizType === 'prospect_loss') {
     await prospectService.reviewProspectLoss(db, id, approve, payload || {}, user);
+  } else if (bizType === 'prospect_conversion') {
+    detail = await prospectService.reviewConversionRequest(db, id, approve, payload || {}, user);
   } else if (bizType === 'ownership_transfer') {
     detail = await transferService.reviewTransferRequest(db, id, approve, payload || {}, user);
   } else if (bizType === 'project_create') {

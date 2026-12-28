@@ -1004,6 +1004,14 @@ export default {
   '默认隐藏已流失商机，可在状态筛选中选择「已流失」单独查询；店员提交流失需店长审批': 'Lost prospects are hidden by default; select "Lost" in the status filter to query them. Clerk-submitted loss requests require store-manager approval.',
   '默认隐藏已流失线索，可在状态筛选中选择「流失线索」单独查询；线索流失可直接生效': 'Lost leads are hidden by default; select "Lost Lead" in the status filter to query them. Lead loss takes effect immediately without approval.',
 
+  // ---- 销售线索转商机审批（店员发起 → 店长/管理员审批，2026-12）----
+  线索转化商机审批: 'Lead-to-Opportunity Conversion Approval',
+  转化审批中: 'Conversion Pending Approval',
+  '转化申请已提交，等待店长/管理员审批': 'Conversion request submitted; pending store-manager/admin approval',
+  '转化申请 {no} 已提交，等待店长或管理员审批；审批通过后将自动创建商机。': 'Conversion request {no} has been submitted and is waiting for store-manager or admin approval. The opportunity will be created automatically once approved.',
+  '该线索已有待审批的转化申请，请勿重复提交': 'This lead already has a conversion request pending approval; please do not resubmit.',
+  '转化申请被重复商机仲裁阻塞，请先处理重复机会仲裁': 'The conversion request is blocked by duplicate-opportunity arbitration; please resolve the arbitration first.',
+
   // ---- 客户全局可见/线索查重增强 + 任务树节点详情与合格线索开关（2026-12）----
   '显示已合格线索': 'Show Qualified Leads',
   '默认隐藏已合格线索；开启后仅显示未转化的合格线索，已转化的以商机节点展示': 'Qualified leads are hidden by default. When enabled, only unconverted qualified leads are shown; converted ones appear as prospect nodes.',

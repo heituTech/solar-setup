@@ -158,6 +158,11 @@ const statusType = (value) => LEAD_STATUS_TYPE[value] || 'info';
 // 同店可读；店员仅本人名下可写
 const canWriteRow = (row) => auth.isAdmin || auth.role === 'store_manager'
   || (auth.role === 'store_clerk' && Number(row.owner_user_id) === Number(auth.user?.id));
+// 详情抽屉：该线索存在待审批的转化申请时，隐藏 Convert 按钮并展示审批中状态
+const pendingConversionRequest = computed(() => {
+  const cr = detail.value?.conversion_request;
+  return cr && cr.status === 'pending' ? cr : null;
+});
 const ownersForStore = (storeId) => owners.value.filter(
   (owner) => !storeId || Number(owner.store_id) === Number(storeId),
 );
@@ -487,6 +492,11 @@ async function qualifyLead(row) {
     ElMessage.warning(t('线索信息未达到转商机要求：{missing}', { missing: missing || t('请先完善线索信息') }));
     return;
   }
+  // 已有待审批转化申请：禁止重复打开问卷（后端同样以 409 conversion_request_pending 兜底）
+  if (row.pending_conversion_id) {
+    ElMessage.warning(t('转化申请已提交，等待店长/管理员审批'));
+    return;
+  }
   // 资料已齐全但状态尚未手动置为「已合格」：点 Convert 本身即合格判定，先补状态再打开转化问卷。
   // 后端 /qualify 仍保留 qualified 硬门禁；PATCH 会写审计日志，状态推进可追溯。
   if (row.status !== 'qualified') {
@@ -528,6 +538,18 @@ async function submitQualify() {
       quiz_authority: prospectForm.quiz_authority,
     };
     const prospect = await post(`/project/leads/${prospectTarget.value.id}/qualify`, payload);
+    if (prospect && prospect.conversion_approval_required) {
+      prospectDialog.value = false;
+      await ElMessageBox.alert(
+        t('转化申请 {no} 已提交，等待店长或管理员审批；审批通过后将自动创建商机。', {
+          no: prospect.request_no || '',
+        }),
+        t('转化审批中'),
+        { confirmButtonText: t('我知道了'), type: 'success' },
+      );
+      await load();
+      return;
+    }
     if (prospect && prospect.requires_approval) {
       prospectDialog.value = false;
       await ElMessageBox.alert(
@@ -556,6 +578,8 @@ async function submitQualify() {
           : error.code === 'lead_info_incomplete' ? t('线索信息不完整：客户信息或中间人信息至少一组齐全，并完善意向描述和负责人')
             : error.code === 'prospect_quiz_required' ? t('请完成全部 5 个问卷问题')
               : error.code === 'duplicate_prospect_rejected' ? t('该线索已被店长判定为重复商机，不能转商机')
+              : error.code === 'conversion_request_pending' ? t('该线索已有待审批的转化申请，请勿重复提交')
+                : error.code === 'conversion_blocked_by_arbitration' ? t('转化申请被重复商机仲裁阻塞，请先处理重复机会仲裁')
                 : (error.message || t('操作失败')),
     );
   } finally {
@@ -839,9 +863,13 @@ onMounted(async () => {
             size="small" text type="primary" @click="openEdit(row)"
           >{{ !row.owner_user_id ? $t('分配') : $t('编辑') }}</el-button>
           <el-button
-            v-if="leadInfoReady(row) && canWriteRow(row) && !row.prospect_id"
+            v-if="leadInfoReady(row) && canWriteRow(row) && !row.prospect_id && !row.pending_conversion_id"
             size="small" text type="success" :loading="qualifyingId === row.id" @click="qualifyLead(row)"
           >{{ $t('转为商机') }}</el-button>
+          <el-tag
+            v-if="row.pending_conversion_id && !row.prospect_id"
+            size="small" type="warning" class="conversion-pending-tag"
+          >{{ $t('转化审批中') }}</el-tag>
           <el-button
             v-if="canWriteRow(row)"
             size="small" text type="danger" @click="removeLead(row)"
@@ -1110,12 +1138,15 @@ onMounted(async () => {
           <div v-if="!detail.followups.length" class="muted" style="margin-top:10px">{{ $t('暂无跟进记录') }}</div>
 
           <div v-if="leadInfoReady(detail.lead)
-            && !detail.prospect && canWriteRow(detail.lead)" class="drawer-footer">
+            && !detail.prospect && !pendingConversionRequest && canWriteRow(detail.lead)" class="drawer-footer">
             <el-button
               type="success"
               :loading="qualifyingId === detail.lead.id"
               @click="qualifyLead(detail.lead)"
             >{{ $t('转为商机') }}</el-button>
+          </div>
+          <div v-else-if="pendingConversionRequest" class="drawer-footer">
+            <el-tag type="warning">{{ $t('转化申请已提交，等待店长/管理员审批') }}</el-tag>
           </div>
           <div v-if="canTransfer && detail.lead.owner_user_id" class="drawer-footer">
             <el-button type="warning" @click="openTransfer(detail.lead)">{{ $t('移交线索') }}</el-button>

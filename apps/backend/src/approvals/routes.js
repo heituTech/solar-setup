@@ -12,6 +12,7 @@ const BIZ_LABELS = {
   quote: '报价审批',
   material_issue: '领料申请',
   lead_claim: '线索认领申请',
+  prospect_conversion: '线索转化商机审批',
   structural_quote: '结构工程报价',
   package_publish: '套餐上架申请',
   ownership_transfer: '线索/商机/订单移交审批',

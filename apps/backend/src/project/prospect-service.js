@@ -7,7 +7,7 @@
 
 const { withTransaction } = require('../common/db');
 const { record } = require('../common/audit');
-const { nextCode } = require('../common/codes');
+const { nextCode, dayPeriod } = require('../common/codes');
 const {
   badRequest, notFound, conflict, fail, str, money, pageParams, paged, sortClause,
 } = require('../common/http');
@@ -143,72 +143,228 @@ async function checkDuplicateProspectApproval(conn, lead, user) {
   return duplicateApprovalResult(lead, customer, duplicate, { id: inserted.insertId, status: 'pending' }, true);
 }
 
-/** Lead 合格转商机：继承归属与门店，一个 Lead 只能生成一个 Prospect。 */
-async function qualifyLead(db, leadId, payload, user) {
+/**
+ * Lead 合格转商机：继承归属与门店，一个 Lead 只能生成一个 Prospect。
+ * options.approvedRequest=true：店长/管理员审批转化申请通过后的内部重放，跳过店员审批分支；
+ * options.trustedApproval=true：调用方（审批服务）已完成审批权限校验，跳过线索写权限断言。
+ */
+async function qualifyLead(db, leadId, payload, user, options = {}) {
   const id = Number(leadId);
   if (!id) notFound('lead_not_found');
-  return withTransaction(db, async (conn) => {
-    const [leadRows] = await conn.query('SELECT * FROM leads WHERE id = ? FOR UPDATE', [id]);
-    if (!leadRows.length) notFound('lead_not_found');
-    const lead = leadRows[0];
-    assertLeadWritable(user, lead);
-    if (lead.status !== 'qualified') fail('lead_not_qualified', 409);
-    // 转商机前置校验：联系人、联系方式、意向描述、负责人、已合格
-    const info = leadCompleteness(lead);
-    if (!info.convertible) fail('lead_info_incomplete', 409, { missing: info.missing_fields });
-    // 转商机必须完成问卷，问卷总分决定商机等级
-    const quiz = parseProspectQuiz(payload);
-    if (!quiz) badRequest('prospect_quiz_required');
-    const [existing] = await conn.query('SELECT id FROM prospects WHERE lead_id = ? LIMIT 1', [lead.id]);
-    if (existing.length) conflict('prospect_exists');
+  return withTransaction(db, (conn) => qualifyLeadInTx(conn, id, payload, user, options));
+}
 
-    // 同客户存在未成交商机时，需店长审批通过后才能新增商机
-    const approval = await checkDuplicateProspectApproval(conn, lead, user);
-    if (approval) return approval;
+async function qualifyLeadInTx(conn, leadId, payload, user, options = {}) {
+  const id = Number(leadId);
+  if (!id) notFound('lead_not_found');
+  const [leadRows] = await conn.query('SELECT * FROM leads WHERE id = ? FOR UPDATE', [id]);
+  if (!leadRows.length) notFound('lead_not_found');
+  const lead = leadRows[0];
+  if (!options.trustedApproval) assertLeadWritable(user, lead);
+  if (lead.status !== 'qualified') fail('lead_not_qualified', 409);
+  // 转商机前置校验：联系人、联系方式、意向描述、负责人、已合格
+  const info = leadCompleteness(lead);
+  if (!info.convertible) fail('lead_info_incomplete', 409, { missing: info.missing_fields });
+  // 转商机必须完成问卷，问卷总分决定商机等级
+  const quiz = parseProspectQuiz(payload);
+  if (!quiz) badRequest('prospect_quiz_required');
+  const [existing] = await conn.query('SELECT id FROM prospects WHERE lead_id = ? LIMIT 1', [lead.id]);
+  if (existing.length) conflict('prospect_exists');
 
-    // 客户信息齐全时，转商机同步/创建客户档案；仅中间人信息齐全时允许先建商机，不构造空客户。
-    const email = str(payload.email, { max: 120 });
-    const customerInfoComplete = isCustomerInfoComplete(lead);
-    const customer = customerInfoComplete
-      ? await syncLeadCustomerProfile(conn, lead, user, { email })
-      : null;
-    const prospectName = customer?.name || lead.contact_name || lead.referrer_name;
-    const prospectPhone = customer
-      ? (normalizePhone(customer.phone || lead.phone) || null)
-      : normalizePhone(lead.phone);
+  // 同客户存在未成交商机时，需店长审批通过后才能新增商机
+  const approval = await checkDuplicateProspectApproval(conn, lead, user);
+  if (approval) return approval;
 
-    const amount = money(payload.expected_amount, 0);
-    const expectedCloseDate = dateOnly(payload.expected_close_date, 'invalid_expected_close_date');
-    const levelInfo = await resolveProspectLevelByScore(conn, quiz.quiz_total);
-    const prospectNo = await nextCode(conn, 'prospect', 'PS', { width: 4 });
-    const [inserted] = await conn.query(
-      `INSERT INTO prospects
-       (prospect_no, lead_id, customer_id, store_id, name, phone, email, source, status,
-        level_id, level_name, level_score,
-        quiz_willingness, quiz_requirement, quiz_budget, quiz_timeline, quiz_authority, quiz_total,
-        owner_user_id, owner_user_name, converter_user_id, converter_user_name, converted_at,
-        expected_amount, expected_close_date, qualified_at, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?,'in_progress',?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?,NOW(),?,?)`,
-      [prospectNo, lead.id, customer ? customer.id : null, lead.store_id,
-        prospectName, prospectPhone,
-        customer ? (email || customer.email || null) : (email || null), lead.source,
-        levelInfo.id, levelInfo.name, levelInfo.score,
-        quiz.quiz_willingness, quiz.quiz_requirement, quiz.quiz_budget,
-        quiz.quiz_timeline, quiz.quiz_authority, quiz.quiz_total,
-        lead.owner_user_id, lead.owner_user_name, user.id, user.name,
-        amount, expectedCloseDate, user.id, user.name]
+  // 销售人员（store_clerk）发起转化：不直接建商机，先落转化审批申请，
+  // 店长/管理员审批通过后由 reviewConversionRequest 以 approvedRequest 重放本函数。
+  if (!options.approvedRequest && user.role === 'store_clerk') {
+    return createConversionRequestInTx(conn, lead, payload, user, quiz);
+  }
+
+  // 客户信息齐全时，转商机同步/创建客户档案；仅中间人信息齐全时允许先建商机，不构造空客户。
+  const email = str(payload.email, { max: 120 });
+  const customerInfoComplete = isCustomerInfoComplete(lead);
+  const customer = customerInfoComplete
+    ? await syncLeadCustomerProfile(conn, lead, user, { email })
+    : null;
+  const prospectName = customer?.name || lead.contact_name || lead.referrer_name;
+  const prospectPhone = customer
+    ? (normalizePhone(customer.phone || lead.phone) || null)
+    : normalizePhone(lead.phone);
+
+  const amount = money(payload.expected_amount, 0);
+  const expectedCloseDate = dateOnly(payload.expected_close_date, 'invalid_expected_close_date');
+  const levelInfo = await resolveProspectLevelByScore(conn, quiz.quiz_total);
+  const prospectNo = await nextCode(conn, 'prospect', 'PS', { width: 4 });
+  const [inserted] = await conn.query(
+    `INSERT INTO prospects
+     (prospect_no, lead_id, customer_id, store_id, name, phone, email, source, status,
+      level_id, level_name, level_score,
+      quiz_willingness, quiz_requirement, quiz_budget, quiz_timeline, quiz_authority, quiz_total,
+      owner_user_id, owner_user_name, converter_user_id, converter_user_name, converted_at,
+      expected_amount, expected_close_date, qualified_at, created_by, created_by_name)
+     VALUES (?,?,?,?,?,?,?,?,'in_progress',?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?,NOW(),?,?)`,
+    [prospectNo, lead.id, customer ? customer.id : null, lead.store_id,
+      prospectName, prospectPhone,
+      customer ? (email || customer.email || null) : (email || null), lead.source,
+      levelInfo.id, levelInfo.name, levelInfo.score,
+      quiz.quiz_willingness, quiz.quiz_requirement, quiz.quiz_budget,
+      quiz.quiz_timeline, quiz.quiz_authority, quiz.quiz_total,
+      lead.owner_user_id, lead.owner_user_name, user.id, user.name,
+      amount, expectedCloseDate, user.id, user.name]
+  );
+  await record(conn, {
+    module: 'project', entity: 'prospect', entityId: inserted.insertId, action: 'create',
+    actor: { id: user.id, name: user.name },
+    after: {
+      prospect_no: prospectNo, lead_id: Number(lead.id),
+      store_id: Number(lead.store_id), owner_user_id: Number(lead.owner_user_id),
+      conversion_request_id: options.conversionRequestId || null,
+    },
+  });
+  const [rows] = await conn.query('SELECT * FROM prospects WHERE id = ?', [inserted.insertId]);
+  return rows[0];
+}
+
+/**
+ * 店员提交线索转化商机申请：完整保存转化问卷原文，审批通过后原样重放。
+ * 同一线索存在 pending 申请时拒绝重复提交（线索行已在 qualifyLeadInTx 内 FOR UPDATE）。
+ */
+async function createConversionRequestInTx(conn, lead, payload, user, quiz) {
+  const [existing] = await conn.query(
+    "SELECT id FROM prospect_conversion_requests WHERE lead_id = ? AND status = 'pending' LIMIT 1 FOR UPDATE",
+    [lead.id]
+  );
+  if (existing.length) fail('conversion_request_pending', 409);
+  const requestNo = await nextCode(conn, 'prospect_conversion_request', 'PCV', {
+    period: dayPeriod(), separator: '-', width: 4,
+  });
+  const amount = money(payload.expected_amount, 0);
+  const customerName = lead.contact_name || lead.referrer_name || null;
+  const [inserted] = await conn.query(
+    `INSERT INTO prospect_conversion_requests
+     (request_no, store_id, lead_id, lead_no, customer_id, customer_name,
+      quiz_total, expected_amount, payload_json, status,
+      requested_by, requested_by_name, requested_by_role)
+     VALUES (?,?,?,?,?,?,?,? ,?,'pending',?,?,?)`,
+    [requestNo, lead.store_id, lead.id, lead.lead_no || null, lead.customer_id || null, customerName,
+      quiz.quiz_total, amount, JSON.stringify(payload || {}),
+      user.id, user.name, user.role || 'store_clerk']
+  );
+  await record(conn, {
+    module: 'project', entity: 'prospect_conversion_request', entityId: inserted.insertId,
+    action: 'request', actor: { id: user.id, name: user.name },
+    after: {
+      request_no: requestNo, lead_id: Number(lead.id), lead_no: lead.lead_no || null,
+      store_id: Number(lead.store_id), quiz_total: quiz.quiz_total,
+    },
+  });
+  return {
+    conversion_approval_required: true,
+    request_id: Number(inserted.insertId),
+    request_no: requestNo,
+    status: 'pending',
+    lead_id: Number(lead.id),
+    lead_no: lead.lead_no || null,
+    store_id: Number(lead.store_id),
+    quiz_total: quiz.quiz_total,
+  };
+}
+
+/**
+ * 店长/管理员审批线索转化申请：
+ *  - 驳回：仅更新申请单状态并写审计，不产生商机；
+ *  - 通过：以申请人身份重放问卷内容走统一转化核心（保留问卷评分/等级/客户同步/重复仲裁），
+ *    成功后回写申请单与 prospect id。审批权限由 approvals 服务统一校验（店长限本店）。
+ */
+async function reviewConversionRequest(db, requestId, approve, payload, user) {
+  const id = Number(requestId);
+  if (!id) badRequest('invalid_approval_id');
+  const reviewRemark = str(payload && payload.remark, { max: 255 }) || null;
+
+  if (!approve) {
+    return withTransaction(db, async (conn) => {
+      const [rows] = await conn.query(
+        'SELECT * FROM prospect_conversion_requests WHERE id = ? FOR UPDATE', [id]
+      );
+      if (!rows.length) notFound('approval_not_found');
+      const request = rows[0];
+      if (request.status !== 'pending') fail('approval_processed', 409);
+      await conn.query(
+        `UPDATE prospect_conversion_requests
+         SET status = 'rejected', reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(), review_remark = ?
+         WHERE id = ?`,
+        [user.id, user.name, reviewRemark, id]
+      );
+      await record(conn, {
+        module: 'project', entity: 'prospect_conversion_request', entityId: id,
+        action: 'reject', actor: { id: user.id, name: user.name },
+        before: { status: 'pending' }, after: { status: 'rejected', review_remark: reviewRemark },
+      });
+      return {
+        id, status: 'rejected',
+        requested_by: Number(request.requested_by) || null, store_id: Number(request.store_id),
+      };
+    });
+  }
+
+  // 通过：先在独立事务内执行统一转化核心（与 reviewProspectLoss 同一编排风格，避免跨事务嵌套）。
+  const [reqRows] = await db.query(
+    'SELECT * FROM prospect_conversion_requests WHERE id = ? LIMIT 1', [id]
+  );
+  if (!reqRows.length) notFound('approval_not_found');
+  const request = reqRows[0];
+  if (request.status !== 'pending') fail('approval_processed', 409);
+
+  let storedPayload = {};
+  try {
+    storedPayload = JSON.parse(request.payload_json || '{}') || {};
+  } catch {
+    storedPayload = {};
+  }
+  // 转化产生的商机归属/创建/转化人沿用申请销售（与无商机工单 created_by=申请人 同口径）。
+  const converterUser = {
+    id: request.requested_by,
+    name: request.requested_by_name,
+    role: request.requested_by_role || 'store_clerk',
+    store_id: request.store_id,
+  };
+  const prospect = await qualifyLead(
+    db, request.lead_id, storedPayload, converterUser,
+    { approvedRequest: true, trustedApproval: true, conversionRequestId: id }
+  );
+  // 极端并发：审批通过重放时撞上重复商机仲裁，仲裁单已在转化事务内落库，申请单保持 pending 供仲裁后复审。
+  if (prospect && prospect.requires_approval) {
+    fail('conversion_blocked_by_arbitration', 409, { arbitration_id: prospect.arbitration_id });
+  }
+
+  await withTransaction(db, async (conn) => {
+    const [locked] = await conn.query(
+      'SELECT id FROM prospect_conversion_requests WHERE id = ? FOR UPDATE', [id]
+    );
+    if (!locked.length) notFound('approval_not_found');
+    await conn.query(
+      `UPDATE prospect_conversion_requests
+       SET status = 'approved', reviewed_by = ?, reviewed_by_name = ?, reviewed_at = NOW(),
+           review_remark = ?, created_prospect_id = ?, created_prospect_no = ?
+       WHERE id = ? AND status = 'pending'`,
+      [user.id, user.name, reviewRemark, prospect.id, prospect.prospect_no, id]
     );
     await record(conn, {
-      module: 'project', entity: 'prospect', entityId: inserted.insertId, action: 'create',
-      actor: { id: user.id, name: user.name },
+      module: 'project', entity: 'prospect_conversion_request', entityId: id,
+      action: 'approve', actor: { id: user.id, name: user.name },
+      before: { status: 'pending' },
       after: {
-        prospect_no: prospectNo, lead_id: Number(lead.id),
-        store_id: Number(lead.store_id), owner_user_id: Number(lead.owner_user_id),
+        status: 'approved', review_remark: reviewRemark,
+        prospect_id: Number(prospect.id), prospect_no: prospect.prospect_no,
       },
     });
-    const [rows] = await conn.query('SELECT * FROM prospects WHERE id = ?', [inserted.insertId]);
-    return rows[0];
   });
+  return {
+    id, status: 'approved',
+    prospect_id: Number(prospect.id), prospect_no: prospect.prospect_no,
+    requested_by: Number(request.requested_by) || null, store_id: Number(request.store_id),
+  };
 }
 
 /**
@@ -629,4 +785,5 @@ module.exports = {
   winProspect,
   createLossRequest,
   reviewProspectLoss,
+  reviewConversionRequest,
 };

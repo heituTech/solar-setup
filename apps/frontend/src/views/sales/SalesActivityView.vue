@@ -725,6 +725,8 @@ const leadCanClaim = computed(() => {
 const leadCanQualify = computed(() => {
   const lead = currentLead.value;
   if (!lead || !leadCanWrite.value || leadDetail.value?.prospect) return false;
+  // 店员提交的转化申请待店长/管理员审批期间，隐藏转化入口（驳回后可重新提交）
+  if (leadDetail.value?.conversion_request?.status === 'pending') return false;
   // 资料五项齐全即可转化；状态未 qualified 时点击 Convert 会自动补置（见 openQualifyDialog）
   return leadInfoReady(lead);
 });
@@ -950,6 +952,18 @@ async function submitQuiz() {
       const lead = quizCtx.target;
       const payload = { expected_amount: quizCtx.expectedAmount, ...quizCtx.answers };
       const prospect = await post(`/project/leads/${lead.id}/qualify`, payload);
+      if (prospect && prospect.conversion_approval_required) {
+        quizCtx.visible = false;
+        await ElMessageBox.alert(
+          t('转化申请 {no} 已提交，等待店长或管理员审批；审批通过后将自动创建商机。', {
+            no: prospect.request_no || '',
+          }),
+          t('转化审批中'),
+          { confirmButtonText: t('我知道了'), type: 'success' },
+        );
+        await afterMutation();
+        return;
+      }
       if (prospect && prospect.requires_approval) {
         quizCtx.visible = false;
         await ElMessageBox.alert(
@@ -985,7 +999,9 @@ async function submitQuiz() {
           : error.code === 'lead_info_incomplete' ? t('线索信息不完整，请先完善联系人、联系方式、意向描述和负责人')
             : error.code === 'prospect_quiz_required' ? t('请完成全部 5 个问卷问题')
               : error.code === 'duplicate_prospect_rejected' ? t('该线索已被店长判定为重复商机，不能转商机')
-                : (error.message || t('操作失败')),
+                : error.code === 'conversion_request_pending' ? t('该线索已有待审批的转化申请，请勿重复提交')
+                  : error.code === 'conversion_blocked_by_arbitration' ? t('转化申请被重复商机仲裁阻塞，请先处理重复机会仲裁')
+                  : (error.message || t('操作失败')),
     );
   } finally {
     quizCtx.saving = false;
@@ -1718,6 +1734,11 @@ onBeforeUnmount(() => {
             >
               {{ $t('转为商机') }}
             </el-button>
+            <el-tag
+              v-if="leadDetail?.conversion_request?.status === 'pending'"
+              type="warning"
+              size="small"
+            >{{ $t('转化审批中') }}</el-tag>
           </template>
 
           <template v-else-if="detailType === 'prospect' && currentProspect">

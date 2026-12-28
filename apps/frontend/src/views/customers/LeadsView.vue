@@ -1257,7 +1257,23 @@ onMounted(async () => {
 .quiz-list { display: flex; flex-direction: column; gap: 10px; width: 100%; }
 .quiz-item { border: 1px solid var(--el-border-color-lighter); border-radius: 6px; padding: 8px 12px; }
 .quiz-question { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
-.quiz-item :deep(.el-radio) { margin-right: 0; }
+/* 单选项必须占满题目卡片并允许长译文（英/高棉语）换行，防止 390px 弹窗右缘静默截断 */
+.quiz-item :deep(.el-radio) {
+  margin-right: 0;
+  width: 100%;
+  align-self: stretch;
+  height: auto;
+  min-height: 28px;
+  align-items: flex-start;
+  white-space: normal;
+}
+.quiz-item :deep(.el-radio__input) { margin-top: 3px; }
+.quiz-item :deep(.el-radio__label) {
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
 .quiz-total { font-size: 13px; }
 .quiz-total .muted { font-size: 12px; }
 .followup-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }

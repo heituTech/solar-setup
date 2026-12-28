@@ -1146,7 +1146,7 @@ onMounted(async () => {
             >{{ $t('转为商机') }}</el-button>
           </div>
           <div v-else-if="pendingConversionRequest" class="drawer-footer">
-            <el-tag type="warning">{{ $t('转化申请已提交，等待店长/管理员审批') }}</el-tag>
+            <el-tag type="warning" class="conversion-pending-banner">{{ $t('转化申请已提交，等待店长/管理员审批') }}</el-tag>
           </div>
           <div v-if="canTransfer && detail.lead.owner_user_id" class="drawer-footer">
             <el-button type="warning" @click="openTransfer(detail.lead)">{{ $t('移交线索') }}</el-button>
@@ -1276,6 +1276,32 @@ onMounted(async () => {
 }
 .quiz-total { font-size: 13px; }
 .quiz-total .muted { font-size: 12px; }
+/* 抽屉底部「转化审批中」长标签：整行展示并允许换行，禁止省略号截断 */
+.conversion-pending-banner {
+  width: 100%;
+  height: auto;
+  min-height: 32px;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.5;
+  padding: 8px 12px;
+  border-radius: 6px;
+  text-align: left;
+}
+.conversion-pending-banner :deep(span) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+/* 列表行内审批中标签（高棉语等长译文）同样允许换行 */
+.conversion-pending-tag {
+  white-space: normal;
+  height: auto;
+  line-height: 1.4;
+  max-width: 100%;
+}
+.conversion-pending-tag :deep(span) { white-space: normal; overflow-wrap: anywhere; }
 .followup-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .drawer-footer { margin-top: 16px; display: flex; justify-content: flex-end; }
 .customer-option { display: flex; justify-content: space-between; gap: 12px; min-width: 0; }

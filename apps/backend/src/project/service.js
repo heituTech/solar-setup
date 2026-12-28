@@ -24,6 +24,7 @@ const {
   isCustomerInfoComplete,
   isReferrerInfoComplete,
   hasCompleteLeadContact,
+  leadCompleteness,
 } = require('./lead-referrer');
 
 /** 项目工单状态机（顺序即主链路） */
@@ -916,26 +917,7 @@ function quizGradeOf(total) {
   return 'D';
 }
 
-// 线索资料完善度：客户信息或中间人信息至少一组齐全，再结合意向/来源/负责人/备注。
-const LEAD_INFO_RULES = [
-  { label: '客户信息或中间人信息（至少一组齐全）', weight: 45, ok: (lead) => hasCompleteLeadContact(lead) },
-  { label: '意向描述（至少 5 个字）', weight: 25, ok: (lead) => String(lead.intent || '').trim().length >= 5 },
-  { label: '来源', weight: 10, ok: (lead) => Boolean(lead.source) },
-  { label: '负责人', weight: 10, ok: (lead) => Boolean(lead.owner_user_id) },
-  { label: '备注', weight: 10, ok: (lead) => Boolean(String(lead.remark || '').trim()) },
-  { label: '状态需设为已合格', weight: 0, ok: (lead) => lead.status === 'qualified' },
-];
-
-/** 计算线索完整度、缺失项与是否可转商机。 */
-function leadCompleteness(lead) {
-  let score = 0;
-  const missing = [];
-  for (const rule of LEAD_INFO_RULES) {
-    if (rule.ok(lead)) score += rule.weight;
-    else missing.push(rule.label);
-  }
-  return { completeness: score, missing_fields: missing, convertible: missing.length === 0 };
-}
+// 线索资料完善度 / 可转商机判定统一收敛在 ./lead-referrer 的 leadCompleteness（含纯函数单测）。
 
 function tagValue(payload, field, allowed, before, errorCode) {
   if (payload[field] === undefined) return before[field] || null;
@@ -1614,9 +1596,10 @@ async function listLeads(db, query, user) {
   if (query.claim_stage) { where.push('l.claim_stage = ?'); params.push(String(query.claim_stage)); }
   if (query.source) { where.push('l.source = ?'); params.push(String(query.source)); }
   if (String(query.unassigned || '') === '1') where.push('l.owner_user_id IS NULL');
-  // 仅看可转商机：资料完整 + 已设为合格 + 已有负责人
+  // 仅看可转商机：与 leadCompleteness 的五个计分项同口径（客户/中间人信息组、意向、来源、负责人、备注）。
+  // 「状态=已合格」是转化动作门禁而非资料门禁：前端点 Convert 时会自动补置 qualified，
+  // 故筛选不再强制状态，避免出现“资料 100% 却在可转列表中查不到”的矛盾。
   if (String(query.convertible || '') === '1') {
-    where.push("l.status = 'qualified'");
     where.push(`(
       (CHAR_LENGTH(TRIM(COALESCE(l.contact_name, ''))) > 0
         AND (CHAR_LENGTH(TRIM(COALESCE(l.phone, ''))) > 0
@@ -1628,7 +1611,9 @@ async function listLeads(db, query, user) {
         AND CHAR_LENGTH(TRIM(COALESCE(l.referrer_relationship, ''))) > 0)
     )`);
     where.push("CHAR_LENGTH(TRIM(COALESCE(l.intent, ''))) >= 5");
+    where.push("CHAR_LENGTH(TRIM(COALESCE(l.source, ''))) > 0");
     where.push('l.owner_user_id IS NOT NULL');
+    where.push("CHAR_LENGTH(TRIM(COALESCE(l.remark, ''))) >= 1");
   }
   if (query.store_id && isAdmin(user)) { where.push('l.store_id = ?'); params.push(Number(query.store_id)); }
   // 问卷等级 / 总分 / 维度得分筛选

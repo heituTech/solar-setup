@@ -13,6 +13,8 @@ import {
   ORDER_STATUS as ORDER_STATUS_MAP,
   LEAD_STATUS_TYPE,
   PROSPECT_STATUS_TYPE,
+  leadInfoReady,
+  leadMissingInfo,
 } from '@/utils/format';
 import { QUIZ_ITEMS } from '@/constants/quiz';
 import TicketDrawer from '@/views/aftersales/TicketDrawer.vue';
@@ -723,7 +725,8 @@ const leadCanClaim = computed(() => {
 const leadCanQualify = computed(() => {
   const lead = currentLead.value;
   if (!lead || !leadCanWrite.value || leadDetail.value?.prospect) return false;
-  return lead.status === 'qualified';
+  // 资料五项齐全即可转化；状态未 qualified 时点击 Convert 会自动补置（见 openQualifyDialog）
+  return leadInfoReady(lead);
 });
 
 const orderCanConfirm = computed(() => !!currentOrder.value
@@ -874,6 +877,7 @@ const quizCtx = reactive({
   visible: false,
   mode: 'qualify',
   saving: false,
+  qualifying: false,
   target: null,
   expectedAmount: 0,
   answers: {
@@ -897,13 +901,30 @@ function resetQuizAnswers() {
   for (const item of QUIZ_ITEMS) quizCtx.answers[item.key] = null;
 }
 
-function openQualifyDialog() {
+async function openQualifyDialog() {
   const lead = currentLead.value;
   if (!lead) return;
-  if (lead.convertible === false) {
-    const missing = (lead.missing_fields || []).map((item) => t(item)).join('、');
+  if (!leadInfoReady(lead)) {
+    const missing = leadMissingInfo(lead).map((item) => t(item)).join('、');
     ElMessage.warning(t('线索信息未达到转商机要求：{missing}', { missing: missing || t('请先完善线索信息') }));
     return;
+  }
+  // 资料齐全但状态未合格：点 Convert 即合格判定，先补 qualified（后端 /qualify 仍硬校验），
+  // PATCH 写审计日志；失败（如无负责人）则中止并提示。
+  if (lead.status !== 'qualified') {
+    quizCtx.qualifying = true;
+    try {
+      await patch(`/project/leads/${lead.id}`, { status: 'qualified' });
+      lead.status = 'qualified';
+    } catch (error) {
+      ElMessage.error(
+        error.code === 'lead_owner_required' ? t('合格线索必须已有负责人')
+          : (error.message || t('操作失败')),
+      );
+      return;
+    } finally {
+      quizCtx.qualifying = false;
+    }
   }
   quizCtx.mode = 'qualify';
   quizCtx.target = lead;
@@ -1688,7 +1709,13 @@ onBeforeUnmount(() => {
             </el-button>
             <el-button v-if="leadCanWrite" size="small" @click="syncLeadCustomer">{{ $t('同步客户') }}</el-button>
             <el-button v-if="canAssignOwner" size="small" @click="openLeadAssign">{{ $t('分配 / 改派 Owner') }}</el-button>
-            <el-button v-if="leadCanQualify" type="primary" size="small" @click="openQualifyDialog">
+            <el-button
+              v-if="leadCanQualify"
+              type="primary"
+              size="small"
+              :loading="quizCtx.qualifying"
+              @click="openQualifyDialog"
+            >
               {{ $t('转为商机') }}
             </el-button>
           </template>

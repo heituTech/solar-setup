@@ -30,6 +30,28 @@ export const LEAD_STATUS_TYPE = {
   new: 'info', unassigned: 'warning', assigned: 'primary', contacted: 'warning',
   qualified: 'success', disqualified: 'danger', lost_lead: 'danger',
 };
+// 后端 leadCompleteness 中零权重状态门禁的中文标签（i18n 以中文原文为 key）。
+// 资料完整度（五个计分项）与“是否已手动置为 qualified”是两件事，前端展示/按钮需分开判断。
+export const LEAD_QUALIFIED_RULE_LABEL = '状态需设为已合格';
+
+/**
+ * 线索资料是否已齐全（与合格状态无关）：齐全即应给出 Convert to Prospect 入口，
+ * 点击时由前端自动补 PATCH status=qualified，不再让销售卡在隐藏前置步骤。
+ * 优先用新后端下发的 info_complete；旧后端无该字段时，用“100 分且缺失项仅剩状态门禁”兼容。
+ */
+export function leadInfoReady(row) {
+  if (!row) return false;
+  if (typeof row.info_complete === 'boolean') return row.info_complete;
+  return Number(row.completeness) === 100
+    && Array.isArray(row.missing_fields)
+    && row.missing_fields.every((label) => label === LEAD_QUALIFIED_RULE_LABEL);
+}
+
+/** 真正的资料缺失项（剔除零权重的“需已合格”状态门禁），用于提示销售补资料。 */
+export function leadMissingInfo(row) {
+  if (!row || !Array.isArray(row.missing_fields)) return [];
+  return row.missing_fields.filter((label) => label !== LEAD_QUALIFIED_RULE_LABEL);
+}
 export const PROSPECT_STATUS = {
   in_progress: '进行中', quoted: '已报价', negotiating: '谈判中',
   won: '已成交', lost: '已流失', on_hold: '暂缓',

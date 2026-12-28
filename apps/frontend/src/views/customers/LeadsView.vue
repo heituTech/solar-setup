@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { get, post, patch, del } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import { t } from '@/i18n';
-import { LEAD_STATUS, LEAD_STATUS_TYPE } from '@/utils/format';
+import { LEAD_STATUS, LEAD_STATUS_TYPE, leadInfoReady, leadMissingInfo } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
 import PhoneInput from '@/components/PhoneInput.vue';
 import { QUIZ_ITEMS } from '@/constants/quiz';
@@ -478,11 +478,34 @@ async function claim(row) {
   }
 }
 
-function qualifyLead(row) {
-  if (!row.convertible) {
-    const missing = (row.missing_fields || []).map((item) => t(item)).join('、');
+// 正在自动补置 qualified 的线索 id（Convert 按钮 loading，防重复点击）
+const qualifyingId = ref(null);
+
+async function qualifyLead(row) {
+  if (!leadInfoReady(row)) {
+    const missing = leadMissingInfo(row).map((item) => t(item)).join('、');
     ElMessage.warning(t('线索信息未达到转商机要求：{missing}', { missing: missing || t('请先完善线索信息') }));
     return;
+  }
+  // 资料已齐全但状态尚未手动置为「已合格」：点 Convert 本身即合格判定，先补状态再打开转化问卷。
+  // 后端 /qualify 仍保留 qualified 硬门禁；PATCH 会写审计日志，状态推进可追溯。
+  if (row.status !== 'qualified') {
+    qualifyingId.value = row.id;
+    try {
+      await patch(`/project/leads/${row.id}`, { status: 'qualified' });
+      row.status = 'qualified';
+      if (detail.value?.lead && Number(detail.value.lead.id) === Number(row.id)) {
+        detail.value.lead.status = 'qualified';
+      }
+    } catch (error) {
+      ElMessage.error(
+        error.code === 'lead_owner_required' ? t('合格线索必须已有负责人')
+          : (error.message || t('操作失败')),
+      );
+      return;
+    } finally {
+      qualifyingId.value = null;
+    }
   }
   prospectTarget.value = row;
   prospectForm.expected_amount = 0;
@@ -729,10 +752,16 @@ onMounted(async () => {
       <el-table-column :label="$t('资料完整度')" width="150">
         <template #default="{ row }">
           <el-tooltip
-            v-if="row.missing_fields && row.missing_fields.length"
-            :content="`${$t('待完善')}：${row.missing_fields.map((item) => $t(item)).join('、')}`"
+            v-if="leadMissingInfo(row).length"
+            :content="`${$t('待完善')}：${leadMissingInfo(row).map((item) => $t(item)).join('、')}`"
           >
             <el-progress :percentage="row.completeness || 0" :stroke-width="12" :show-text="false" style="width:80px" />
+          </el-tooltip>
+          <el-tooltip
+            v-else-if="leadInfoReady(row) && row.status !== 'qualified'"
+            :content="$t('资料已齐全：点击「转为商机」将先把线索置为已合格，再填写转化问卷')"
+          >
+            <el-progress :percentage="row.completeness || 100" :stroke-width="12" :show-text="false" status="warning" style="width:80px" />
           </el-tooltip>
           <el-progress v-else :percentage="100" :stroke-width="12" :show-text="false" style="width:80px" />
           <span class="muted" style="margin-left:6px">{{ row.completeness || 0 }}%</span>
@@ -741,6 +770,7 @@ onMounted(async () => {
       <el-table-column :label="$t('可转商机')" width="100" align="center">
         <template #default="{ row }">
           <el-tag v-if="row.convertible" size="small" type="success">{{ $t('可转') }}</el-tag>
+          <el-tag v-else-if="leadInfoReady(row)" size="small" type="warning">{{ $t('待合格') }}</el-tag>
           <el-tag v-else size="small" type="info">{{ $t('待完善') }}</el-tag>
         </template>
       </el-table-column>
@@ -809,8 +839,8 @@ onMounted(async () => {
             size="small" text type="primary" @click="openEdit(row)"
           >{{ !row.owner_user_id ? $t('分配') : $t('编辑') }}</el-button>
           <el-button
-            v-if="row.status === 'qualified' && canWriteRow(row) && !row.prospect_id"
-            size="small" text type="success" @click="qualifyLead(row)"
+            v-if="leadInfoReady(row) && canWriteRow(row) && !row.prospect_id"
+            size="small" text type="success" :loading="qualifyingId === row.id" @click="qualifyLead(row)"
           >{{ $t('转为商机') }}</el-button>
           <el-button
             v-if="canWriteRow(row)"
@@ -1017,8 +1047,15 @@ onMounted(async () => {
             <el-descriptions-item :label="$t('意向描述')">{{ detail.lead.intent || '-' }}</el-descriptions-item>
             <el-descriptions-item :label="$t('资料完整度')">
               {{ detail.lead.completeness ?? '-' }}%
-              <span v-if="detail.lead.missing_fields?.length" class="muted">
-                （{{ $t('待完善') }}：{{ detail.lead.missing_fields.map((item) => $t(item)).join('、') }}）
+              <span v-if="leadMissingInfo(detail.lead).length" class="muted">
+                （{{ $t('待完善') }}：{{ leadMissingInfo(detail.lead).map((item) => $t(item)).join('、') }}）
+              </span>
+              <span
+                v-else-if="leadInfoReady(detail.lead) && detail.lead.status !== 'qualified'"
+                class="muted"
+                style="color:var(--el-color-warning)"
+              >
+                （{{ $t('资料已齐全，可直接转为商机') }}）
               </span>
             </el-descriptions-item>
             <el-descriptions-item :label="$t('状态')">
@@ -1072,9 +1109,13 @@ onMounted(async () => {
           </el-table>
           <div v-if="!detail.followups.length" class="muted" style="margin-top:10px">{{ $t('暂无跟进记录') }}</div>
 
-          <div v-if="detail.lead.status === 'qualified'
+          <div v-if="leadInfoReady(detail.lead)
             && !detail.prospect && canWriteRow(detail.lead)" class="drawer-footer">
-            <el-button type="success" @click="qualifyLead(detail.lead)">{{ $t('转为商机') }}</el-button>
+            <el-button
+              type="success"
+              :loading="qualifyingId === detail.lead.id"
+              @click="qualifyLead(detail.lead)"
+            >{{ $t('转为商机') }}</el-button>
           </div>
           <div v-if="canTransfer && detail.lead.owner_user_id" class="drawer-footer">
             <el-button type="warning" @click="openTransfer(detail.lead)">{{ $t('移交线索') }}</el-button>

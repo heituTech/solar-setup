@@ -210,16 +210,15 @@ async function salesOverview(db, user, query = {}) {
 }
 
 /**
- * 销售看板（原任务树）聚合：按门店 → 人员（店长/销售/结构/电气/队长）→ 类型分组 → 叶子。
+ * 销售看板（原任务树）聚合：仅 admin/店长/店员可访问；按门店 → 人员（店长/销售/结构/电气/队长）→ 类型分组 → 叶子。
  * 与 salesOverview 的区别：
- * - 支持门店选择：admin 全量/指定门店；店长、店员固定本店；工程师/队长可取 user_stores 负责门店（含自身 store_id 兜底）
+ * - 支持门店选择：admin 全量/指定门店；店长、店员固定本店
  * - 人员节点包含店长与跨门店角色（售后工单任务 Owner 可能是他们）
  * - 叶子包含 lead/prospect/order/aftersales_ticket，不再包含 customer
  * - 线索/商机/订单按 store_id 聚合（含未分配），不再仅按销售员 owner/created_by
  */
 const KANBAN_ROLES = [
   'admin', 'store_manager', 'store_clerk',
-  'electrical_engineer', 'structural_engineer', 'construction_captain',
 ];
 const CROSS_STORE_ROLES = ['electrical_engineer', 'structural_engineer', 'construction_captain'];
 const KANBAN_LEAD_HIDDEN_STATUSES = ['lost_lead', 'disqualified'];

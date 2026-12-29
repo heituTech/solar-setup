@@ -45,7 +45,7 @@ const MENUS = [
     icon: Odometer,
     children: [
       { path: '/dashboard', label: '概览', icon: Odometer, perm: 'page:dashboard' },
-      { path: '/sales/activity', label: 'Kanban', icon: TrendCharts, roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain'] },
+      { path: '/sales/activity', label: 'Kanban', icon: TrendCharts, roles: ['admin', 'store_manager', 'store_clerk'] },
       { path: '/agent', label: 'AI 助手', icon: MagicStick, perm: 'page:agent' },
       { path: '/notifications', label: '消息中心', icon: Bell, perm: 'page:notifications' },
     ],

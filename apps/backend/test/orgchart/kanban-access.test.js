@@ -15,27 +15,22 @@ function scopeOnlyDb() {
   };
 }
 
-test('门店销售 Kanban 向电气/结构工程师、施工队长和店员开放', () => {
-  for (const role of [
-    'admin', 'store_manager', 'store_clerk',
-    'electrical_engineer', 'structural_engineer', 'construction_captain',
-  ]) {
+test('门店销售 Kanban 仅向管理员、店长和店员开放，工程师/施工队长不可见', () => {
+  for (const role of ['admin', 'store_manager', 'store_clerk']) {
     assert.equal(orgchart.KANBAN_ROLES.includes(role), true);
+  }
+  for (const role of ['electrical_engineer', 'structural_engineer', 'construction_captain']) {
+    assert.equal(orgchart.KANBAN_ROLES.includes(role), false);
   }
 });
 
-test('电气工程师通过 Kanban 角色与门店范围校验', async () => {
-  await assert.rejects(
-    orgchart.kanbanOverview(scopeOnlyDb(), { id: 21, role: 'electrical_engineer', store_id: 3 }, {}),
-    /scope-passed-stop/
-  );
-});
-
-test('结构工程师通过 Kanban 角色与门店范围校验', async () => {
-  await assert.rejects(
-    orgchart.kanbanOverview(scopeOnlyDb(), { id: 22, role: 'structural_engineer', store_id: 3 }, {}),
-    /scope-passed-stop/
-  );
+test('电气工程师、结构工程师、施工队长被 Kanban 入口拒绝', async () => {
+  for (const role of ['electrical_engineer', 'structural_engineer', 'construction_captain']) {
+    await assert.rejects(
+      orgchart.kanbanOverview(scopeOnlyDb(), { id: 21, role, store_id: 3 }, {}),
+      (error) => error.status === 403 && error.message === 'forbidden'
+    );
+  }
 });
 
 test('无关角色仍被 Kanban 入口拒绝', async () => {

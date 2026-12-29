@@ -7,6 +7,10 @@ import { money } from '@/utils/format';
 import { MATERIAL_TAGS } from '@/utils/materialCategory';
 import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
+import ProductBatchOperationDialog from '@/components/ProductBatchOperationDialog.vue';
+
+// 批量上架/下架弹框（由产品主数据页迁移至本页，仅产品定价页签可用，接口仍为 admin 专属）
+const batchSaleVisible = ref(false);
 
 const route = useRoute();
 const tableRef = ref(null);
@@ -184,12 +188,20 @@ async function save() {
 <template>
   <div class="page pricing-page">
     <div class="page-header pricing-header">
-      <div class="page-title">{{ $t('销售定价') }}</div>
-      <el-radio-group v-model="pricingTarget" size="default">
-        <el-radio-button value="product">{{ $t('产品定价') }}</el-radio-button>
-        <el-radio-button value="service">{{ $t('服务定价') }}</el-radio-button>
-      </el-radio-group>
+      <div class="page-title">{{ $t('销售状态和价格') }}</div>
+      <div class="pricing-header__actions">
+        <el-button v-if="pricingTarget === 'product'" @click="batchSaleVisible = true">
+          {{ $t('批量上下架操作') }}
+        </el-button>
+        <el-radio-group v-model="pricingTarget" size="default">
+          <el-radio-button value="product">{{ $t('产品定价') }}</el-radio-button>
+          <el-radio-button value="service">{{ $t('服务定价') }}</el-radio-button>
+        </el-radio-group>
+      </div>
     </div>
+
+    <!-- 批量上架/下架：按供应商或品牌维度（自产品主数据页迁移，业务逻辑不变） -->
+    <ProductBatchOperationDialog v-model="batchSaleVisible" kind="sale" @done="load" />
 
     <el-alert
       v-if="pricingTarget === 'product'"
@@ -424,6 +436,13 @@ async function save() {
   justify-content: space-between;
   gap: 12px;
 }
+.pricing-header__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 .usage-tags {
   display: flex;
   flex-wrap: wrap;
@@ -454,6 +473,8 @@ async function save() {
     align-items: stretch;
     flex-direction: column;
   }
+  .pricing-header__actions { width: 100%; }
+  .pricing-header__actions .el-button { flex: 1 1 100%; min-height: 42px; }
   .pricing-header :deep(.el-radio-group) { width: 100%; }
   .pricing-header :deep(.el-radio-button) { width: 50%; }
   .pricing-header :deep(.el-radio-button__inner) { width: 100%; }

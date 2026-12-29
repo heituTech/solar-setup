@@ -35,7 +35,7 @@ const PAGE_CATALOG = [
   { code: 'page:procurement-costs', module: 'procurement', name: '成本价管理', roles: ['procurement_specialist'] },
   { code: 'page:procurement-product-attributes', module: 'procurement', name: '采购业务属性', roles: ['procurement_specialist'] },
   { code: 'page:procurement-suppliers', module: 'procurement', name: '供应商主数据', roles: [] },
-  { code: 'page:sales-pricing', module: 'sales', name: '销售定价', roles: [] },
+  { code: 'page:sales-pricing', module: 'sales', name: '销售状态和价格', roles: [] },
   { code: 'page:order-simulator', module: 'order-simulator', name: '订单模拟器', roles: ['store_manager', 'store_clerk'] },
   { code: 'page:commissions', module: 'sales', name: '提成与成交当量', roles: ['store_manager', 'store_clerk'] },
   // 项目工单与售后服务不对公司仓库开放（仓库只关心库存与发料）

@@ -5,6 +5,11 @@ export default {
   前往销售定价配置: 'Go to Sales Pricing',
   '服务价格已统一由「销售管理 - 销售定价」维护，避免两个入口重复修改导致口径不一致。':
     'Service prices are now maintained centrally under Sales Management - Sales Pricing to prevent inconsistent changes from two entries.',
+  前往销售状态和价格: 'Go to Sales Status & Pricing',
+  '服务价格已统一由「销售管理 - 销售状态和价格」维护，避免两个入口重复修改导致口径不一致。':
+    'Service prices are now maintained centrally under Sales Management - Sales Status & Pricing to prevent inconsistent changes from two entries.',
+  批量启停操作: 'Bulk Enable / Disable',
+  批量上下架操作: 'Bulk List / Delist',
   '产品主数据（PDM）': 'Product Master Data (PDM)',
   产品主数据: 'Product Master Data',
   产品参数: 'Product Parameters',

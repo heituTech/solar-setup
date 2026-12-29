@@ -15,6 +15,7 @@ import { useAuthStore } from '@/stores/auth';
 import ScrollTable from '@/components/ScrollTable.vue';
 import PackageSimulator from '@/components/PackageSimulator.vue';
 import ProductPicker from '@/components/ProductPicker.vue';
+import ProductBatchOperationDialog from '@/components/ProductBatchOperationDialog.vue';
 import SelectPopupButton from '@/components/SelectPopupButton.vue';
 
 const auth = useAuthStore();
@@ -477,60 +478,13 @@ async function toggleSaleStatus(row) {
   } catch (error) { if (error !== 'cancel') ElMessage.error(error.message); }
 }
 
-// ---------------- 批量操作（上下架 / 启用停用，按供应商或品牌维度） ----------------
-const batchDialog = ref(false);
-const batchSaving = ref(false);
-// field: sale_status（在售状态，上下架） | status（启用状态）
-const batchForm = reactive({ dimension: 'supplier', supplier_id: null, brand: '', field: 'sale_status', value: 'on_sale' });
+// ---------------- 批量启停（启用/停用，按供应商或品牌维度；弹框逻辑收敛至共享组件） ----------------
 const brandOptions = computed(() => [...new Set((options.value.products || [])
   .map((item) => (item.brand || '').trim()).filter(Boolean))].sort());
-const batchActionLabel = computed(() => {
-  if (batchForm.field === 'status') return batchForm.value === 'active' ? t('启用') : t('停用');
-  return batchForm.value === 'on_sale' ? t('上架') : t('下架');
-});
-const batchDialogTitle = computed(() => t('批量{action}', { action: batchActionLabel.value }));
-
-function openBatch(field, value) {
-  batchForm.dimension = 'supplier';
-  batchForm.supplier_id = null;
-  batchForm.brand = '';
-  batchForm.field = field;
-  batchForm.value = value;
-  batchDialog.value = true;
-}
-
-async function submitBatch() {
-  const payload = { [batchForm.field]: batchForm.value };
-  if (batchForm.dimension === 'supplier') {
-    if (!batchForm.supplier_id) return ElMessage.warning(t('请选择供应商'));
-    payload.supplier_id = batchForm.supplier_id;
-  } else {
-    if (!batchForm.brand) return ElMessage.warning(t('请选择品牌'));
-    payload.brand = batchForm.brand;
-  }
-  const actionLabel = batchActionLabel.value;
-  try {
-    await ElMessageBox.confirm(
-      t('确认按所选维度批量{action}全部产品？', { action: actionLabel }),
-      t('提示'), { confirmButtonText: t('确认执行'), cancelButtonText: t('取消'), type: 'warning' }
-    );
-  } catch (error) { return undefined; }
-  batchSaving.value = true;
-  try {
-    const endpoint = batchForm.field === 'status'
-      ? '/pdm/products/batch-status'
-      : '/pdm/products/batch-sale-status';
-    const res = await post(endpoint, payload);
-    ElMessage.success(t('批量{action}完成，共影响 {count} 个产品', { action: actionLabel, count: res.affected }));
-    batchDialog.value = false;
-    await loadProducts();
-    await loadOptions();
-  } catch (error) {
-    ElMessage.error(error.message || t('操作失败'));
-  } finally {
-    batchSaving.value = false;
-  }
-  return undefined;
+const batchStatusVisible = ref(false);
+function onBatchStatusDone() {
+  loadProducts();
+  loadOptions();
 }
 
 // ---------------- 套餐 ----------------
@@ -1138,19 +1092,19 @@ onMounted(loadOptions);
   <div class="page">
     <div class="page-header">
       <div class="page-title">{{ $t('产品主数据（PDM）') }}</div>
-      <el-button v-if="active === 'packages' && canMaintainPackages" type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>
-      <el-button v-else-if="active === 'service_packages' && canMaintain" type="primary" @click="openServicePackageCreate">+ {{ $t('新增服务组合') }}</el-button>
-      <template v-else-if="canMaintain">
-        <el-button v-if="active === 'products'" type="primary" @click="openProductCreate('material')">+ {{ $t('新增产品') }}</el-button>
-        <el-button v-else-if="active === 'combinations'" type="primary" @click="openComboCreate">+ {{ $t('新增产品组合') }}</el-button>
-        <el-button v-else-if="active === 'services'" type="primary" @click="openProductCreate('service')">+ {{ $t('新增服务') }}</el-button>
-      </template>
-      <template v-if="active === 'products' && canMaintain">
-        <el-button @click="openBatch('sale_status', 'on_sale')">{{ $t('批量上架') }}</el-button>
-        <el-button @click="openBatch('sale_status', 'off_sale')">{{ $t('批量下架') }}</el-button>
-        <el-button @click="openBatch('status', 'active')">{{ $t('批量启用') }}</el-button>
-        <el-button @click="openBatch('status', 'inactive')">{{ $t('批量停用') }}</el-button>
-      </template>
+      <div class="page-header__actions">
+        <el-button v-if="active === 'packages' && canMaintainPackages" type="primary" @click="openPackageCreate">+ {{ $t('新增套餐') }}</el-button>
+        <el-button v-else-if="active === 'service_packages' && canMaintain" type="primary" @click="openServicePackageCreate">+ {{ $t('新增服务组合') }}</el-button>
+        <template v-else-if="canMaintain">
+          <el-button v-if="active === 'products'" type="primary" @click="openProductCreate('material')">+ {{ $t('新增产品') }}</el-button>
+          <el-button v-else-if="active === 'combinations'" type="primary" @click="openComboCreate">+ {{ $t('新增产品组合') }}</el-button>
+          <el-button v-else-if="active === 'services'" type="primary" @click="openProductCreate('service')">+ {{ $t('新增服务') }}</el-button>
+        </template>
+        <!-- 批量启用/停用合并入口；批量上架/下架已迁移至「销售管理 - 销售状态和价格」 -->
+        <el-button v-if="active === 'products' && canMaintain" @click="batchStatusVisible = true">
+          {{ $t('批量启停操作') }}
+        </el-button>
+      </div>
     </div>
 
     <el-tabs v-model="active" type="border-card">
@@ -1161,40 +1115,14 @@ onMounted(loadOptions);
       <el-tab-pane :label="$t('套餐')" name="packages" />
     </el-tabs>
 
-    <!-- 批量操作（上下架 / 启用停用）：按供应商维度或品牌维度 -->
-    <el-dialog v-model="batchDialog" :title="batchDialogTitle" width="520px">
-      <el-form label-width="120px">
-        <el-form-item :label="$t('操作类型')">
-          <el-tag :type="batchForm.value === 'on_sale' || batchForm.value === 'active' ? 'success' : 'info'">
-            {{ batchActionLabel }}
-          </el-tag>
-          <span class="muted" style="margin-left:10px">
-            {{ batchForm.field === 'status' ? $t('产品启用状态') : $t('产品在售状态') }}
-          </span>
-        </el-form-item>
-        <el-form-item :label="$t('批量维度')">
-          <el-radio-group v-model="batchForm.dimension">
-            <el-radio value="supplier">{{ $t('按供应商') }}</el-radio>
-            <el-radio value="brand">{{ $t('按品牌') }}</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item v-if="batchForm.dimension === 'supplier'" :label="$t('供应商')" required>
-          <el-select v-model="batchForm.supplier_id" filterable :placeholder="$t('请选择供应商')" style="width:100%">
-            <el-option v-for="item in options.suppliers" :key="item.id" :label="item.name" :value="item.id" />
-          </el-select>
-        </el-form-item>
-        <el-form-item v-else :label="$t('品牌')" required>
-          <el-select v-model="batchForm.brand" filterable allow-create :placeholder="$t('请选择品牌')" style="width:100%">
-            <el-option v-for="item in brandOptions" :key="item" :label="item" :value="item" />
-          </el-select>
-        </el-form-item>
-        <div class="muted">{{ $t('批量操作仅影响所选维度下的物料产品，不改变价格与库存数据。') }}</div>
-      </el-form>
-      <template #footer>
-        <el-button @click="batchDialog = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" :loading="batchSaving" @click="submitBatch">{{ $t('确认执行') }}</el-button>
-      </template>
-    </el-dialog>
+    <!-- 批量启用/停用：按供应商维度或品牌维度（共享弹框组件） -->
+    <ProductBatchOperationDialog
+      v-model="batchStatusVisible"
+      kind="status"
+      :suppliers="options.suppliers || []"
+      :brands="brandOptions"
+      @done="onBatchStatusDone"
+    />
 
     <!-- 产品 / 服务 -->
     <template v-if="active === 'products' || active === 'services'">
@@ -1564,10 +1492,10 @@ onMounted(loadOptions);
                 {{ $t('最低服务价') }}：{{ productForm.min_service_price === null || productForm.min_service_price === undefined || productForm.min_service_price === '' ? '-' : money(productForm.min_service_price) }}
               </div>
               <div class="muted service-pricing-readonly__tip">
-                {{ $t('服务价格已统一由「销售管理 - 销售定价」维护，避免两个入口重复修改导致口径不一致。') }}
+                {{ $t('服务价格已统一由「销售管理 - 销售状态和价格」维护，避免两个入口重复修改导致口径不一致。') }}
               </div>
               <el-button type="primary" plain size="small" @click="goServicePricing">
-                {{ $t('前往销售定价配置') }}
+                {{ $t('前往销售状态和价格') }}
               </el-button>
             </div>
           </el-form-item>
@@ -1913,6 +1841,18 @@ onMounted(loadOptions);
 </template>
 
 <style scoped>
+.page-header__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+@media (max-width: 768px) {
+  .page-header__actions { width: 100%; }
+  .page-header__actions .el-button { flex: 1 1 auto; min-height: 40px; }
+}
 .pkg-detail-group { margin-top: 12px; }
 .pkg-detail-title { font-weight: 600; font-size: 13px; color: #606266; margin-bottom: 6px; }
 .pkg-group { margin-bottom: 10px; }

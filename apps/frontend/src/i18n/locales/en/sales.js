@@ -1,5 +1,6 @@
 export default {
   销售定价: 'Sales Pricing',
+  销售状态和价格: 'Sales Status & Pricing',
   采购成本价: 'Procurement Cost',
   毛利配置: 'Margin Settings',
   配置毛利: 'Configure Margin',

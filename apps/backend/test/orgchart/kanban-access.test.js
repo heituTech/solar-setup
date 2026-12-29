@@ -5,21 +5,42 @@ const assert = require('node:assert/strict');
 
 const orgchart = require('../../src/orgchart/service');
 
-test('电气工程师和结构工程师无权访问门店销售 Kanban 聚合接口', async () => {
-  for (const role of ['electrical_engineer', 'structural_engineer']) {
-    await assert.rejects(
-      orgchart.kanbanOverview(null, { id: 1, role, store_id: 3 }, {}),
-      (error) => error.status === 403 && error.message === 'forbidden'
-    );
+function scopeOnlyDb() {
+  return {
+    async query(sql) {
+      if (sql.includes('FROM stores')) return [[{ id: 3, code: 'S3', name: 'Store 3' }]];
+      if (sql.includes('FROM user_stores')) return [[{ store_id: 3 }]];
+      throw new Error('scope-passed-stop');
+    },
+  };
+}
+
+test('门店销售 Kanban 向电气/结构工程师、施工队长和店员开放', () => {
+  for (const role of [
+    'admin', 'store_manager', 'store_clerk',
+    'electrical_engineer', 'structural_engineer', 'construction_captain',
+  ]) {
+    assert.equal(orgchart.KANBAN_ROLES.includes(role), true);
   }
 });
 
-test('门店销售 Kanban 仍向店员和施工队长角色开放到后续数据范围校验', async () => {
-  // 这两个角色不应在 KANBAN_ROLES 入口被拒；db=null 时会在后续查询阶段失败。
-  for (const role of ['store_clerk', 'construction_captain']) {
-    await assert.rejects(
-      orgchart.kanbanOverview(null, { id: 2, role, store_id: 3 }, {}),
-      (error) => error.message !== 'forbidden' && error.status !== 403
-    );
-  }
+test('电气工程师通过 Kanban 角色与门店范围校验', async () => {
+  await assert.rejects(
+    orgchart.kanbanOverview(scopeOnlyDb(), { id: 21, role: 'electrical_engineer', store_id: 3 }, {}),
+    /scope-passed-stop/
+  );
+});
+
+test('结构工程师通过 Kanban 角色与门店范围校验', async () => {
+  await assert.rejects(
+    orgchart.kanbanOverview(scopeOnlyDb(), { id: 22, role: 'structural_engineer', store_id: 3 }, {}),
+    /scope-passed-stop/
+  );
+});
+
+test('无关角色仍被 Kanban 入口拒绝', async () => {
+  await assert.rejects(
+    orgchart.kanbanOverview(null, { id: 99, role: 'supplier', store_id: 3 }, {}),
+    (error) => error.status === 403 && error.message === 'forbidden'
+  );
 });

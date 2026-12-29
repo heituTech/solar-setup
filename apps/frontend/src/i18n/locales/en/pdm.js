@@ -349,6 +349,8 @@ export default {
   子产品: 'Component',
   校验: 'Check',
   通过: 'Pass',
+  子项校验通过: 'Valid',
+  包含子项: 'Components included',
   产品分类: 'Product Category',
   '选择此{type}': 'Select this {type}',
   服务定价方式: 'Service Pricing Mode',

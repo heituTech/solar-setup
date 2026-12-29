@@ -479,7 +479,7 @@ onMounted(async () => {
           <el-table-column v-if="validateComboComponents && detailRow?.product_type === 'combination'"
             :label="$t('校验')" min-width="150">
             <template #default="{ row }">
-              <span v-if="!componentIssue(row).length" class="product-detail__ok">{{ $t('通过') }}</span>
+              <span v-if="!componentIssue(row).length" class="product-detail__ok">{{ $t('子项校验通过') }}</span>
               <el-tag v-for="(msg, i) in componentIssue(row)" :key="i" size="small" type="danger"
                 class="product-detail__issue-tag">{{ msg }}</el-tag>
             </template>

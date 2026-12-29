@@ -336,7 +336,7 @@ async function getSimulation(db, id, user) {
 async function createSimulation(db, payload, user, meta = {}) {
   policy.assertCreateSimulation(user, 'create');
   const calc = await calculate(db, payload, user);
-  const defaultName = `项目订单模拟-${new Date().toISOString().slice(0, 10)}`;
+  const defaultName = `Project Order Simulation-${new Date().toISOString().slice(0, 10)}`;
   const name = str(payload.name, { max: 160 }) || defaultName;
   const remark = str(payload.remark, { max: 500 }) || null;
   const simulatedAt = calc.simulated_at

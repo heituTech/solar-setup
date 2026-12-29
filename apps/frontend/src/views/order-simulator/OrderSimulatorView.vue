@@ -327,7 +327,7 @@ async function reuseSimulation(row) {
   try {
     const data = row.items ? row : await get(`/order-simulator/simulations/${row.id}`);
     Object.assign(form, {
-      name: data.name ? `${data.name}-复用` : '',
+      name: data.name ? `${data.name}-Reuse` : '',
       store_id: data.store_id || options.value.stores[0]?.id || null,
       customer_id: data.customer_id || null,
       customer_name: data.customer_name || '',

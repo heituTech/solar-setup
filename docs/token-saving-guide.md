@@ -58,14 +58,14 @@ ssh -i ~/.ssh/id_ed25519 ai-deploy@23.254.214.21 ...  # 目录 /opt/solar-erp
 
 ## 3. 把重复操作沉淀成 Skill（省最多的长期投资）
 
-**同一类操作重复 3 次，就固化成 Skill**，以后调用只传参数，不传完整步骤。当前已沉淀的：
+**同一类操作重复 3 次，就固化成 Skill**，以后调用只传参数，不传完整步骤。当前已沉淀的（都在 `.trae/skills/` 下）：
 - `solar-erp-release` —— UAT / 生产发布与回滚清单（Docker Compose 部署）。
+- `cdp-390-verify` —— 前端改动后一条命令验 390px 视口：自动签 admin token 注入、截图、断言 scrollWidth≤390 + console 0 报错。`node .trae/skills/cdp-390-verify/scripts/verify.mjs --routes /erp/,/erp/order-simulator`。
+- `uat-mysql-query` —— 输入 SQL 查 UAT/生产 solar_erp，封装 SSH + sudo docker exec + utf8mb4，中文不乱码。`bash .trae/skills/uat-mysql-query/scripts/query.sh "SHOW TABLES;" [uat|prod]`。
+  - （`cdp-390-verify` 已内置「免密签 admin token」，见 `scripts/sign-token.sh`，不再单独建 Skill。）
 
-**建议新增的 Skill（按重复频率）**：
-1. **CDP 390px 页面验证** —— 输入 URL + token，输出截图 + scrollWidth + console 报错。每次前端改动都要做。
-2. **UAT MySQL 查询** —— 输入 SQL，输出结果（封装上面的 SSH 模板）。
-3. **后端单域测试 + 回归** —— 输入域名单，跑该域测试 + 全量基线。
-4. **免密登录签发 token** —— 已在记忆里有脚本，固化成 Skill 避免每次写。
+**仍建议新增的 Skill（按重复频率）**：
+1. **后端单域测试 + 回归** —— 输入域名单，跑 `apps/backend/test/<域>/` 子集 + 全量基线（test:rules 95/95、test:commission 42/42）。
 
 > 沉淀 Skill 时，把项目特定的路径、凭据、命令都写进去，调用时只传变化的参数。
 

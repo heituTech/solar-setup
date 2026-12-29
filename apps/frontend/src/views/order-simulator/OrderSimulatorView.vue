@@ -25,7 +25,7 @@ const typeLabel = (value) => {
 };
 const productOf = (id) => (options.value.products || []).find((row) => Number(row.id) === Number(id));
 const PICKER_TYPES = ['material', 'combination', 'service', 'service_package', 'package'];
-const CREATE_ROLES = ['admin', 'store_manager', 'electrical_engineer', 'structural_engineer'];
+const CREATE_ROLES = ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'];
 const canCreate = computed(() => CREATE_ROLES.includes(auth.user?.role));
 const isAdmin = computed(() => auth.user?.role === 'admin');
 
@@ -33,7 +33,7 @@ function canManageRow(row) {
   if (!row) return false;
   if (isAdmin.value) return true;
   if (auth.user?.role === 'store_manager') return Number(row.store_id) === Number(auth.user?.store_id);
-  if (['electrical_engineer', 'structural_engineer'].includes(auth.user?.role)) {
+  if (['electrical_engineer', 'structural_engineer', 'store_clerk'].includes(auth.user?.role)) {
     return Number(row.created_by) === Number(auth.user?.id);
   }
   return false;

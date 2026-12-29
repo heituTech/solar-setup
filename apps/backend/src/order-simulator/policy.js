@@ -5,14 +5,14 @@
  * - admin：全量；
  * - store_manager：本门店读/写/删/延期/恢复以外的管理动作；
  * - electrical_engineer/structural_engineer：本门店可读，本人创建可改/删/延期；
- * - store_clerk：只读；历史本人创建记录可响应延期。
+ * - store_clerk：本门店可读，可创建，本人创建可改/删/延期；
  */
 
 const READ_ROLES = Object.freeze([
   'admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer',
 ]);
 const CREATE_ROLES = Object.freeze([
-  'admin', 'store_manager', 'electrical_engineer', 'structural_engineer',
+  'admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer',
 ]);
 const MANAGER_ROLES = Object.freeze(['store_manager']);
 const ENGINEER_ROLES = Object.freeze(['electrical_engineer', 'structural_engineer']);
@@ -82,7 +82,7 @@ function canUpdateSimulation(user, row) {
   if (isAdmin(user)) return true;
   if (!canReadSimulation(user, row)) return false;
   if (MANAGER_ROLES.includes(user.role)) return true;
-  if (ENGINEER_ROLES.includes(user.role)) return isCreator(user, row);
+  if (ENGINEER_ROLES.includes(user.role) || user.role === 'store_clerk') return isCreator(user, row);
   return false;
 }
 

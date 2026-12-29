@@ -18,13 +18,11 @@ const managerRow = { id: 102, store_id: 3, created_by: manager.id, status: 'acti
 const otherStoreRow = { id: 103, store_id: 9, created_by: otherManager.id, status: 'active' };
 const clerkOwnRow = { id: 104, store_id: 3, created_by: clerk.id, status: 'active' };
 
-test('订单模拟新增权限：仅 admin/店长/电气/结构工程师，店员只读', () => {
-  for (const user of [admin, manager, engineer, structural]) {
+test('订单模拟新增权限：admin/店长/店员/电气/结构工程师可创建', () => {
+  for (const user of [admin, manager, engineer, structural, clerk]) {
     assert.equal(policy.canCreateSimulation(user), true);
     assert.doesNotThrow(() => policy.assertCreateSimulation(user));
   }
-  assert.equal(policy.canCreateSimulation(clerk), false);
-  assert.throws(() => policy.assertCreateSimulation(clerk), /order_simulation_permission_denied/);
   assert.throws(() => policy.assertCreateSimulation(null), /unauthorized/);
 });
 
@@ -36,18 +34,23 @@ test('订单模拟读取权限：同门店只读角色可见，跨店被拒', ()
   assert.throws(() => policy.assertReadSimulation(otherManager, ownRow), /order_simulation_permission_denied/);
 });
 
-test('订单模拟编辑/删除：店长管本店，工程师仅本人，店员不可写', () => {
+test('订单模拟编辑/删除：店长管本店，工程师/店员仅本人，非本人或跨店被拒', () => {
   assert.equal(policy.canUpdateSimulation(admin, ownRow), true);
   assert.equal(policy.canUpdateSimulation(manager, ownRow), true);
   assert.equal(policy.canUpdateSimulation(engineer, ownRow), true);
   assert.equal(policy.canUpdateSimulation(structural, { ...ownRow, created_by: structural.id }), true);
+  assert.equal(policy.canUpdateSimulation(clerk, clerkOwnRow), true);
+  // 非本人 / 跨店不可写
   assert.equal(policy.canUpdateSimulation(engineer, managerRow), false);
-  assert.equal(policy.canUpdateSimulation(clerk, clerkOwnRow), false);
+  assert.equal(policy.canUpdateSimulation(clerk, managerRow), false);
+  assert.equal(policy.canUpdateSimulation(clerk, otherStoreRow), false);
   assert.equal(policy.canUpdateSimulation(otherManager, ownRow), false);
 
   assert.doesNotThrow(() => policy.assertUpdateSimulation(engineer, ownRow, 'update'));
+  assert.doesNotThrow(() => policy.assertUpdateSimulation(clerk, clerkOwnRow, 'update'));
+  assert.doesNotThrow(() => policy.assertDeleteSimulation(clerk, clerkOwnRow, 'delete'));
   assert.throws(() => policy.assertUpdateSimulation(engineer, managerRow, 'update'), /order_simulation_permission_denied/);
-  assert.throws(() => policy.assertDeleteSimulation(clerk, clerkOwnRow, 'delete'), /order_simulation_permission_denied/);
+  assert.throws(() => policy.assertUpdateSimulation(clerk, managerRow, 'update'), /order_simulation_permission_denied/);
 });
 
 test('订单模拟延期：创建人即使是历史店员也可响应本人提醒，非创建工程师不可', () => {

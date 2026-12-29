@@ -42,7 +42,12 @@ async function saveMarginDefaults() {
   try {
     const data = await put('/sales/product-pricing/margin-defaults', { rules: { ...marginDefaults } });
     if (data && data.rules) Object.assign(marginDefaults, data.rules);
-    ElMessage.success(t('默认零售毛利率已保存'));
+    const affected = Number(data?.affected || 0);
+    ElMessage.success(
+      affected > 0
+        ? t('默认零售毛利率已保存，已联动更新 {count} 个沿用默认口径的物料售价', { count: affected })
+        : t('默认零售毛利率已保存')
+    );
     defaultsVisible.value = false;
     await load();
   } catch (error) {
@@ -260,7 +265,7 @@ async function save() {
         :closable="false"
         show-icon
         class="mb12"
-        :title="$t('新物料初始化销售定价时按所属标签套用默认毛利率；已单独配置毛利率的产品保留其配置。项目订单报价毛利率统一按 30% 口径，不受此默认值影响。')"
+        :title="$t('新物料初始化销售定价时按所属标签套用默认毛利率；保存规则后，仍沿用旧默认毛利率的物料会按新毛利率联动重算售价，已单独配置毛利率或固定毛利额的产品保留其配置。项目订单报价毛利率统一按 30% 口径，不受此默认值影响。')"
       />
       <el-form>
         <el-form-item v-for="tag in MATERIAL_TAGS" :key="tag.value" :label="$t(tag.label)" required>

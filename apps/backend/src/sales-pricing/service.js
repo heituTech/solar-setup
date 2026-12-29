@@ -241,7 +241,11 @@ async function getRetailRate(conn, materialTag) {
   return Number.isFinite(rate) && rate > 0 && rate < 100 ? roundMoney(rate) : null;
 }
 
-/** 维护门店零售默认毛利率（仅 admin 路由可达），逐标签 upsert 并写审计。 */
+/**
+ * 维护门店零售默认毛利率（仅 admin 路由可达），逐标签 upsert 并写审计。
+ * 保存新规则时，仍沿用上一版标签默认毛利率的 rate 模式物料同步重算售价；
+ * 已手动改成其他毛利率或使用固定毛利额的产品视为单独配置，保持不变。
+ */
 async function updateMarginDefaultRules(db, body = {}, user = {}) {
   const incoming = (body && body.rules && typeof body.rules === 'object') ? body.rules : body;
   const tags = Object.keys(RETAIL_MARGIN_TAG_DEFAULTS);
@@ -254,6 +258,9 @@ async function updateMarginDefaultRules(db, body = {}, user = {}) {
     }
     normalized[tag] = roundMoney(rate);
   }
+  const previous = await getMarginDefaultRules(db);
+  const recalculated = {};
+  let affected = 0;
   await withTransaction(db, async (conn) => {
     for (const tag of tags) {
       await conn.query(
@@ -266,14 +273,56 @@ async function updateMarginDefaultRules(db, body = {}, user = {}) {
            updated_by_name = VALUES(updated_by_name)`,
         [tag, normalized[tag], user.id || null, user.name || null]
       );
+
+      const oldRate = roundMoney(previous.rules[tag]);
+      const newRate = normalized[tag];
+      if (oldRate === newRate) {
+        recalculated[tag] = 0;
+        continue;
+      }
+
+      const [priceResult] = await conn.query(
+        `UPDATE sales_product_pricing sp
+         JOIN products p ON p.id = sp.product_id
+         SET sp.margin_rate = ?,
+             sp.margin_amount = 0,
+             sp.cost_price = ROUND(COALESCE(p.cost_price, 0), 2),
+             sp.sale_price = ROUND(COALESCE(p.cost_price, 0) / (1 - ? / 100), 2),
+             sp.calculated_at = NOW(),
+             sp.updated_by = ?,
+             sp.updated_by_name = ?
+         WHERE p.product_type = 'material'
+           AND p.material_tag = ?
+           AND sp.margin_mode = 'rate'
+           AND sp.margin_rate = ?`,
+        [newRate, newRate, user.id || null, user.name || null, tag, oldRate]
+      );
+      const tagAffected = Number(priceResult.affectedRows || 0);
+      recalculated[tag] = tagAffected;
+      affected += tagAffected;
+
+      if (tagAffected > 0) {
+        await conn.query(
+          `UPDATE products p
+           JOIN sales_product_pricing sp ON sp.product_id = p.id
+           SET p.gross_margin = ?,
+               p.sale_price = sp.sale_price
+           WHERE p.product_type = 'material'
+             AND p.material_tag = ?
+             AND sp.margin_mode = 'rate'
+             AND sp.margin_rate = ?`,
+          [newRate, tag, newRate]
+        );
+      }
     }
     await record(conn, {
       module: 'sales-pricing', entity: 'margin_default_rules', entityId: null, action: 'update',
       actor: { id: user.id || null, name: user.name || null },
-      after: { channel: 'retail', rules: normalized },
+      before: { channel: 'retail', rules: previous.rules },
+      after: { channel: 'retail', rules: normalized, affected, recalculated },
     });
   });
-  return getMarginDefaultRules(db);
+  return { ...(await getMarginDefaultRules(db)), affected, recalculated };
 }
 
 /** 为物料/固定服务初始化销售定价记录，不覆盖已有配置。 */

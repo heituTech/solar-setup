@@ -61,4 +61,6 @@ export default {
   供应商是否还供货: 'Supplier Still Supplying',
   最近更新: 'Last Updated',
   维护属性: 'Edit Attributes',
+  '产品名称（模糊）': 'Product name (fuzzy)',
+  '产品编码（模糊）': 'Product code (fuzzy)',
 };

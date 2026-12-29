@@ -57,8 +57,17 @@ async function listCostPrices(db, query = {}) {
   const params = [];
   if (query.keyword) {
     where.push('(p.code LIKE ? OR p.name LIKE ? OR p.brand LIKE ? OR p.model LIKE ?)');
-    const like = `%${query.keyword}%`;
+    const like = `%${String(query.keyword).trim()}%`;
     params.push(like, like, like, like);
+  }
+  // 产品筛选器独立维度：名称/编码各自模糊匹配，可与分类、状态及 keyword 任意组合（AND）
+  if (query.name && String(query.name).trim()) {
+    where.push('p.name LIKE ?');
+    params.push(`%${String(query.name).trim()}%`);
+  }
+  if (query.code && String(query.code).trim()) {
+    where.push('p.code LIKE ?');
+    params.push(`%${String(query.code).trim()}%`);
   }
   if (query.category) { where.push('p.category = ?'); params.push(query.category); }
   if (query.status) { where.push('p.status = ?'); params.push(query.status); }

@@ -1,5 +1,5 @@
 <script setup>
-import { reactive, ref } from 'vue';
+import { onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { get, put } from '@/api/client';
 import { money } from '@/utils/format';
@@ -7,19 +7,56 @@ import { t } from '@/i18n';
 import ScrollTable from '@/components/ScrollTable.vue';
 
 const tableRef = ref(null);
-const filters = reactive({ keyword: '', status: '' });
+// 产品筛选器：产品名称 / 产品编码 / 产品分类 / 状态，多条件 AND 组合
+const filters = reactive({ name: '', code: '', category: '', status: '' });
+const categoryOptions = ref([]);
 const dialog = ref(false);
 const saving = ref(false);
 const current = ref(null);
 const form = reactive({ cost_price: 0, remark: '' });
+let debounceTimer = null;
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
-  const query = new URLSearchParams({ page, page_size, keyword: filters.keyword });
+  const query = new URLSearchParams({ page, page_size });
+  const name = filters.name.trim();
+  const code = filters.code.trim();
+  if (name) query.set('name', name);
+  if (code) query.set('code', code);
+  if (filters.category) query.set('category', filters.category);
   if (filters.status) query.set('status', filters.status);
   if (sort_by && sort_order) { query.set('sort_by', sort_by); query.set('sort_order', sort_order); }
   return get(`/procurement/cost-prices?${query.toString()}`);
 }
-function load() { tableRef.value?.reload(); }
+function load() {
+  clearTimeout(debounceTimer);
+  tableRef.value?.reload();
+}
+// 输入停止 300ms 后自动刷新列表（分类/状态为精确选择，立即刷新）
+function scheduleLoad() {
+  clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(() => tableRef.value?.reload(), 300);
+}
+watch(() => [filters.name, filters.code], scheduleLoad);
+watch(() => [filters.category, filters.status], load);
+
+function resetFilters() {
+  clearTimeout(debounceTimer);
+  filters.name = '';
+  filters.code = '';
+  filters.category = '';
+  filters.status = '';
+  tableRef.value?.reload();
+}
+
+onMounted(async () => {
+  try {
+    const options = await get('/master/options');
+    categoryOptions.value = (options.product_categories || [])
+      .filter((item) => !['package', 'combination'].includes(item.value));
+  } catch {
+    categoryOptions.value = [];
+  }
+});
 
 function openEdit(row) {
   current.value = row;
@@ -59,14 +96,19 @@ async function save() {
     <el-alert type="info" :closable="false" show-icon class="mb12"
       :title="$t('采购管理统一维护成本价：保存后将自动同步至销售管理，并按销售毛利配置重算销售价。')" />
 
-    <div class="filters">
-      <el-input v-model="filters.keyword" :placeholder="$t('编码 / 产品名称 / 品牌 / 型号')" clearable
-        style="width:260px" @keyup.enter="load" />
-      <el-select v-model="filters.status" :placeholder="$t('状态')" clearable style="width:120px" @change="load">
+    <div class="filters cost-price-filters">
+      <el-input v-model="filters.name" :placeholder="$t('产品名称（模糊）')" clearable class="cost-filter-item cost-filter-name" />
+      <el-input v-model="filters.code" :placeholder="$t('产品编码（模糊）')" clearable class="cost-filter-item cost-filter-code" />
+      <el-select v-model="filters.category" :placeholder="$t('产品分类')" clearable filterable
+        class="cost-filter-item cost-filter-category">
+        <el-option v-for="item in categoryOptions" :key="item.value" :value="item.value" :label="$t(item.label)" />
+      </el-select>
+      <el-select v-model="filters.status" :placeholder="$t('状态')" clearable class="cost-filter-item cost-filter-status">
         <el-option :label="$t('启用')" value="active" />
         <el-option :label="$t('停用')" value="inactive" />
       </el-select>
-      <el-button @click="load">{{ $t('查询') }}</el-button>
+      <el-button type="primary" @click="load">{{ $t('查询') }}</el-button>
+      <el-button @click="resetFilters">{{ $t('重置') }}</el-button>
     </div>
 
     <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 340px)">
@@ -122,4 +164,18 @@ async function save() {
 
 <style scoped>
 .mb12 { margin-bottom: 12px; }
+.cost-price-filters { align-items: center; }
+.cost-filter-name { width: 200px; }
+.cost-filter-code { width: 170px; }
+.cost-filter-category { width: 160px; }
+.cost-filter-status { width: 120px; }
+
+@media (max-width: 768px) {
+  .cost-price-filters { gap: 8px; }
+  .cost-price-filters .cost-filter-item,
+  .cost-price-filters .el-button {
+    width: 100%;
+    margin-left: 0;
+  }
+}
 </style>

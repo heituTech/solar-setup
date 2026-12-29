@@ -156,7 +156,8 @@ async function chooseProduct(row) {
         code: row.code, name: expanded.name || row.name, unit: row.unit, product_type: line.product_type,
       });
     } else {
-      const detail = await get(`/pdm/products/${row.id}`);
+      // ProductPicker 详情面板已拉取并校验过组合详情时直接复用，避免重复请求与额外延迟
+      const detail = row.__detail || await get(`/pdm/products/${row.id}`);
       line.components = (detail.components || []).map((item) => ({
         product_id: item.component_product_id,
         product_name: item.component_name,
@@ -462,7 +463,7 @@ onMounted(async () => { await loadOptions(); });
 
     <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品和服务')"
       :types="['material', 'combination', 'service']" service-usage="retail"
-      :selected-items="form.items" @select="chooseProduct" />
+      :selected-items="form.items" validate-combo-components @select="chooseProduct" />
 
     <el-dialog v-model="detailDialog" :title="$t('销售单详情')" width="700px">
       <template v-if="detail">

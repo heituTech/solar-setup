@@ -36,7 +36,7 @@ const PAGE_CATALOG = [
   { code: 'page:procurement-product-attributes', module: 'procurement', name: '采购业务属性', roles: ['procurement_specialist'] },
   { code: 'page:procurement-suppliers', module: 'procurement', name: '供应商主数据', roles: [] },
   { code: 'page:sales-pricing', module: 'sales', name: '销售状态和价格', roles: [] },
-  { code: 'page:order-simulator', module: 'order-simulator', name: '订单模拟器', roles: ['store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'] },
+  { code: 'page:order-simulator', module: 'order-simulator', name: '项目订单模拟器', roles: ['store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'] },
   { code: 'page:commissions', module: 'sales', name: '提成与成交当量', roles: ['store_manager', 'store_clerk'] },
   // 项目工单与售后服务不对公司仓库开放（仓库只关心库存与发料）
   { code: 'page:projects', module: 'projects', name: '项目工单', roles: ['store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance'] },
@@ -189,7 +189,7 @@ async function upsertPermission(db, row) {
 const MODULE_LABELS = {
   auth: '账号与权限', master: '主数据', pdm: '产品管理', product: '产品管理', supplier: '供应商产品', project: '项目/客户', sales: '销售', promotions: '促销', procurement: '采购管理',
   inventory: '库存', finance: '财务', targets: '门店目标', aftersales: '售后', notification: '消息',
-  'order-simulator': '订单模拟器',
+  'order-simulator': '项目订单模拟器',
   agent: 'AI 助手', common: '公共', 'org-chart': '员工信息',
 };
 

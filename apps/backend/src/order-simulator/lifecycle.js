@@ -86,9 +86,9 @@ async function sendReminders(db) {
         });
         continue;
       }
-      const title = truncate(`订单模拟「${row.name || row.sim_no || row.id}」即将到期`, 150);
+      const title = truncate(`项目订单模拟「${row.name || row.sim_no || row.id}」即将到期`, 150);
       const content = truncate(
-        `该订单模拟单保存期限至 ${row.expires_at || '第7天'}。如仍需使用，请在 7 天有效期内点击“延长 7 天”；逾期未操作将进入待删除状态，管理员可在随后 7 天内恢复。`,
+        `该项目订单模拟单保存期限至 ${row.expires_at || '第7天'}。如仍需使用，请在 7 天有效期内点击“延长 7 天”；逾期未操作将进入待删除状态，管理员可在随后 7 天内恢复。`,
         900
       );
       const dispatch = await notificationService.dispatch({ db }, {

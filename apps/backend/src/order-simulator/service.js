@@ -11,10 +11,38 @@ const { record } = require('../common/audit');
 const { badRequest, notFound, paged, sortClause, str } = require('../common/http');
 const { isAdmin } = require('../common/scope');
 const promotionService = require('../promotions/service');
+const pricingService = require('../sales-pricing/service');
 const policy = require('./policy');
 
 const round2 = (value) => Math.round((Number(value) || 0) * 100) / 100;
 const round3 = (value) => Math.round((Number(value) || 0) * 1000) / 1000;
+const PROJECT_PRICE_CONTEXT = Object.freeze({
+  pricing_context: 'project_order',
+  margin_basis: 'project_margin_rate',
+});
+
+function resolveProjectMarginRate(product, fallbackRate = pricingService.PROJECT_MARGIN_DEFAULT_RATE) {
+  const rate = Number(product?.project_margin_rate);
+  if (Number.isFinite(rate) && rate > 0 && rate < 100) return pricingService.roundMoney(rate);
+  const fallback = Number(fallbackRate);
+  if (Number.isFinite(fallback) && fallback > 0 && fallback < 100) {
+    return pricingService.roundMoney(fallback);
+  }
+  return pricingService.PROJECT_MARGIN_DEFAULT_RATE;
+}
+
+/**
+ * 项目订单试算单价：物料按成本与项目订单毛利率反算；
+ * 服务/套餐/组合等非物料价格沿用各自主数据或比例计价规则。
+ */
+function projectScopedUnitPrice(product, fallbackRate = pricingService.PROJECT_MARGIN_DEFAULT_RATE) {
+  if (!product) return 0;
+  if (product.product_type !== 'material') return round2(product.sale_price || 0);
+  const cost = round2(product.cost_price);
+  if (cost <= 0) return round2(product.sale_price || 0);
+  const rate = resolveProjectMarginRate(product, fallbackRate);
+  return pricingService.calculateSalePrice(cost, { margin_mode: 'rate', margin_rate: rate });
+}
 
 /** 订单模拟记录列表默认每页 20 条，允许 10/20/50/100，服务端硬上限 100。 */
 function simulationPageParams(query = {}) {
@@ -32,21 +60,28 @@ function simulationScopeFilter(user, alias = 's') {
 
 async function options(db) {
   const base = await promotionService.options(db);
+  const projectRule = await pricingService.getProjectMarginDefaultRule(db);
   const [products] = await db.query(
-    `SELECT id, code, name, product_type, category, unit, sale_price,
-            min_sale_price, min_service_price, status, sale_status, package_status,
-            service_pricing_mode, service_ratio_module, service_ratio_inverter, service_ratio_battery
-     FROM products
-     WHERE status = 'active' AND sale_status = 'on_sale'
-        OR (product_type = 'package' AND package_status = 'on_sale')
-     ORDER BY product_type, category, id`
+    `SELECT p.id, p.code, p.name, p.product_type, p.category, p.unit, p.sale_price, p.cost_price,
+            p.min_sale_price, p.min_service_price, p.status, p.sale_status, p.package_status,
+            p.service_pricing_mode, p.service_ratio_module, p.service_ratio_inverter, p.service_ratio_battery,
+            sp.project_margin_rate
+     FROM products p
+     LEFT JOIN sales_product_pricing sp ON sp.product_id = p.id
+     WHERE p.status = 'active' AND p.sale_status = 'on_sale'
+        OR (p.product_type = 'package' AND p.package_status = 'on_sale')
+     ORDER BY p.product_type, p.category, p.id`
   );
   return {
     ...base,
-    // 订单模拟器仅需要可售产品主数据价格、比例服务参数与促销范围选项
+    ...PROJECT_PRICE_CONTEXT,
+    // 项目订单模拟器向前端提供按项目毛利率换算后的试算单价；零售主数据价保留在 retail_sale_price。
     products: products.map((product) => ({
       ...product,
-      sale_price: Number(product.sale_price || 0),
+      retail_sale_price: Number(product.sale_price || 0),
+      project_unit_price: projectScopedUnitPrice(product, projectRule.margin_rate),
+      project_margin_rate: resolveProjectMarginRate(product, projectRule.margin_rate),
+      sale_price: projectScopedUnitPrice(product, projectRule.margin_rate),
       min_sale_price: product.min_sale_price === null || product.min_sale_price === undefined
         ? null : Number(product.min_sale_price),
       min_service_price: product.min_service_price === null || product.min_service_price === undefined
@@ -74,8 +109,8 @@ function normalizeItems(rawItems) {
 
 const RATIO_BASE_CATEGORIES = ['module', 'inverter', 'battery'];
 
-/** 汇总当前模拟单内光伏板/逆变器/电池金额，作为比例服务计价基数（与套餐比例服务口径一致）。 */
-async function computeRatioBases(db, items, productMap) {
+/** 汇总当前模拟单内光伏板/逆变器/电池金额，作为比例服务计价基数（项目订单价格口径）。 */
+async function computeRatioBases(db, items, productMap, fallbackRate) {
   const bases = { module: 0, inverter: 0, battery: 0 };
   const add = (category, amount) => {
     if (RATIO_BASE_CATEGORIES.includes(category)) bases[category] += Number(amount) || 0;
@@ -87,8 +122,11 @@ async function computeRatioBases(db, items, productMap) {
   const comboMembers = new Map();
   if (comboIds.length) {
     const [members] = await db.query(
-      `SELECT b.parent_product_id, b.qty AS member_qty, c.category, c.sale_price
-       FROM product_bom_items b JOIN products c ON c.id = b.component_product_id
+      `SELECT b.parent_product_id, b.qty AS member_qty, c.category, c.product_type,
+              c.sale_price, c.cost_price, sp.project_margin_rate
+       FROM product_bom_items b
+       JOIN products c ON c.id = b.component_product_id
+       LEFT JOIN sales_product_pricing sp ON sp.product_id = c.id
        WHERE b.bom_type = 'combination' AND b.parent_product_id IN (${comboIds.map(() => '?').join(',')})`,
       comboIds
     );
@@ -98,23 +136,30 @@ async function computeRatioBases(db, items, productMap) {
       comboMembers.get(key).push(member);
     }
   }
+  const combinationPrices = new Map();
+  for (const [parentId, members] of comboMembers) {
+    const total = members.reduce((sum, member) => (
+      sum + projectScopedUnitPrice(member, fallbackRate) * Number(member.member_qty || 1)
+    ), 0);
+    combinationPrices.set(Number(parentId), round2(total));
+  }
   for (const item of items) {
     const product = productMap.get(item.product_id);
     if (!product) continue;
     const qty = Number(item.qty) || 0;
     if (product.product_type === 'material') {
-      add(product.category, Number(product.sale_price || 0) * qty);
+      add(product.category, projectScopedUnitPrice(product, fallbackRate) * qty);
     } else if (product.product_type === 'combination') {
       for (const member of comboMembers.get(Number(product.id)) || []) {
-        add(member.category, Number(member.sale_price || 0) * qty * Number(member.member_qty || 1));
+        add(member.category, projectScopedUnitPrice(member, fallbackRate) * qty * Number(member.member_qty || 1));
       }
     }
   }
-  return bases;
+  return { ...bases, combinationPrices };
 }
 
-/** 计算产品实际单价：比例服务按预设比例参数计算，其余取主数据售价。 */
-function effectiveUnitPrice(product, bases) {
+/** 计算产品实际单价：物料用项目毛利率反算，组合按项目口径 BOM 汇总，比例服务按基数计算。 */
+function effectiveUnitPrice(product, bases, fallbackRate) {
   if (product.product_type === 'service' && product.service_pricing_mode === 'ratio') {
     return round2(
       bases.module * Number(product.service_ratio_module || 0) / 100
@@ -122,29 +167,37 @@ function effectiveUnitPrice(product, bases) {
       + bases.battery * Number(product.service_ratio_battery || 0) / 100
     );
   }
+  if (product.product_type === 'combination' && bases?.combinationPrices?.has(Number(product.id))) {
+    return round2(bases.combinationPrices.get(Number(product.id)));
+  }
+  if (product.product_type === 'material') return projectScopedUnitPrice(product, fallbackRate);
   return round2(product.sale_price || 0);
 }
 
 /**
- * 试算订单：产品单价完全取主数据 sale_price，促销匹配走促销引擎，只读不落库。
+ * 试算项目订单：物料单价按项目订单毛利率反算，促销匹配走促销引擎，只读不落库。
  */
 async function calculate(db, payload, user) {
   policy.assertCreateSimulation(user, 'calculate');
   const storeId = isAdmin(user) ? Number(payload.store_id) : Number(user.store_id || payload.store_id);
   if (!storeId) badRequest('store_required');
   const items = normalizeItems(payload.items);
+  const projectRule = await pricingService.getProjectMarginDefaultRule(db);
 
-  // 先确认产品存在且取主数据名称/价格，防止前端覆盖单价
+  // 先确认产品存在且取主数据名称/成本/项目毛利率，防止前端覆盖单价
   const productIds = [...new Set(items.map((item) => item.product_id))];
   const [products] = await db.query(
-    `SELECT id, code, name, product_type, category, unit, sale_price,
-            service_pricing_mode, service_ratio_module, service_ratio_inverter, service_ratio_battery
-     FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`,
+    `SELECT p.id, p.code, p.name, p.product_type, p.category, p.unit, p.sale_price, p.cost_price,
+            p.service_pricing_mode, p.service_ratio_module, p.service_ratio_inverter, p.service_ratio_battery,
+            sp.project_margin_rate
+     FROM products p
+     LEFT JOIN sales_product_pricing sp ON sp.product_id = p.id
+     WHERE p.id IN (${productIds.map(() => '?').join(',')})`,
     productIds
   );
   if (products.length !== productIds.length) badRequest('product_not_found');
   const productMap = new Map(products.map((product) => [Number(product.id), product]));
-  const ratioBases = await computeRatioBases(db, items, productMap);
+  const ratioBases = await computeRatioBases(db, items, productMap, projectRule.margin_rate);
 
   const previewPayload = {
     store_id: storeId,
@@ -156,7 +209,7 @@ async function calculate(db, payload, user) {
         product_id: item.product_id,
         item_type: product.product_type,
         qty: item.qty,
-        unit_price: effectiveUnitPrice(product, ratioBases),
+        unit_price: effectiveUnitPrice(product, ratioBases, projectRule.margin_rate),
       };
     }),
   };
@@ -201,6 +254,7 @@ async function calculate(db, payload, user) {
   const totalAfter = round2(preview.total_after);
   const grossProfit = round2(totalAfter - totalCost);
   return {
+    ...PROJECT_PRICE_CONTEXT,
     store_id: storeId,
     simulated_at: payload.at || null,
     customer: {
@@ -282,7 +336,7 @@ async function getSimulation(db, id, user) {
 async function createSimulation(db, payload, user, meta = {}) {
   policy.assertCreateSimulation(user, 'create');
   const calc = await calculate(db, payload, user);
-  const defaultName = `订单模拟-${new Date().toISOString().slice(0, 10)}`;
+  const defaultName = `项目订单模拟-${new Date().toISOString().slice(0, 10)}`;
   const name = str(payload.name, { max: 160 }) || defaultName;
   const remark = str(payload.remark, { max: 500 }) || null;
   const simulatedAt = calc.simulated_at
@@ -582,6 +636,9 @@ async function restoreSimulation(db, id, user, meta = {}) {
 module.exports = {
   options,
   calculate,
+  projectScopedUnitPrice,
+  resolveProjectMarginRate,
+  effectiveUnitPrice,
   createSimulation,
   updateSimulation,
   listSimulations,

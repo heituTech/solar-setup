@@ -169,7 +169,7 @@ function itemPriceText(item) {
     const price = ratioUnitPrice(item);
     return price > 0 ? `${t('按比例单价')}：${money(price)}` : t('按比例计算');
   }
-  return `${t('主数据单价')}：${money(itemPrice(item))}`;
+  return `${t('项目单价')}：${money(itemPrice(item))}`;
 }
 
 function openProductPicker(index = -1) {
@@ -452,7 +452,7 @@ onMounted(async () => {
 <template>
   <div class="page order-simulator-page">
     <div class="page-header">
-      <div class="page-title">{{ $t('订单模拟器') }}</div>
+      <div class="page-title">{{ $t('项目订单模拟器') }}</div>
       <div class="page-actions">
         <el-button v-if="canCreate" type="primary" @click="resetBuilder">{{ $t('新建模拟') }}</el-button>
       </div>
@@ -547,7 +547,7 @@ onMounted(async () => {
                 {{ editingId ? $t('保存修改') : $t('生成订单模拟单') }}
               </el-button>
               <el-button v-if="editingId" @click="resetBuilder">{{ $t('取消编辑 / 新建') }}</el-button>
-              <span class="muted sim-tip">{{ $t('读取产品主数据价格，并自动匹配生效促销政策；模拟不改变库存、订单与促销额度。') }}</span>
+              <span class="muted sim-tip">{{ $t('按项目订单毛利率计算物料单价，并自动匹配生效促销政策；模拟不改变库存、订单与促销额度。') }}</span>
             </el-form-item>
            </fieldset>
           </el-form>
@@ -568,12 +568,13 @@ onMounted(async () => {
             <el-descriptions-item :label="$t('促销前金额')">{{ money(calcResult.total_before) }}</el-descriptions-item>
             <el-descriptions-item :label="$t('优惠金额')">{{ money(calcResult.total_discount) }}</el-descriptions-item>
             <el-descriptions-item :label="$t('应付金额')"><b>{{ money(calcResult.total_after) }}</b></el-descriptions-item>
+            <el-descriptions-item v-if="isAdmin" :label="$t('模拟毛利率')">{{ Number(calcResult.gross_margin_rate || 0) }}%</el-descriptions-item>
           </el-descriptions>
           <el-table :data="calcResult.items || []" border stripe size="small" style="margin-top:12px">
             <el-table-column prop="product_code" :label="$t('编码')" width="120" />
             <el-table-column prop="product_name" :label="$t('名称')" min-width="180" />
             <el-table-column prop="qty" :label="$t('数量')" width="80" align="right" />
-            <el-table-column :label="$t('主数据单价')" width="120" align="right">
+            <el-table-column :label="$t('项目单价')" width="120" align="right">
               <template #default="{ row }">{{ money(row.unit_price) }}</template>
             </el-table-column>
             <el-table-column :label="$t('原金额')" width="120" align="right">
@@ -706,13 +707,14 @@ onMounted(async () => {
             <el-descriptions-item :label="$t('促销前金额')">{{ money(detail.total_before) }}</el-descriptions-item>
             <el-descriptions-item :label="$t('优惠金额')">{{ money(detail.total_discount) }}</el-descriptions-item>
             <el-descriptions-item :label="$t('应付金额')"><b>{{ money(detail.total_after) }}</b></el-descriptions-item>
+            <el-descriptions-item v-if="isAdmin" :label="$t('模拟毛利率')">{{ Number(detail.gross_margin_rate || 0) }}%</el-descriptions-item>
             <el-descriptions-item :label="$t('备注')" :span="3">{{ detail.remark || '-' }}</el-descriptions-item>
           </el-descriptions>
           <el-table :data="detail.items || []" border stripe size="small" style="margin-top:12px">
             <el-table-column prop="product_code" :label="$t('编码')" width="120" />
             <el-table-column prop="product_name" :label="$t('名称')" min-width="180" />
             <el-table-column prop="qty" :label="$t('数量')" width="80" align="right" />
-            <el-table-column :label="$t('主数据单价')" width="120" align="right">
+            <el-table-column :label="$t('项目单价')" width="120" align="right">
               <template #default="{ row }">{{ money(row.unit_price) }}</template>
             </el-table-column>
             <el-table-column :label="$t('原金额')" width="120" align="right">

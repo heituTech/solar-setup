@@ -1,5 +1,10 @@
 export default {
-  订单模拟器: 'Order Simulator',
+  订单模拟器: 'Project Order Simulator',
+  项目订单模拟器: 'Project Order Simulator',
+  项目单价: 'Project Unit Price',
+  模拟毛利率: 'Simulated Gross Margin',
+  '按项目订单毛利率计算物料单价，并自动匹配生效促销政策；模拟不改变库存、订单与促销额度。':
+    'Material unit prices are calculated using project-order gross margin rates, and active promotions are applied automatically. Simulation does not change inventory, orders, or promotion budgets.',
   新建模拟: 'New Simulation',
   模拟计算: 'Simulate',
   模拟记录: 'Simulation Records',

@@ -39,8 +39,8 @@ const PROMO_COLUMNS = [
 
 const TEXT = {
   zh: {
-    title: '订单模拟单',
-    continued: '订单模拟单（续）',
+    title: '项目订单模拟单',
+    continued: '项目订单模拟单（续）',
     meta: {
       simNo: '模拟单号', store: '门店', customer: '客户', phone: '联系电话',
       customerType: '客户类型', customerTier: '客户分层', createdBy: '创建人', createdAt: '创建时间',
@@ -71,8 +71,8 @@ const TEXT = {
     tiers: { strategic: '战略客户', key: '重点客户', normal: '普通客户', dormant: '沉睡客户' },
   },
   en: {
-    title: 'Order Simulation',
-    continued: 'Order Simulation (continued)',
+    title: 'Project Order Simulation',
+    continued: 'Project Order Simulation (continued)',
     meta: {
       simNo: 'Simulation No.', store: 'Store', customer: 'Customer', phone: 'Phone',
       customerType: 'Customer Type', customerTier: 'Customer Tier', createdBy: 'Created By',
@@ -103,8 +103,8 @@ const TEXT = {
     tiers: { strategic: 'Strategic', key: 'Key', normal: 'Standard', dormant: 'Dormant' },
   },
   km: {
-    title: 'ឯកសារសាកល្បងការបញ្ជាទិញ',
-    continued: 'ឯកសារសាកល្បងការបញ្ជាទិញ (បន្ត)',
+    title: 'ឯកសារសាកល្បងការបញ្ជាទិញគម្រោង',
+    continued: 'ឯកសារសាកល្បងការបញ្ជាទិញគម្រោង (បន្ត)',
     meta: {
       simNo: 'លេខសាកល្បង', store: 'ហាង', customer: 'អតិថិជន', phone: 'ទូរស័ព្ទ',
       customerType: 'ប្រភេទអតិថិជន', customerTier: 'ស្រទាប់អតិថិជន', createdBy: 'អ្នកបង្កើត',

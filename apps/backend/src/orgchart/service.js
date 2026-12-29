@@ -14,7 +14,7 @@
 const { withTransaction } = require('../common/db');
 const { record } = require('../common/audit');
 const { badRequest, notFound, fail } = require('../common/http');
-const { leadNotConvertedCondition } = require('../project/lead-prospect-stats');
+const { leadProspectStats: { leadNotConvertedCondition } } = require('../project');
 const ticketService = require('../aftersales/ticket-service');
 
 /**

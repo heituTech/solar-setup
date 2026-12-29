@@ -133,7 +133,7 @@ async function runMonthlyCommissionJob(app, options = {}) {
     ? `monthly_commission_manual:${month}:${Date.now()}`
     : `monthly_commission:${month}`;
   return withJobLog(app, 'monthly_commission', runKey, async () => {
-    const prospectCommissionService = require('../project/prospect-commission-service');
+    const { prospectCommissionService } = require('../project');
     const systemUser = {
       id: options.triggeredBy?.id || null,
       name: options.triggeredBy?.name || '系统定时任务',

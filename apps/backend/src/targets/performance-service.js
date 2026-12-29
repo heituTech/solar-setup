@@ -18,7 +18,7 @@ const {
 } = require('../common/http');
 const rules = require('./target-rules');
 const targetsService = require('./service');
-const transferService = require('../project/transfer-service');
+const { transferService } = require('../project');
 const notificationService = require('../notification/service');
 
 const REVIEW_EVENT_TYPES = ['review', 'coaching', 'note'];

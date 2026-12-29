@@ -5,14 +5,10 @@ const { record } = require('../common/audit');
 const {
   fail, badRequest, notFound, conflict, pageParams, paged, sortClause, str,
 } = require('../common/http');
-const projectService = require('../project/service');
-const prospectService = require('../project/prospect-service');
-const transferService = require('../project/transfer-service');
-const unboundProjectService = require('../project/unbound-project-service');
+const { projectService, prospectService, transferService, unboundProjectService, refundService } = require('../project');
 const inventoryService = require('../inventory/service');
 const pdmService = require('../pdm/service');
 const targetsService = require('../targets/service');
-const refundService = require('../project/refund-service');
 
 const BIZ_TYPES = ['customer_delete', 'customer_level', 'customer_owner', 'quote', 'material_issue', 'lead_claim', 'structural_quote', 'package_publish', 'prospect_loss', 'prospect_conversion', 'ownership_transfer', 'project_create', 'staff_target_change', 'customer_refund'];
 const APPROVER_ROLES = ['store_manager', 'admin'];

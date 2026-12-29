@@ -5,9 +5,7 @@ const { nextCode, dayPeriod } = require('../common/codes');
 const { record } = require('../common/audit');
 const { badRequest, notFound, fail, money, str, pageParams, paged, today, sortClause } = require('../common/http');
 const { storeFilter, assertStore } = require('../common/scope');
-const projectService = require('../project/service');
-const commissionService = require('../project/commission-service');
-const settlementRules = require('../project/settlement-rules');
+const { projectService, commissionService, settlementRules } = require('../project');
 
 /** 应收单：来源可为销售单定金或合同收款计划。 */
 async function createReceivable(conn, data) {

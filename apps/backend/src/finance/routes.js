@@ -2,7 +2,7 @@
 
 const { roles } = require('../common/auth');
 const financeService = require('./service');
-const projectService = require('../project/service');
+const { projectService } = require('../project');
 const notificationService = require('../notification/service');
 
 // 门店经理管理本店财务；公司财务（finance）跨门店处理应收与收款

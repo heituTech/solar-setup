@@ -15,13 +15,12 @@
  */
 
 const { projectFilter } = require('../common/scope');
-const projectService = require('../project/service');
+const { projectService, leadProspectStats } = require('../project');
 const salesService = require('../sales/service');
 const financeService = require('../finance/service');
 const inventoryService = require('../inventory/service');
 const aftersalesService = require('../aftersales/service');
 const targetsService = require('../targets/service');
-const leadProspectStats = require('../project/lead-prospect-stats');
 
 const { STATUS } = projectService;
 const DAY_MS = 24 * 60 * 60 * 1000;

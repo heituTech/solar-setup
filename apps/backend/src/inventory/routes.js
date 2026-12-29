@@ -3,7 +3,7 @@
 const { roles } = require('../common/auth');
 const { isAdmin } = require('../common/scope');
 const inventoryService = require('./service');
-const projectService = require('../project/service');
+const { projectService } = require('../project');
 const notificationService = require('../notification/service');
 
 // 门店经理负责本店领料与出库；公司仓库（warehouse）与系统管理员（admin）可跨门店处理库存与出入库

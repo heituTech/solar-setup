@@ -8,7 +8,7 @@ const {
 } = require('../common/http');
 const { storeFilter, projectFilter } = require('../common/scope');
 const productAvailability = require('../common/productAvailability');
-const projectService = require('../project/service');
+const { projectService } = require('../project');
 const financeService = require('../finance/service');
 const pdmService = require('../pdm/service');
 

@@ -7,7 +7,7 @@ const {
   badRequest, notFound, fail, money, str, pageParams, paged, sortClause,
 } = require('../common/http');
 const { storeFilter, assertStore, isAdmin } = require('../common/scope');
-const projectService = require('../project/service');
+const { projectService } = require('../project');
 const { phoneKeywordCondition } = require('../common/phone');
 
 const MODULE = 'aftersales';

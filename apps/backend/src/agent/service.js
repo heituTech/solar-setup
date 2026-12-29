@@ -1,6 +1,6 @@
 'use strict';
 
-const projectService = require('../project/service');
+const { projectService } = require('../project');
 const financeService = require('../finance/service');
 const inventoryService = require('../inventory/service');
 const salesService = require('../sales/service');

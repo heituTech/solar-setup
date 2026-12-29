@@ -2,7 +2,7 @@
 
 const { withTransaction, parseJson } = require('../common/db');
 const { record } = require('../common/audit');
-const commissionService = require('../project/commission-service');
+const { commissionService } = require('../project');
 const targetRules = require('./target-rules');
 const {
   badRequest, notFound, forbidden, conflict, pageParams, paged, sortClause, str,

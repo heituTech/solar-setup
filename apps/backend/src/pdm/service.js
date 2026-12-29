@@ -32,8 +32,8 @@ const BOM_COMPONENT_SELECT = `b.*, c.code AS component_code, c.name AS component
   c.category AS component_category, c.product_type AS component_product_type,
   c.cost_price AS component_cost_price, c.sale_price AS component_sale_price,
   c.status AS component_status, c.sale_status AS component_sale_status,
-  (SELECT COALESCE(ppa.can_purchase, 1) FROM procurement_product_attributes ppa
-    WHERE ppa.product_id = c.id) AS component_can_purchase,
+  COALESCE((SELECT ppa.can_purchase FROM procurement_product_attributes ppa
+    WHERE ppa.product_id = c.id), 1) AS component_can_purchase,
   c.service_description AS component_service_description,
   c.service_pricing_mode AS component_service_pricing_mode,
   c.service_ratio_module AS component_service_ratio_module,

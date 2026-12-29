@@ -262,7 +262,9 @@ function typeLabel(row) {
   if (row.product_type === 'service') return t('服务');
   if (row.product_type === 'service_package') return t('服务组合');
   const matched = categories.value.find((item) => item.value === row.category);
-  return matched ? matched.label : t('产品');
+  // matched.label 是 /master/options 返回的中文原始值（如「逆变器」），需走 t() 按当前语言翻译，
+  // 与分类筛选项（$t(item.label)）保持同一套翻译逻辑，避免列表列显示中文而筛选项显示英文
+  return matched ? t(matched.label) : t('产品');
 }
 function confirm() {
   const row = selectedRow.value;
@@ -323,7 +325,7 @@ onMounted(async () => {
       @row-click="onRowClick" @loaded="onLoaded">
       <el-table-column prop="code" :label="$t('编码')" width="110" sortable="custom" />
       <el-table-column prop="name" :label="$t('名称')" min-width="220" show-overflow-tooltip sortable="custom" />
-      <el-table-column prop="category" :label="$t('类型')" width="110" sortable="custom">
+      <el-table-column prop="category" :label="$t('分类')" width="110" sortable="custom">
         <template #default="{ row }">{{ typeLabel(row) }}</template>
       </el-table-column>
       <el-table-column v-for="col in specColumns" :key="col.key" :prop="col.key" :label="$t(col.label)"

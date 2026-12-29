@@ -35,6 +35,13 @@ function mount(router, app) {
   router.get(BASE, app.auth, adminOnly, async (ctx) => {
     ctx.body = await service.listPricing(ctx.app.db, queryOf(ctx));
   });
+  // 门店零售分标签默认毛利率（可维护）；静态路径必须在 /:productId 之前注册
+  router.get(`${BASE}/margin-defaults`, app.auth, adminOnly, async (ctx) => {
+    ctx.body = await service.getMarginDefaultRules(ctx.app.db);
+  });
+  router.put(`${BASE}/margin-defaults`, app.auth, adminOnly, async (ctx) => {
+    ctx.body = await service.updateMarginDefaultRules(ctx.app.db, bodyOf(ctx), ctx.state.user);
+  });
   router.get(`${BASE}/:productId`, app.auth, adminOnly, async (ctx) => {
     ctx.body = await service.getPricing(ctx.app.db, ctx.params.productId);
   });

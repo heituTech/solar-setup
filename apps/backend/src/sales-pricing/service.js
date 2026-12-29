@@ -5,6 +5,13 @@ const { badRequest, notFound, pageParams, paged, sortClause, str } = require('..
 const { record } = require('../common/audit');
 
 const DEFAULT_MARGIN_RATE = 30;
+// 门店零售分物料标签的默认毛利率（可在 sales_margin_default_rules 表维护；
+// 该常量仅作为规则行缺失时的代码兜底）。项目订单报价毛利率仍统一使用 DEFAULT_MARGIN_RATE=30 口径。
+const RETAIL_MARGIN_TAG_DEFAULTS = Object.freeze({
+  main_material: 34,
+  electrical_auxiliary: 40,
+  structural_material: 40,
+});
 const MARGIN_MODES = ['rate', 'amount'];
 const PRICING_TARGETS = ['product', 'service'];
 const SERVICE_PRICING_MODES = ['fixed', 'ratio'];
@@ -200,12 +207,81 @@ function parseServicePricingBody(body = {}, existing = {}) {
   };
 }
 
+/** 读取门店零售分标签默认毛利率（DB 规则覆盖代码兜底）。 */
+async function getMarginDefaultRules(db) {
+  const rules = { ...RETAIL_MARGIN_TAG_DEFAULTS };
+  try {
+    const [rows] = await db.query(
+      `SELECT material_tag, margin_rate, remark, updated_at
+       FROM sales_margin_default_rules WHERE channel = 'retail'`
+    );
+    for (const row of rows) {
+      const rate = Number(row.margin_rate);
+      if (RETAIL_MARGIN_TAG_DEFAULTS[row.material_tag] !== undefined
+        && Number.isFinite(rate) && rate > 0 && rate < 100) {
+        rules[row.material_tag] = roundMoney(rate);
+      }
+    }
+  } catch (error) {
+    // 迁移未执行等极端情况下使用代码兜底，不阻断定价主流程
+  }
+  return { channel: 'retail', rules };
+}
+
+/** 事务内读取单个物料标签的零售默认毛利率；无规则返回 null（调用方回退产品/全局口径）。 */
+async function getRetailRate(conn, materialTag) {
+  if (!materialTag || RETAIL_MARGIN_TAG_DEFAULTS[materialTag] === undefined) return null;
+  const [rows] = await conn.query(
+    `SELECT margin_rate FROM sales_margin_default_rules
+     WHERE channel = 'retail' AND material_tag = ? LIMIT 1`,
+    [materialTag]
+  );
+  if (!rows.length) return RETAIL_MARGIN_TAG_DEFAULTS[materialTag];
+  const rate = Number(rows[0].margin_rate);
+  return Number.isFinite(rate) && rate > 0 && rate < 100 ? roundMoney(rate) : null;
+}
+
+/** 维护门店零售默认毛利率（仅 admin 路由可达），逐标签 upsert 并写审计。 */
+async function updateMarginDefaultRules(db, body = {}, user = {}) {
+  const incoming = (body && body.rules && typeof body.rules === 'object') ? body.rules : body;
+  const tags = Object.keys(RETAIL_MARGIN_TAG_DEFAULTS);
+  const normalized = {};
+  for (const tag of tags) {
+    const raw = incoming[tag];
+    const rate = Number(raw);
+    if (raw === undefined || raw === null || raw === '' || !Number.isFinite(rate) || rate <= 0 || rate >= 100) {
+      badRequest('invalid_margin_rate');
+    }
+    normalized[tag] = roundMoney(rate);
+  }
+  await withTransaction(db, async (conn) => {
+    for (const tag of tags) {
+      await conn.query(
+        `INSERT INTO sales_margin_default_rules
+           (channel, material_tag, margin_rate, updated_by, updated_by_name)
+         VALUES ('retail', ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           margin_rate = VALUES(margin_rate),
+           updated_by = VALUES(updated_by),
+           updated_by_name = VALUES(updated_by_name)`,
+        [tag, normalized[tag], user.id || null, user.name || null]
+      );
+    }
+    await record(conn, {
+      module: 'sales-pricing', entity: 'margin_default_rules', entityId: null, action: 'update',
+      actor: { id: user.id || null, name: user.name || null },
+      after: { channel: 'retail', rules: normalized },
+    });
+  });
+  return getMarginDefaultRules(db);
+}
+
 /** 为物料/固定服务初始化销售定价记录，不覆盖已有配置。 */
 async function initializePricing(conn, productId, productRow = null) {
   let product = productRow;
   if (!product) {
     const [rows] = await conn.query(
-      'SELECT id, product_type, cost_price, gross_margin, sale_price FROM products WHERE id = ? LIMIT 1',
+      'SELECT id, product_type, material_tag, cost_price, gross_margin, sale_price FROM products WHERE id = ? LIMIT 1',
       [productId]
     );
     if (!rows.length) return null;
@@ -222,7 +298,10 @@ async function initializePricing(conn, productId, productRow = null) {
     return { product_id: Number(productId), margin_mode: 'manual', margin_rate: 0, margin_amount: 0, cost_price: 0, sale_price: sale };
   }
   if (product.product_type !== 'material') return null;
-  const rate = normalizeRate(product.gross_margin, DEFAULT_MARGIN_RATE);
+  // 新初始化的物料定价：优先按物料标签套用门店零售默认毛利率（34/40/40 可维护），
+  // 无标签规则时回退产品 gross_margin / 全局 30 口径（项目订单报价仍为 30）。
+  const tagRate = await getRetailRate(conn, product.material_tag);
+  const rate = tagRate ?? normalizeRate(product.gross_margin, DEFAULT_MARGIN_RATE);
   const cost = roundMoney(product.cost_price);
   const sale = calculateSalePrice(cost, { margin_mode: 'rate', margin_rate: rate });
   const [result] = await conn.query(
@@ -450,18 +529,21 @@ async function listPricing(db, query = {}) {
     return listServicePricing(db, query);
   }
   const { page, pageSize, offset } = pageParams(query);
-  // 兜底补齐未初始化定价的存量物料产品，避免产品维护与销售定价建立关联后缺行
+  // 兜底补齐未初始化定价的存量物料产品，避免产品维护与销售定价建立关联后缺行。
+  // 毛利率优先取门店零售分标签默认规则（sales_margin_default_rules），缺失时回退产品 gross_margin/30。
   await db.query(
     `INSERT IGNORE INTO sales_product_pricing
       (product_id, margin_mode, margin_rate, margin_amount, cost_price, sale_price, cost_synced_at, calculated_at)
      SELECT p.id, 'rate',
-            CASE WHEN p.gross_margin IS NULL OR p.gross_margin <= 0 OR p.gross_margin >= 100 THEN 30 ELSE p.gross_margin END,
+            ROUND(COALESCE(r.margin_rate,
+              CASE WHEN p.gross_margin IS NULL OR p.gross_margin <= 0 OR p.gross_margin >= 100 THEN 30 ELSE p.gross_margin END), 2),
             0, COALESCE(p.cost_price, 0),
-            ROUND(COALESCE(p.cost_price, 0) / (1 - (
-              CASE WHEN p.gross_margin IS NULL OR p.gross_margin <= 0 OR p.gross_margin >= 100 THEN 30 ELSE p.gross_margin END
-            ) / 100), 2),
+            ROUND(COALESCE(p.cost_price, 0) / (1 - ROUND(COALESCE(r.margin_rate,
+              CASE WHEN p.gross_margin IS NULL OR p.gross_margin <= 0 OR p.gross_margin >= 100 THEN 30 ELSE p.gross_margin END), 2) / 100), 2),
             NOW(), NOW()
      FROM products p
+     LEFT JOIN sales_margin_default_rules r
+       ON r.channel = 'retail' AND r.material_tag = p.material_tag
      WHERE p.product_type = 'material'
        AND NOT EXISTS (SELECT 1 FROM sales_product_pricing sp WHERE sp.product_id = p.id)`
   );
@@ -629,6 +711,7 @@ async function updatePricing(db, productId, body = {}, user = {}) {
 
 module.exports = {
   DEFAULT_MARGIN_RATE,
+  RETAIL_MARGIN_TAG_DEFAULTS,
   MARGIN_MODES,
   PRICING_TARGETS,
   SERVICE_PRICING_MODES,
@@ -650,4 +733,7 @@ module.exports = {
   getPricing,
   listPricing,
   updatePricing,
+  getMarginDefaultRules,
+  updateMarginDefaultRules,
+  getRetailRate,
 };

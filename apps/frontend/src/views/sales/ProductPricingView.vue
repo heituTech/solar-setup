@@ -12,6 +12,46 @@ import ProductBatchOperationDialog from '@/components/ProductBatchOperationDialo
 // 批量上架/下架弹框（由产品主数据页迁移至本页，仅产品定价页签可用，接口仍为 admin 专属）
 const batchSaleVisible = ref(false);
 
+// 门店零售分物料标签默认毛利率（34/40/40，落库可维护；项目订单统一 30% 不受影响）
+const defaultsVisible = ref(false);
+const defaultsSaving = ref(false);
+const marginDefaults = reactive({
+  main_material: 34,
+  electrical_auxiliary: 40,
+  structural_material: 40,
+});
+
+async function loadMarginDefaults() {
+  try {
+    const data = await get('/sales/product-pricing/margin-defaults');
+    if (data && data.rules) Object.assign(marginDefaults, data.rules);
+  } catch {
+    // 接口异常时保留内置兜底值，不阻塞页面
+  }
+}
+
+async function saveMarginDefaults() {
+  for (const tag of MATERIAL_TAGS) {
+    const rate = Number(marginDefaults[tag.value]);
+    if (!Number.isFinite(rate) || rate <= 0 || rate >= 100) {
+      ElMessage.warning(t('毛利率需在 0（含）至 100（不含）之间'));
+      return;
+    }
+  }
+  defaultsSaving.value = true;
+  try {
+    const data = await put('/sales/product-pricing/margin-defaults', { rules: { ...marginDefaults } });
+    if (data && data.rules) Object.assign(marginDefaults, data.rules);
+    ElMessage.success(t('默认零售毛利率已保存'));
+    defaultsVisible.value = false;
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || t('保存失败'));
+  } finally {
+    defaultsSaving.value = false;
+  }
+}
+
 const route = useRoute();
 const tableRef = ref(null);
 const pricingTarget = ref(route.query.target === 'service' ? 'service' : 'product');
@@ -79,6 +119,7 @@ async function openServiceFromRouteQuery() {
 onMounted(() => {
   window.addEventListener('resize', handleViewportResize, { passive: true });
   loadOptions();
+  loadMarginDefaults();
   openServiceFromRouteQuery();
 });
 onBeforeUnmount(() => window.removeEventListener('resize', handleViewportResize));
@@ -190,6 +231,9 @@ async function save() {
     <div class="page-header pricing-header">
       <div class="page-title">{{ $t('销售状态和价格') }}</div>
       <div class="pricing-header__actions">
+        <el-button v-if="pricingTarget === 'product'" @click="defaultsVisible = true">
+          {{ $t('零售毛利率默认') }}
+        </el-button>
         <el-button v-if="pricingTarget === 'product'" @click="batchSaleVisible = true">
           {{ $t('批量上下架操作') }}
         </el-button>
@@ -202,6 +246,40 @@ async function save() {
 
     <!-- 批量上架/下架：按供应商或品牌维度（自产品主数据页迁移，业务逻辑不变） -->
     <ProductBatchOperationDialog v-model="batchSaleVisible" kind="sale" @done="load" />
+
+    <!-- 门店零售分标签默认毛利率维护 -->
+    <el-dialog
+      v-model="defaultsVisible"
+      :title="$t('默认零售毛利率（按物料标签）')"
+      :width="isMobile ? 'calc(100vw - 24px)' : '480px'"
+      :label-position="isMobile ? 'top' : 'right'"
+      :label-width="isMobile ? 'auto' : '120px'"
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        class="mb12"
+        :title="$t('新物料初始化销售定价时按所属标签套用默认毛利率；已单独配置毛利率的产品保留其配置。项目订单报价毛利率统一按 30% 口径，不受此默认值影响。')"
+      />
+      <el-form>
+        <el-form-item v-for="tag in MATERIAL_TAGS" :key="tag.value" :label="$t(tag.label)" required>
+          <el-input-number
+            v-model="marginDefaults[tag.value]"
+            :min="0.01"
+            :max="99.99"
+            :precision="2"
+            controls-position="right"
+            class="margin-defaults-input"
+          />
+          <span class="margin-defaults-unit">%</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="defaultsVisible = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" :loading="defaultsSaving" @click="saveMarginDefaults">{{ $t('保存') }}</el-button>
+      </template>
+    </el-dialog>
 
     <el-alert
       v-if="pricingTarget === 'product'"
@@ -447,6 +525,11 @@ async function save() {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+.margin-defaults-input { width: 200px; max-width: calc(100% - 40px); }
+.margin-defaults-unit { margin-left: 8px; color: var(--el-text-color-secondary); }
+@media (max-width: 768px) {
+  .margin-defaults-input { width: calc(100% - 40px); }
 }
 .ratio-summary {
   display: flex;

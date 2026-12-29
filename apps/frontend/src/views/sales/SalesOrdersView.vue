@@ -463,7 +463,8 @@ onMounted(async () => { await loadOptions(); });
 
     <ProductPicker v-model="itemPickerVisible" :title="$t('选择产品和服务')"
       :types="['material', 'combination', 'service']" service-usage="retail"
-      :selected-items="form.items" validate-combo-components @select="chooseProduct" />
+      :selected-items="form.items" validate-combo-components disable-material-tag-filter
+      @select="chooseProduct" />
 
     <el-dialog v-model="detailDialog" :title="$t('销售单详情')" width="700px">
       <template v-if="detail">

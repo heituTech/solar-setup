@@ -1,6 +1,11 @@
 export default {
   销售定价: 'Sales Pricing',
   销售状态和价格: 'Sales Status & Pricing',
+  零售毛利率默认: 'Retail Margin Defaults',
+  '默认零售毛利率（按物料标签）': 'Default Retail Margin Rates (by Material Tag)',
+  默认零售毛利率已保存: 'Default retail margin rates saved',
+  '新物料初始化销售定价时按所属标签套用默认毛利率；已单独配置毛利率的产品保留其配置。项目订单报价毛利率统一按 30% 口径，不受此默认值影响。':
+    'New products inherit the default margin rate of their material tag when pricing is initialized; products with individually configured rates keep them. Project-order quotes continue to use the unified 30% margin basis and are not affected by these defaults.',
   采购成本价: 'Procurement Cost',
   毛利配置: 'Margin Settings',
   配置毛利: 'Configure Margin',

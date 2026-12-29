@@ -523,7 +523,7 @@ onMounted(async () => {
     </el-tabs>
 
     <ProductPicker v-model="pickerVisible" :title="$t('选择产品和服务')" :types="PICKER_TYPES"
-      :selected-items="form.items" @select="onProductPicked" />
+      :selected-items="form.items" disable-material-tag-filter @select="onProductPicked" />
 
     <el-dialog v-model="detailDialog" :title="$t('订单模拟单详情')" width="860px" top="5vh">
       <div v-loading="detailLoading">

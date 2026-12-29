@@ -26,6 +26,9 @@ const props = defineProps({
   selectedItems: { type: Array, default: () => [] },
   // 订单创建场景：选中产品组合前，在前端逐子项校验在售/停用/可采购，不通过则阻止选中
   validateComboComponents: { type: Boolean, default: false },
+  // 全品类试算/开单场景（如订单模拟器）：关闭按角色强制 material_tag 过滤，
+  // 让销售/店长也能选择电气辅材等非 main_material 分类（如线缆 cable）
+  disableMaterialTagFilter: { type: Boolean, default: false },
 });
 const emit = defineEmits(['update:modelValue', 'select']);
 const auth = useAuthStore();
@@ -182,8 +185,9 @@ function fetchRows({ page, page_size, sort_by, sort_order }) {
   if (filters.keyword.trim()) query.set('keyword', filters.keyword.trim());
   // 分类仅对产品页签生效
   if (filters.category && filters.type === 'material') query.set('category', filters.category);
-  // 物料页签按当前角色过滤分类标签（销售仅主材、电气仅电气辅材、结构仅结构材料）
-  if (filters.type === 'material') {
+  // 物料页签按当前角色过滤分类标签（销售仅主材、电气仅电气辅材、结构仅结构材料）；
+  // 订单模拟器等全品类场景通过 disableMaterialTagFilter 关闭该限制（线缆等电气辅材可选）
+  if (filters.type === 'material' && !props.disableMaterialTagFilter) {
     const tag = materialTagForRole(auth.role);
     if (tag) query.set('material_tag', tag);
   }

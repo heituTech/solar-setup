@@ -16,6 +16,10 @@ async function kanbanOverview(ctx) {
   ctx.body = await service.kanbanOverview(ctx.app.db, ctx.state.user, ctx.query);
 }
 
+async function engineeringKanban(ctx) {
+  ctx.body = await service.engineeringKanban(ctx.app.db, ctx.state.user, ctx.query);
+}
+
 async function reviewQueue(ctx) {
   ctx.body = await service.reviewQueue(ctx.app.db, ctx.state.user, ctx.query);
 }
@@ -68,6 +72,7 @@ function mount(router, app) {
   router.get(`${API}/org-structure`, app.auth, orgChart);
   router.get(`${API}/sales-overview`, app.auth, salesOverview);
   router.get(`${API}/kanban`, app.auth, kanbanOverview);
+  router.get(`${API}/engineering-kanban`, app.auth, engineeringKanban);
   router.get(`${API}/review-queue`, app.auth, reviewQueue);
   router.post(`${API}/reassign-owner`, app.auth, reassignOwner);
   router.post(`${API}/cross-store-links`, app.auth, roles('admin'), updateCrossLinks);

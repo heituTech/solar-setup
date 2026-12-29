@@ -44,3 +44,20 @@ test('无关角色仍被 Kanban 入口拒绝', async () => {
     (error) => error.status === 403 && error.message === 'forbidden'
   );
 });
+
+test('工程看板向工程师、施工队长和店长开放，店员不进入该独立看板', async () => {
+  for (const role of ['admin', 'store_manager', 'electrical_engineer', 'structural_engineer', 'construction_captain']) {
+    assert.equal(orgchart.ENGINEERING_KANBAN_ROLES.includes(role), true);
+  }
+  assert.deepEqual(orgchart.ENGINEERING_PROJECT_COLUMNS.map((c) => c.key), [
+    'pending_survey', 'surveyed_quoted', 'contracted_material',
+    'constructing', 'acceptance_grid', 'settled_closed',
+  ]);
+  assert.deepEqual(orgchart.ENGINEERING_TICKET_COLUMNS.map((c) => c.key), [
+    'open', 'in_progress', 'resolved', 'closed',
+  ]);
+  await assert.rejects(
+    orgchart.engineeringKanban(null, { id: 13, role: 'store_clerk', store_id: 3 }, {}),
+    (error) => error.status === 403 && error.message === 'forbidden'
+  );
+});

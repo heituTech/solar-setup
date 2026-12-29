@@ -22,6 +22,7 @@ const routes = [
       { path: 'prospect-levels', name: 'prospect-levels', component: () => import('@/views/customers/ProspectLevelsView.vue'), meta: { title: '商机等级', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:customer-levels' } },
       { path: 'leads', name: 'leads', component: () => import('@/views/customers/LeadsView.vue'), meta: { title: '线索管理', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:leads' } },
       { path: 'prospects', name: 'prospects', component: () => import('@/views/customers/ProspectsView.vue'), meta: { title: '商机管理', roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:prospects' } },
+      { path: 'engineering-kanban', name: 'engineering-kanban', component: () => import('@/views/engineering/EngineeringKanbanView.vue'), meta: { title: '工程看板', roles: ['admin', 'store_manager', 'electrical_engineer', 'structural_engineer', 'construction_captain'] } },
       { path: 'projects', component: () => import('@/views/project/ProjectsView.vue'), meta: { title: '项目工单', perm: 'page:projects' } },
       { path: 'projects/:id', component: () => import('@/views/project/ProjectDetailView.vue'), meta: { title: '项目详情', perm: 'page:projects' } },
       { path: 'aftersales', component: () => import('@/views/aftersales/AftersalesView.vue'), meta: { title: '售后服务', perm: 'page:aftersales' } },

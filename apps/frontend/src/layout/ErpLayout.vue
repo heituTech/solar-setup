@@ -67,6 +67,7 @@ const MENUS = [
     icon: Shop,
     children: [
       { path: '/sales', label: '门店销售', icon: Shop, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
+      { path: '/engineering-kanban', label: '工程看板', icon: Tools, roles: ['admin', 'store_manager', 'electrical_engineer', 'structural_engineer', 'construction_captain'] },
       { path: '/projects', label: '项目工单', icon: Tickets, roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance'], perm: 'page:projects' },
       { path: '/order-simulator', label: '订单模拟器', icon: Tickets, roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'], perm: 'page:order-simulator' },
       { path: '/sales/product-pricing', label: '销售状态和价格', icon: Money, roles: ['admin'], perm: 'page:sales-pricing' },

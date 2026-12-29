@@ -19,8 +19,8 @@ const STORE_ROLES = ['store_manager', 'store_clerk'];
 const SUPPLIER_ROLE = 'supplier';
 // 公司职能角色：不属于任何单店，可处理全部门店业务
 const COMPANY_ROLES = ['finance', 'warehouse', 'procurement_specialist'];
-// 跨门店资源池角色：可关联多个服务门店
-const ENGINEER_ROLES = ['electrical_engineer', 'structural_engineer'];
+// 跨门店资源池角色：工程师与施工队长均可关联多个服务门店
+const ENGINEER_ROLES = ['electrical_engineer', 'structural_engineer', 'construction_captain'];
 // 自助注册账号的占位角色：待管理员分配真实角色后方可启用
 const PENDING_ROLE = 'applicant';
 
@@ -606,7 +606,7 @@ async function hardDelete(db, id, code, actor) {
 }
 
 module.exports = {
-  ROLES, STORE_ROLES, COMPANY_ROLES, PENDING_ROLE, SUPPLIER_ROLE,
+  ROLES, STORE_ROLES, COMPANY_ROLES, PENDING_ROLE, SUPPLIER_ROLE, ENGINEER_ROLES,
   publicUser, findByUsername, findByAccount, list, create, update, disable,
   changePassword, requestLoginCode, verifyLoginCode, requestRegisterCode, register,
   requestDeleteCode, hardDelete,

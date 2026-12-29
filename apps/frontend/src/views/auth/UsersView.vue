@@ -20,8 +20,8 @@ const deleteCode = ref('');
 const codeSending = ref(false);
 const deleting = ref(false);
 const form = reactive({ username: '', password: '', name: '', role: 'store_clerk', store_id: null, store_ids: [], supplier_id: null, phone: '', email: '', status: 'active' });
-const ENGINEER_ROLES = ['electrical_engineer', 'structural_engineer'];
-const needEngineerStores = (role) => ENGINEER_ROLES.includes(role);
+const MULTI_STORE_ROLES = ['electrical_engineer', 'structural_engineer', 'construction_captain'];
+const needEngineerStores = (role) => MULTI_STORE_ROLES.includes(role);
 // 供应商账号必须绑定一个供应商
 const needSupplier = (role) => role === 'supplier';
 const supplierLabel = (id) => {

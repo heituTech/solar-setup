@@ -15,6 +15,7 @@ const { withTransaction } = require('../common/db');
 const { record } = require('../common/audit');
 const { badRequest, notFound, fail } = require('../common/http');
 const { leadNotConvertedCondition } = require('../project/lead-prospect-stats');
+const ticketService = require('../aftersales/ticket-service');
 
 /**
  * 组织架构图数据：门店簇 + 跨门店角色节点 + 关联连线
@@ -223,6 +224,24 @@ const KANBAN_ROLES = [
 const CROSS_STORE_ROLES = ['electrical_engineer', 'structural_engineer', 'construction_captain'];
 const KANBAN_LEAD_HIDDEN_STATUSES = ['lost_lead', 'disqualified'];
 const KANBAN_REVIEW_PROSPECT_STATUSES = ['in_progress', 'quoted', 'negotiating', 'on_hold'];
+
+const ENGINEERING_KANBAN_ROLES = [
+  'admin', 'store_manager', 'electrical_engineer', 'structural_engineer', 'construction_captain',
+];
+const ENGINEERING_PROJECT_COLUMNS = Object.freeze([
+  { key: 'pending_survey', statuses: ['created', 'surveying'] },
+  { key: 'surveyed_quoted', statuses: ['surveyed', 'quoted'] },
+  { key: 'contracted_material', statuses: ['contracted', 'material_issued'] },
+  { key: 'constructing', statuses: ['constructing'] },
+  { key: 'acceptance_grid', statuses: ['constructed', 'accepted', 'grid_connected'] },
+  { key: 'settled_closed', statuses: ['settled', 'closed'] },
+]);
+const ENGINEERING_TICKET_COLUMNS = Object.freeze([
+  { key: 'open', statuses: ['open'] },
+  { key: 'in_progress', statuses: ['in_progress'] },
+  { key: 'resolved', statuses: ['resolved'] },
+  { key: 'closed', statuses: ['closed'] },
+]);
 
 async function managedStoreIds(db, user) {
   if (user.role === 'admin') return null; // null = 全部门店
@@ -442,6 +461,114 @@ async function kanbanOverview(db, user, query = {}) {
       prospects: prospects.length,
       orders: orders.length,
       tickets: tickets.length,
+    },
+  };
+}
+
+/**
+ * 工程看板：面向电气/结构工程师、施工队长和店长，按其所属/负责的一个或多个门店，
+ * 聚合项目阶段卡片与售后工单状态卡片。默认看门店全部，assigned_only=1 时只看本人负责/指派。
+ */
+async function engineeringKanban(db, user, query = {}) {
+  if (!ENGINEERING_KANBAN_ROLES.includes(user?.role)) fail('forbidden', 403);
+
+  const [allStores] = await db.query(
+    "SELECT id, code, name FROM stores WHERE status = 'active' ORDER BY id"
+  );
+  const activeStoreIds = allStores.map((store) => Number(store.id));
+  const scopeIds = await managedStoreIds(db, user);
+  const selectableStores = scopeIds === null
+    ? allStores
+    : allStores.filter((store) => scopeIds.includes(Number(store.id)));
+  const selectableIds = selectableStores.map((store) => Number(store.id));
+
+  let currentStoreId = query.store_id ? Number(query.store_id) : null;
+  if (currentStoreId && !selectableIds.includes(currentStoreId)) fail('store_forbidden', 403);
+  const storeIds = currentStoreId
+    ? [currentStoreId]
+    : (scopeIds === null ? activeStoreIds : selectableIds);
+
+  const assignedOnly = ['1', 'true', 'yes'].includes(String(query.assigned_only || '').toLowerCase());
+  const keyword = String(query.keyword || '').trim();
+  const empty = {
+    viewer: { id: Number(user.id), role: user.role, name: user.name },
+    stores: selectableStores,
+    current_store_id: currentStoreId,
+    assigned_only: assignedOnly,
+    project_columns: ENGINEERING_PROJECT_COLUMNS.map((column) => ({ ...column, items: [] })),
+    ticket_columns: ENGINEERING_TICKET_COLUMNS.map((column) => ({ ...column, items: [] })),
+    summary: {
+      project_total: 0,
+      ticket_total: 0,
+      open_ticket: 0,
+      urgent_ticket: 0,
+      constructing_project: 0,
+      acceptance_project: 0,
+    },
+  };
+  if (!storeIds.length) return empty;
+
+  const placeholders = storeIds.map(() => '?').join(',');
+  const projectParams = [...storeIds];
+  let projectSql = `
+    SELECT p.id, p.project_no, p.customer_name, p.customer_phone, p.store_id,
+           p.status, p.captain_user_id, p.captain_name, p.surveyor_id, p.surveyor_name,
+           p.created_at, s.name AS store_name
+    FROM projects p
+    LEFT JOIN stores s ON s.id = p.store_id
+    WHERE p.store_id IN (${placeholders})
+      AND p.status <> 'cancelled'`;
+  if (assignedOnly) {
+    projectSql += `
+      AND (
+        p.surveyor_id = ? OR p.captain_user_id = ?
+        OR EXISTS (SELECT 1 FROM project_engineers pe WHERE pe.project_id = p.id AND pe.user_id = ?)
+      )`;
+    projectParams.push(Number(user.id), Number(user.id), Number(user.id));
+  }
+  if (keyword) {
+    const like = `%${keyword}%`;
+    projectSql += ' AND (p.project_no LIKE ? OR p.customer_name LIKE ? OR p.customer_phone LIKE ?)';
+    projectParams.push(like, like, like);
+  }
+  projectSql += ' ORDER BY p.id DESC LIMIT 200';
+  const [projects] = await db.query(projectSql, projectParams);
+
+  let tickets = await ticketService.listKanbanTicketsForStores(db, storeIds);
+  if (assignedOnly) {
+    const uid = Number(user.id);
+    tickets = tickets.filter((ticket) => (
+      Number(ticket.owner_user_id) === uid
+      || (ticket.assignee_ids || []).map(Number).includes(uid)
+    ));
+  }
+  if (keyword) {
+    const lowered = keyword.toLowerCase();
+    tickets = tickets.filter((ticket) => [ticket.ticket_no, ticket.title]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(lowered)));
+  }
+
+  const projectColumns = ENGINEERING_PROJECT_COLUMNS.map((column) => ({
+    ...column,
+    items: projects.filter((project) => column.statuses.includes(project.status)),
+  }));
+  const ticketColumns = ENGINEERING_TICKET_COLUMNS.map((column) => ({
+    ...column,
+    items: tickets.filter((ticket) => column.statuses.includes(ticket.status)),
+  }));
+
+  return {
+    ...empty,
+    project_columns: projectColumns,
+    ticket_columns: ticketColumns,
+    summary: {
+      project_total: projects.length,
+      ticket_total: tickets.length,
+      open_ticket: tickets.filter((ticket) => ['open', 'in_progress'].includes(ticket.status)).length,
+      urgent_ticket: tickets.filter((ticket) => ticket.priority === 'urgent' && ticket.status !== 'closed').length,
+      constructing_project: projects.filter((project) => ['constructing', 'material_issued'].includes(project.status)).length,
+      acceptance_project: projects.filter((project) => ['constructed', 'accepted', 'grid_connected'].includes(project.status)).length,
     },
   };
 }
@@ -713,9 +840,13 @@ async function unlinkCrossStore(db, user, body = {}) {
 
 module.exports = {
   KANBAN_ROLES,
+  ENGINEERING_KANBAN_ROLES,
+  ENGINEERING_PROJECT_COLUMNS,
+  ENGINEERING_TICKET_COLUMNS,
   orgChart,
   salesOverview,
   kanbanOverview,
+  engineeringKanban,
   reviewQueue,
   managedStoreIds,
   reassignOwner,

@@ -123,6 +123,8 @@ export default {
   未闭环售后: 'Open After-sales',
   紧急工单: 'Urgent Tickets',
   项目阶段看板: 'Project Stage Board',
+  项目列表: 'Project list',
+  售后中心: 'After-sales center',
   售后工单看板: 'After-sales Ticket Board',
   '项目编号 / 客户 / 工单标题': 'Project No. / Customer / Ticket title',
   待勘测: 'Pending Survey',

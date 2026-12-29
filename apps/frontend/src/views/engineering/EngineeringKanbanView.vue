@@ -83,7 +83,9 @@ onMounted(load);
         <div class="page-title">{{ $t('工程看板') }}</div>
         <div class="page-subtitle">{{ $t('按所属门店聚合项目阶段与售后工单，支持多门店协作视角') }}</div>
       </div>
-      <el-button @click="load">{{ $t('刷新') }}</el-button>
+      <div class="page-actions">
+        <el-button @click="load">{{ $t('刷新') }}</el-button>
+      </div>
     </div>
 
     <div class="filters engineering-filters">
@@ -198,6 +200,8 @@ onMounted(load);
 
 <style scoped>
 .engineering-kanban { min-width: 0; }
+.page-header { align-items: flex-start; }
+.page-actions { display: flex; justify-content: flex-end; flex: 0 0 auto; }
 .page-subtitle { margin-top: 4px; color: var(--el-text-color-secondary); font-size: 13px; }
 .engineering-filters {
   display: flex;
@@ -283,6 +287,7 @@ onMounted(load);
   .summary-grid { grid-template-columns: repeat(3, minmax(120px, 1fr)); }
 }
 @media (max-width: 768px) {
+  .engineering-kanban .page-actions .el-button { width: auto; min-height: 40px; margin-left: auto; }
   .engineering-filters { align-items: stretch; }
   .store-select, .keyword-input { width: 100%; }
   .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

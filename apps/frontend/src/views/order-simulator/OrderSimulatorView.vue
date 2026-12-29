@@ -815,17 +815,18 @@ onMounted(async () => {
 
 @media (max-width: 1024px) {
   .sim-item-row {
-    grid-template-columns: 72px minmax(0, 1fr) 120px 52px;
+    grid-template-columns: minmax(0, 1fr) 120px 72px;
     grid-template-areas:
-      'picker picker picker picker'
-      'tag price qty actions';
-    row-gap: 6px;
+      'picker picker picker'
+      'tag qty actions'
+      'price price price';
+    row-gap: 8px;
   }
   .sim-type-tag { grid-area: tag; justify-self: start; }
   .sim-product-picker { grid-area: picker; grid-column: 1 / -1; }
   .sim-price { grid-area: price; text-align: left; white-space: normal; }
-  .sim-item-row :deep(.el-input-number) { grid-area: qty; width: 120px !important; }
-  .sim-item-row > .el-button { grid-area: actions; }
+  .sim-item-row :deep(.el-input-number) { grid-area: qty; width: 120px !important; justify-self: end; }
+  .sim-item-row > .el-button { grid-area: actions; justify-self: end; }
 }
 
 @media (max-width: 768px) {

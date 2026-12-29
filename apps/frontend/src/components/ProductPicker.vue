@@ -163,6 +163,8 @@ const defaultSort = computed(() => {
   return {};
 });
 const tableKey = computed(() => `${filters.type}:${filters.category}`);
+// 详情按钮列仅对组合/套餐类页签有意义；物料/服务页签隐藏，避免手机端空固定列遮挡名称
+const detailColumnVisible = computed(() => DETAIL_TYPES.includes(filters.type));
 const dialogWidth = computed(() => {
   if (filters.type !== 'material') return '860px';
   if (filters.category === 'inverter') return '1280px';
@@ -343,7 +345,7 @@ onMounted(async () => {
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column :label="$t('详情')" width="78" fixed="right">
+      <el-table-column v-if="detailColumnVisible" :label="$t('详情')" width="78" fixed="right">
         <template #default="{ row }">
           <el-button v-if="DETAIL_TYPES.includes(row.product_type)" size="small" text type="primary"
             @click.stop="onRowClick(row)">{{ $t('详情') }}</el-button>

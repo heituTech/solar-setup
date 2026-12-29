@@ -8,12 +8,27 @@
 const { withTransaction, parseJson } = require('../common/db');
 const { nextCode, dayPeriod } = require('../common/codes');
 const { record } = require('../common/audit');
-const { badRequest, notFound, pageParams, paged, sortClause, str } = require('../common/http');
-const { storeFilter, assertStore, isAdmin } = require('../common/scope');
+const { badRequest, notFound, paged, sortClause, str } = require('../common/http');
+const { isAdmin } = require('../common/scope');
 const promotionService = require('../promotions/service');
+const policy = require('./policy');
 
 const round2 = (value) => Math.round((Number(value) || 0) * 100) / 100;
 const round3 = (value) => Math.round((Number(value) || 0) * 1000) / 1000;
+
+/** 订单模拟记录列表默认每页 20 条，允许 10/20/50/100，服务端硬上限 100。 */
+function simulationPageParams(query = {}) {
+  const page = Math.max(1, Number(query.page) || 1);
+  const requestedPageSize = Number(query.page_size) || 20;
+  const pageSize = Math.min(100, Math.max(1, requestedPageSize));
+  return { page, pageSize, offset: (page - 1) * pageSize };
+}
+
+function simulationScopeFilter(user, alias = 's') {
+  if (isAdmin(user)) return { sql: '', params: [] };
+  if (!user?.store_id) return { sql: '1 = 0', params: [] };
+  return { sql: `${alias}.store_id = ?`, params: [Number(user.store_id)] };
+}
 
 async function options(db) {
   const base = await promotionService.options(db);
@@ -114,6 +129,7 @@ function effectiveUnitPrice(product, bases) {
  * 试算订单：产品单价完全取主数据 sale_price，促销匹配走促销引擎，只读不落库。
  */
 async function calculate(db, payload, user) {
+  policy.assertCreateSimulation(user, 'calculate');
   const storeId = isAdmin(user) ? Number(payload.store_id) : Number(user.store_id || payload.store_id);
   if (!storeId) badRequest('store_required');
   const items = normalizeItems(payload.items);
@@ -235,7 +251,7 @@ async function fetchSimulation(conn, id, user) {
     [id]
   );
   if (!rows.length) notFound('order_simulation_not_found');
-  assertStore(user, rows[0].store_id);
+  policy.assertReadSimulation(user, rows[0], 'view');
   const [items] = await conn.query(
     'SELECT * FROM order_simulation_items WHERE simulation_id = ? ORDER BY sort_order, id',
     [id]
@@ -263,7 +279,8 @@ async function getSimulation(db, id, user) {
   return fetchSimulation(db, id, user);
 }
 
-async function createSimulation(db, payload, user) {
+async function createSimulation(db, payload, user, meta = {}) {
+  policy.assertCreateSimulation(user, 'create');
   const calc = await calculate(db, payload, user);
   const defaultName = `订单模拟-${new Date().toISOString().slice(0, 10)}`;
   const name = str(payload.name, { max: 160 }) || defaultName;
@@ -278,9 +295,10 @@ async function createSimulation(db, payload, user) {
     const [inserted] = await conn.query(
       `INSERT INTO order_simulations
        (sim_no, name, store_id, customer_id, customer_name, customer_phone, customer_type, customer_tier,
-        simulated_at, total_before, total_discount, total_after, total_cost, gross_profit, gross_margin_rate,
-        promotion_count, promotions_json, remark, created_by, created_by_name)
-       VALUES (?,?,?,?,?,?,?,?, ?, ?,?,?,?,?,?, ?,?,?,?,?)`,
+        simulated_at, remind_at, expires_at, total_before, total_discount, total_after, total_cost,
+        gross_profit, gross_margin_rate, promotion_count, promotions_json, remark, created_by, created_by_name)
+       VALUES (?,?,?,?,?,?,?,?, ?, DATE_ADD(NOW(), INTERVAL 5 DAY), DATE_ADD(NOW(), INTERVAL 7 DAY),
+               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [simNo, name, calc.store_id, calc.customer.id, calc.customer.name, calc.customer.phone,
         calc.customer.customer_type, calc.customer.tier, simulatedAt,
         calc.total_before, calc.total_discount, calc.total_after, calc.total_cost,
@@ -310,16 +328,36 @@ async function createSimulation(db, payload, user) {
   });
 }
 
+const LIFECYCLE_FILTERS = Object.freeze(['active', 'pending_deletion', 'user_deleted', 'deleted', 'all']);
+
+function applyLifecycleFilter(where, params, query, user) {
+  const lifecycle = String(query.lifecycle_status || query.status || 'active').trim();
+  if (!LIFECYCLE_FILTERS.includes(lifecycle)) badRequest('invalid_lifecycle_status');
+  // 回收站/全量生命周期视图仅对 admin 开放；其他角色即使传参也回落 active。
+  if (!isAdmin(user) && lifecycle !== 'active') {
+    where.push("s.status = 'active'");
+    return;
+  }
+  if (lifecycle === 'active') where.push("s.status = 'active'");
+  else if (lifecycle === 'pending_deletion') where.push("s.status = 'pending_deletion'");
+  else if (lifecycle === 'user_deleted') {
+    where.push("s.status = 'deleted' AND s.delete_source = 'user'");
+  } else if (lifecycle === 'deleted') {
+    where.push("s.status IN ('pending_deletion', 'deleted')");
+  }
+}
+
 async function listSimulations(db, query = {}, user) {
-  const { page, pageSize, offset } = pageParams(query);
+  const { page, pageSize, offset } = simulationPageParams(query);
   const where = [];
   const params = [];
-  const filter = storeFilter(user, 's.store_id');
-  if (filter.sql) { where.push(filter.sql); params.push(...filter.params); }
+  const scope = simulationScopeFilter(user, 's');
+  if (scope.sql) { where.push(scope.sql); params.push(...scope.params); }
   if (query.store_id && isAdmin(user)) { where.push('s.store_id = ?'); params.push(Number(query.store_id)); }
+  if (query.created_by) { where.push('s.created_by = ?'); params.push(Number(query.created_by)); }
   if (query.keyword) {
     const like = `%${String(query.keyword).trim()}%`;
-    where.push('(s.sim_no LIKE ? OR s.name LIKE ? OR s.customer_name LIKE ? OR s.customer_phone LIKE ?)');
+    where.push('(s.name LIKE ? OR s.sim_no LIKE ? OR s.customer_name LIKE ? OR s.customer_phone LIKE ?)');
     params.push(like, like, like, like);
   }
   if (query.start_date) {
@@ -330,13 +368,15 @@ async function listSimulations(db, query = {}, user) {
     where.push('s.created_at <= ?');
     params.push(`${String(query.end_date).slice(0, 10)} 23:59:59`);
   }
+  applyLifecycleFilter(where, params, query, user);
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const order = sortClause(query, {
     id: 's.id', sim_no: 's.sim_no', name: 's.name', store_id: 's.store_id',
     customer_name: 's.customer_name', total_before: 's.total_before',
     total_discount: 's.total_discount', total_after: 's.total_after',
     promotion_count: 's.promotion_count', created_at: 's.created_at',
-    created_by_name: 's.created_by_name',
+    created_by: 's.created_by', created_by_name: 's.created_by_name',
+    expires_at: 's.expires_at', status: 's.status', deleted_at: 's.deleted_at',
   }, 's.id DESC');
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total FROM order_simulations s ${clause}`, params);
   const [rows] = await db.query(
@@ -354,17 +394,188 @@ async function listSimulations(db, query = {}, user) {
   return paged(items, total, page, pageSize);
 }
 
-async function deleteSimulation(db, id, user) {
+async function creatorOptions(db, user) {
+  const where = ['s.created_by IS NOT NULL'];
+  const params = [];
+  const scope = simulationScopeFilter(user, 's');
+  if (scope.sql) { where.push(scope.sql); params.push(...scope.params); }
+  const [rows] = await db.query(
+    `SELECT s.created_by AS id, MAX(s.created_by_name) AS name
+     FROM order_simulations s
+     WHERE ${where.join(' AND ')}
+     GROUP BY s.created_by
+     ORDER BY name ASC
+     LIMIT 200`,
+    params
+  );
+  return rows.map((row) => ({ id: Number(row.id), name: row.name || `#${row.id}` }));
+}
+
+async function replaceSimulationItems(conn, simulationId, items) {
+  await conn.query('DELETE FROM order_simulation_items WHERE simulation_id = ?', [simulationId]);
+  for (const item of items) {
+    await conn.query(
+      `INSERT INTO order_simulation_items
+       (simulation_id, product_id, product_type, product_code, product_name, unit, qty, unit_price,
+        original_amount, discount_amount, final_amount, cost_amount, promotion_names, sort_order)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [simulationId, item.product_id, item.product_type, item.product_code, item.product_name,
+        item.unit, item.qty, item.unit_price, item.original_amount, item.discount_amount,
+        item.final_amount, item.cost_amount, item.promotion_names, item.sort_order]
+    );
+  }
+}
+
+async function updateSimulation(db, id, payload, user, meta = {}) {
   const existing = await getSimulation(db, id, user);
+  policy.assertUpdateSimulation(user, existing, 'update');
+  const calcPayload = {
+    ...payload,
+    store_id: isAdmin(user) ? (payload.store_id ?? existing.store_id) : user.store_id,
+  };
+  const calc = await calculate(db, calcPayload, user);
+  const name = str(payload.name, { max: 160 }) || existing.name;
+  const remark = str(payload.remark, { max: 500 }) || null;
+  const simulatedAt = calc.simulated_at
+    ? String(calc.simulated_at).replace('T', ' ').slice(0, 19)
+    : (existing.simulated_at || new Date());
   return withTransaction(db, async (conn) => {
-    await conn.query('DELETE FROM order_simulation_items WHERE simulation_id = ?', [id]);
-    await conn.query('DELETE FROM order_simulations WHERE id = ?', [id]);
+    await conn.query(
+      `UPDATE order_simulations SET
+         name = ?, store_id = ?, customer_id = ?, customer_name = ?, customer_phone = ?,
+         customer_type = ?, customer_tier = ?, simulated_at = ?,
+         total_before = ?, total_discount = ?, total_after = ?, total_cost = ?,
+         gross_profit = ?, gross_margin_rate = ?, promotion_count = ?, promotions_json = ?,
+         remark = ?, updated_at = NOW()
+       WHERE id = ?`,
+      [name, calc.store_id, calc.customer.id, calc.customer.name, calc.customer.phone,
+        calc.customer.customer_type, calc.customer.tier, simulatedAt,
+        calc.total_before, calc.total_discount, calc.total_after, calc.total_cost,
+        calc.gross_profit, calc.gross_margin_rate, calc.promotions.length,
+        JSON.stringify(calc.promotions), remark, id]
+    );
+    await replaceSimulationItems(conn, id, calc.items);
     await record(conn, {
       module: 'order_simulator', entity: 'order_simulation', entityId: Number(id),
-      action: 'delete', actor: { id: user.id, name: user.name },
-      before: { sim_no: existing.sim_no, name: existing.name, total_after: existing.total_after },
+      action: 'update', actor: { id: user.id, name: user.name },
+      before: { name: existing.name, total_after: existing.total_after, store_id: existing.store_id },
+      after: { name, total_after: calc.total_after, store_id: calc.store_id, item_count: calc.items.length },
+      remark: meta.ip ? `ip=${meta.ip}` : null,
     });
-    return { ok: true, id: Number(id) };
+    return fetchSimulation(conn, id, user);
+  });
+}
+
+async function deleteSimulation(db, id, user, meta = {}) {
+  const existing = await getSimulation(db, id, user);
+  policy.assertDeleteSimulation(user, existing, 'delete');
+  return withTransaction(db, async (conn) => {
+    await conn.query(
+      `UPDATE order_simulations
+       SET status = 'deleted', delete_source = 'user', deleted_at = NOW(),
+           deleted_by = ?, deleted_by_name = ?, delete_reason = 'user_deleted',
+           restore_deadline = DATE_ADD(NOW(), INTERVAL 7 DAY)
+       WHERE id = ?`,
+      [user.id || null, user.name || null, id]
+    );
+    await record(conn, {
+      module: 'order_simulator', entity: 'order_simulation', entityId: Number(id),
+      action: 'soft_delete', actor: { id: user.id, name: user.name },
+      before: { sim_no: existing.sim_no, name: existing.name, status: existing.status },
+      after: { status: 'deleted', restore_window_days: 7 },
+      remark: meta.ip ? `ip=${meta.ip}` : null,
+    });
+    return { ok: true, id: Number(id), status: 'deleted', restore_deadline_days: 7 };
+  });
+}
+
+async function extendSimulation(db, id, user, body = {}, meta = {}) {
+  const existing = await getSimulation(db, id, user);
+  policy.assertExtendSimulation(user, existing, 'extend');
+  if (existing.status === 'deleted' && existing.delete_source === 'user') {
+    badRequest('simulation_restore_required');
+  }
+  if (existing.status !== 'active') {
+    const withinRestoreWindow = existing.status === 'pending_deletion'
+      && !existing.recovery_closed_at
+      && existing.restore_deadline
+      && new Date(existing.restore_deadline).getTime() >= Date.now();
+    if (!withinRestoreWindow) {
+      const error = new Error('restore_window_expired');
+      error.status = 409;
+      throw error;
+    }
+  }
+  return withTransaction(db, async (conn) => {
+    await conn.query(
+      `UPDATE order_simulations
+       SET expires_at = DATE_ADD(GREATEST(COALESCE(expires_at, NOW()), NOW()), INTERVAL 7 DAY),
+           remind_at = DATE_ADD(NOW(), INTERVAL 5 DAY),
+           reminder_sent_at = NULL,
+           reminder_notification_id = NULL,
+           extension_count = extension_count + 1,
+           last_extended_at = NOW(),
+           status = 'active',
+           delete_source = NULL,
+           deleted_at = NULL,
+           deleted_by = NULL,
+           deleted_by_name = NULL,
+           delete_reason = NULL,
+           restore_deadline = NULL,
+           recovery_closed_at = NULL
+       WHERE id = ?`,
+      [id]
+    );
+    const notificationId = Number(body.notification_id || 0);
+    if (notificationId) {
+      await conn.query(
+        `UPDATE notifications SET is_read = 1
+         WHERE id = ? AND user_id = ? AND biz_type = 'order_simulation_extension' AND biz_id = ?`,
+        [notificationId, user.id, id]
+      );
+    }
+    await record(conn, {
+      module: 'order_simulator', entity: 'order_simulation', entityId: Number(id),
+      action: 'extend', actor: { id: user.id, name: user.name },
+      before: { expires_at: existing.expires_at, extension_count: existing.extension_count || 0, status: existing.status },
+      after: { extended_days: 7, notification_id: notificationId || null },
+      remark: meta.ip ? `ip=${meta.ip}` : null,
+    });
+    const updated = await fetchSimulation(conn, id, user);
+    return { ...updated, extended_days: 7 };
+  });
+}
+
+async function restoreSimulation(db, id, user, meta = {}) {
+  const existing = await getSimulation(db, id, user);
+  policy.assertRestoreSimulation(user, existing, 'restore');
+  if (existing.status === 'active') badRequest('simulation_not_deleted');
+  if (existing.restore_deadline && new Date(existing.restore_deadline).getTime() < Date.now()) {
+    const error = new Error('restore_window_expired');
+    error.status = 409;
+    throw error;
+  }
+  return withTransaction(db, async (conn) => {
+    await conn.query(
+      `UPDATE order_simulations
+       SET status = 'active', delete_source = NULL, deleted_at = NULL,
+           deleted_by = NULL, deleted_by_name = NULL, delete_reason = NULL,
+           restore_deadline = NULL, recovery_closed_at = NULL, restored_at = NOW(),
+           restored_by = ?, restored_by_name = ?,
+           expires_at = DATE_ADD(NOW(), INTERVAL 7 DAY),
+           remind_at = DATE_ADD(NOW(), INTERVAL 5 DAY),
+           reminder_sent_at = NULL, reminder_notification_id = NULL
+       WHERE id = ?`,
+      [user.id || null, user.name || null, id]
+    );
+    await record(conn, {
+      module: 'order_simulator', entity: 'order_simulation', entityId: Number(id),
+      action: 'restore', actor: { id: user.id, name: user.name },
+      before: { status: existing.status, deleted_at: existing.deleted_at, restore_deadline: existing.restore_deadline },
+      after: { status: 'active', new_valid_days: 7 },
+      remark: meta.ip ? `ip=${meta.ip}` : null,
+    });
+    return fetchSimulation(conn, id, user);
   });
 }
 
@@ -372,7 +583,14 @@ module.exports = {
   options,
   calculate,
   createSimulation,
+  updateSimulation,
   listSimulations,
+  creatorOptions,
   getSimulation,
   deleteSimulation,
+  extendSimulation,
+  restoreSimulation,
+  simulationPageParams,
+  simulationScopeFilter,
+  LIFECYCLE_FILTERS,
 };

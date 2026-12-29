@@ -36,7 +36,7 @@ const PAGE_CATALOG = [
   { code: 'page:procurement-product-attributes', module: 'procurement', name: '采购业务属性', roles: ['procurement_specialist'] },
   { code: 'page:procurement-suppliers', module: 'procurement', name: '供应商主数据', roles: [] },
   { code: 'page:sales-pricing', module: 'sales', name: '销售状态和价格', roles: [] },
-  { code: 'page:order-simulator', module: 'order-simulator', name: '订单模拟器', roles: ['store_manager', 'store_clerk'] },
+  { code: 'page:order-simulator', module: 'order-simulator', name: '订单模拟器', roles: ['store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'] },
   { code: 'page:commissions', module: 'sales', name: '提成与成交当量', roles: ['store_manager', 'store_clerk'] },
   // 项目工单与售后服务不对公司仓库开放（仓库只关心库存与发料）
   { code: 'page:projects', module: 'projects', name: '项目工单', roles: ['store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance'] },
@@ -160,7 +160,10 @@ async function checkRequest(ctx) {
   const entry = findApiEntry(String(ctx.method).toUpperCase(), path);
   if (!entry) return;
   const overrides = await loadRoleOverrides(ctx.app.db, user.role);
-  if (!isAllowed(user.role, entry, overrides)) fail('forbidden', 403);
+  if (!isAllowed(user.role, entry, overrides)) {
+    if (String(path).includes('/order-simulator/')) fail('order_simulation_permission_denied', 403);
+    fail('forbidden', 403);
+  }
 }
 
 /** roles() 的回退检查（未经过全局门禁时使用）；无目录记录时返回 null。 */

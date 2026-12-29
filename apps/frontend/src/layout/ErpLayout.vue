@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import {
   Aim, ArrowDown, Bell, Box, Checked, Expand, Fold, Goods, Grid, Key, Lock,
-  MagicStick, Money, Odometer, Opportunity, PriceTag, Shop, ShoppingCart, SwitchButton, Tickets, Tools, TrendCharts, User, UserFilled, Wallet,
+  MagicStick, Money, Odometer, Opportunity, PriceTag, Setting, Shop, ShoppingCart, SwitchButton, Tickets, Tools, TrendCharts, User, UserFilled, Wallet,
 } from '@element-plus/icons-vue';
 import { useAuthStore } from '@/stores/auth';
 import { get, post } from '@/api/client';
@@ -68,7 +68,7 @@ const MENUS = [
     children: [
       { path: '/sales', label: '门店销售', icon: Shop, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:sales' },
       { path: '/projects', label: '项目工单', icon: Tickets, roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer', 'construction_captain', 'finance'], perm: 'page:projects' },
-      { path: '/order-simulator', label: '订单模拟器', icon: Tickets, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:order-simulator' },
+      { path: '/order-simulator', label: '订单模拟器', icon: Tickets, roles: ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'], perm: 'page:order-simulator' },
       { path: '/sales/product-pricing', label: '销售状态和价格', icon: Money, roles: ['admin'], perm: 'page:sales-pricing' },
       { path: '/promotions', label: '促销管理', icon: PriceTag, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:promotions' },
       { path: '/commissions', label: '提成与成交量', icon: Money, roles: ['admin', 'store_manager', 'store_clerk'], perm: 'page:commissions' },
@@ -114,6 +114,7 @@ const MENUS = [
     label: '系统管理',
     icon: Grid,
     children: [
+      { path: '/system/settings', label: '系统设置', icon: Setting, roles: ['admin'] },
       { path: '/master', label: '主数据', icon: Grid, roles: ['admin'], perm: 'page:master' },
       { path: '/supplier', label: '供应商产品', icon: Goods, roles: ['supplier'], perm: 'page:supplier' },
       { path: '/users', label: '账号管理', icon: UserFilled, roles: ['admin'], perm: 'page:users' },

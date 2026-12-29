@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { get, post, del } from '@/api/client';
+import { get, post, put, del } from '@/api/client';
 import { t } from '@/i18n';
 import { money } from '@/utils/format';
 import ScrollTable from '@/components/ScrollTable.vue';
@@ -13,7 +13,9 @@ import {
   formatProductSelectionLabel, productSelectionTypeLabel, productSelectionTypeTagType,
 } from '@/utils/productSelection';
 import { downloadOrderSimulationPdf } from '@/utils/orderSimulatorPdf';
+import { useAuthStore } from '@/stores/auth';
 
+const auth = useAuthStore();
 const activeTab = ref('builder');
 const options = ref({ stores: [], products: [], promotion_types: [] });
 
@@ -23,6 +25,37 @@ const typeLabel = (value) => {
 };
 const productOf = (id) => (options.value.products || []).find((row) => Number(row.id) === Number(id));
 const PICKER_TYPES = ['material', 'combination', 'service', 'service_package', 'package'];
+const CREATE_ROLES = ['admin', 'store_manager', 'electrical_engineer', 'structural_engineer'];
+const canCreate = computed(() => CREATE_ROLES.includes(auth.user?.role));
+const isAdmin = computed(() => auth.user?.role === 'admin');
+
+function canManageRow(row) {
+  if (!row) return false;
+  if (isAdmin.value) return true;
+  if (auth.user?.role === 'store_manager') return Number(row.store_id) === Number(auth.user?.store_id);
+  if (['electrical_engineer', 'structural_engineer'].includes(auth.user?.role)) {
+    return Number(row.created_by) === Number(auth.user?.id);
+  }
+  return false;
+}
+
+function canExtendRow(row) {
+  if (!row) return false;
+  if (canManageRow(row)) return true;
+  return Number(row.created_by) === Number(auth.user?.id);
+}
+
+function lifecycleTagType(status) {
+  if (status === 'pending_deletion') return 'warning';
+  if (status === 'deleted') return 'danger';
+  return 'success';
+}
+
+function lifecycleLabel(row) {
+  if (row.status === 'pending_deletion') return t('待删除');
+  if (row.status === 'deleted') return t('已删除');
+  return t('有效');
+}
 const localDateTime = () => {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');
@@ -43,6 +76,7 @@ const form = reactive({
 const calcResult = ref(null);
 const calculating = ref(false);
 const saving = ref(false);
+const editingId = ref(null);
 const customerOptions = ref([]);
 const customerLoading = ref(false);
 const pickerVisible = ref(false);
@@ -191,7 +225,7 @@ async function calculateOrder() {
   try {
     calcResult.value = await post('/order-simulator/calculate', payload);
   } catch (error) {
-    ElMessage.error(error.message || t('模拟计算失败'));
+    ElMessage.error(t(error.message) || error.message || t('模拟计算失败'));
   } finally { calculating.value = false; }
 }
 
@@ -199,13 +233,17 @@ async function saveSimulation() {
   const payload = buildPayload();
   if (!validatePayload(payload)) return;
   saving.value = true;
+  const wasEditing = Boolean(editingId.value);
   try {
-    const saved = await post('/order-simulator/simulations', payload);
+    const saved = wasEditing
+      ? await put(`/order-simulator/simulations/${editingId.value}`, payload)
+      : await post('/order-simulator/simulations', payload);
     calcResult.value = saved;
-    ElMessage.success(t('模拟单已生成'));
+    editingId.value = Number(saved.id || editingId.value || null);
+    ElMessage.success(wasEditing ? t('模拟单已更新') : t('模拟单已生成'));
     tableRef.value?.reload();
   } catch (error) {
-    ElMessage.error(error.message || t('生成模拟单失败'));
+    ElMessage.error(t(error.message) || error.message || t('生成模拟单失败'));
   } finally { saving.value = false; }
 }
 
@@ -216,6 +254,7 @@ function resetBuilder() {
     at: null, remark: '', items: [],
   });
   calcResult.value = null;
+  editingId.value = null;
   pickerVisible.value = false;
   pickerIndex.value = -1;
 }
@@ -231,12 +270,23 @@ async function exportPdf(row) {
 
 // ---------------- 模拟记录查询列表 ----------------
 const tableRef = ref(null);
-const listFilters = reactive({ keyword: '', store_id: null, dateRange: [] });
+const creatorOptions = ref([]);
+const listFilters = reactive({
+  keyword: '',
+  store_id: null,
+  created_by: null,
+  lifecycle_status: 'active',
+  dateRange: [],
+});
 
 function fetchPage({ page, page_size, sort_by, sort_order }) {
   const params = new URLSearchParams({ page, page_size });
   if (listFilters.keyword.trim()) params.set('keyword', listFilters.keyword.trim());
   if (listFilters.store_id) params.set('store_id', listFilters.store_id);
+  if (listFilters.created_by) params.set('created_by', listFilters.created_by);
+  if (listFilters.lifecycle_status && listFilters.lifecycle_status !== 'active') {
+    params.set('lifecycle_status', listFilters.lifecycle_status);
+  }
   if (Array.isArray(listFilters.dateRange) && listFilters.dateRange.length === 2) {
     params.set('start_date', listFilters.dateRange[0]);
     params.set('end_date', listFilters.dateRange[1]);
@@ -248,6 +298,15 @@ function fetchPage({ page, page_size, sort_by, sort_order }) {
   return get(`/order-simulator/simulations?${params.toString()}`);
 }
 function searchList() { tableRef.value?.reload(); }
+
+async function loadCreatorOptions() {
+  try {
+    const data = await get('/order-simulator/simulations/creator-options');
+    creatorOptions.value = data.items || [];
+  } catch {
+    creatorOptions.value = [];
+  }
+}
 
 const detailDialog = ref(false);
 const detail = ref(null);
@@ -278,10 +337,72 @@ async function reuseSimulation(row) {
       items: (data.items || []).map((item) => adaptProductRow(item, item.qty)).filter(Boolean),
     });
     calcResult.value = null;
+    editingId.value = null;
     activeTab.value = 'builder';
-    ElMessage.success(t('已载入模拟单，可重新试算'));
+    ElMessage.success(t('已载入模拟单，可重新试算并另存为新单'));
   } catch (error) {
-    ElMessage.error(error.message || t('加载模拟单失败'));
+    ElMessage.error(t(error.message) || error.message || t('加载模拟单失败'));
+  }
+}
+
+async function editSimulation(row) {
+  try {
+    const data = row.items ? row : await get(`/order-simulator/simulations/${row.id}`);
+    Object.assign(form, {
+      name: data.name || '',
+      store_id: data.store_id || options.value.stores[0]?.id || null,
+      customer_id: data.customer_id || null,
+      customer_name: data.customer_name || '',
+      customer_phone: data.customer_phone || '',
+      at: data.simulated_at || null,
+      remark: data.remark || '',
+      items: (data.items || []).map((item) => adaptProductRow(item, item.qty)).filter(Boolean),
+    });
+    calcResult.value = data;
+    editingId.value = Number(data.id);
+    activeTab.value = 'builder';
+    ElMessage.success(t('已载入模拟单，保存将更新原记录'));
+  } catch (error) {
+    ElMessage.error(t(error.message) || error.message || t('加载模拟单失败'));
+  }
+}
+
+async function extendSimulation(row, options = {}) {
+  if (!options.fromNotification) {
+    try {
+      await ElMessageBox.confirm(
+        t('确认将模拟单「{name}」的保存期限延长 7 天？', { name: row.name || row.sim_no }),
+        t('延长保存期限'),
+        { confirmButtonText: t('延长 7 天'), cancelButtonText: t('取消'), type: 'info' }
+      );
+    } catch { return null; }
+  }
+  try {
+    const payload = options.notificationId ? { notification_id: options.notificationId } : {};
+    const updated = await post(`/order-simulator/simulations/${row.id}/extend`, payload);
+    ElMessage.success(t('已延长保存期限 7 天'));
+    tableRef.value?.reload();
+    return updated;
+  } catch (error) {
+    ElMessage.error(t(error.message) || error.message || t('操作失败'));
+    return null;
+  }
+}
+
+async function restoreSimulation(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('确认恢复模拟单「{name}」？恢复后将重新获得 7 天有效期。', { name: row.name || row.sim_no }),
+      t('恢复模拟单'),
+      { confirmButtonText: t('恢复'), cancelButtonText: t('取消'), type: 'warning' }
+    );
+  } catch { return; }
+  try {
+    await post(`/order-simulator/simulations/${row.id}/restore`);
+    ElMessage.success(t('模拟单已恢复'));
+    tableRef.value?.reload();
+  } catch (error) {
+    ElMessage.error(t(error.message) || error.message || t('操作失败'));
   }
 }
 
@@ -293,10 +414,10 @@ async function removeSimulation(row) {
   } catch { return; }
   try {
     await del(`/order-simulator/simulations/${row.id}`);
-    ElMessage.success(t('已删除'));
+    ElMessage.success(t('已删除，可在回收站 7 天内恢复'));
     tableRef.value?.reload();
   } catch (error) {
-    ElMessage.error(error.message || t('操作失败'));
+    ElMessage.error(t(error.message) || error.message || t('操作失败'));
   }
 }
 
@@ -321,9 +442,10 @@ onMounted(async () => {
     options.value = await get('/order-simulator/options');
     form.store_id = options.value.stores?.[0]?.id || null;
   } catch (error) {
-    ElMessage.error(error.message || t('加载选项失败'));
+    ElMessage.error(t(error.message) || error.message || t('加载选项失败'));
   }
   searchCustomers('');
+  loadCreatorOptions();
 });
 </script>
 
@@ -332,14 +454,23 @@ onMounted(async () => {
     <div class="page-header">
       <div class="page-title">{{ $t('订单模拟器') }}</div>
       <div class="page-actions">
-        <el-button type="primary" @click="resetBuilder">{{ $t('新建模拟') }}</el-button>
+        <el-button v-if="canCreate" type="primary" @click="resetBuilder">{{ $t('新建模拟') }}</el-button>
       </div>
     </div>
 
     <el-tabs v-model="activeTab" class="simulator-tabs">
       <el-tab-pane :label="$t('模拟计算')" name="builder">
         <div class="sim-card">
+          <el-alert
+            v-if="!canCreate"
+            type="info"
+            :closable="false"
+            show-icon
+            class="readonly-alert"
+            :title="$t('当前角色仅可查询、查看和导出订单模拟记录；新增、试算、编辑和删除需要店长、工程师或管理员权限。')"
+          />
           <el-form label-width="100px" class="sim-form">
+           <fieldset :disabled="!canCreate" class="sim-form-fieldset">
             <el-row :gutter="12">
               <el-col :xs="24" :sm="12" :lg="8">
                 <el-form-item :label="$t('模拟名称')">
@@ -412,9 +543,13 @@ onMounted(async () => {
             </el-form-item>
             <el-form-item>
               <el-button type="primary" :loading="calculating" @click="calculateOrder">{{ $t('试算') }}</el-button>
-              <el-button type="success" :loading="saving" @click="saveSimulation">{{ $t('生成订单模拟单') }}</el-button>
+              <el-button type="success" :loading="saving" @click="saveSimulation">
+                {{ editingId ? $t('保存修改') : $t('生成订单模拟单') }}
+              </el-button>
+              <el-button v-if="editingId" @click="resetBuilder">{{ $t('取消编辑 / 新建') }}</el-button>
               <span class="muted sim-tip">{{ $t('读取产品主数据价格，并自动匹配生效促销政策；模拟不改变库存、订单与促销额度。') }}</span>
             </el-form-item>
+           </fieldset>
           </el-form>
         </div>
 
@@ -472,15 +607,25 @@ onMounted(async () => {
       </el-tab-pane>
 
       <el-tab-pane :label="$t('模拟记录')" name="list">
-        <div class="filters">
-          <el-input v-model="listFilters.keyword" :placeholder="$t('模拟单号 / 名称 / 客户')" clearable style="width:240px"
+        <div class="filters simulator-filters">
+          <el-input v-model="listFilters.keyword" :placeholder="$t('模拟名称 / 单号 / 客户')" clearable class="filter-keyword"
             @keyup.enter="searchList" />
-          <el-select v-model="listFilters.store_id" :placeholder="$t('全部门店')" clearable style="width:160px" @change="searchList">
+          <el-select v-model="listFilters.store_id" :placeholder="$t('全部门店')" clearable class="filter-store" @change="searchList">
             <el-option v-for="store in options.stores" :key="store.id" :label="store.name" :value="store.id" />
           </el-select>
+          <el-select v-model="listFilters.created_by" :placeholder="$t('全部创建人')" clearable filterable class="filter-creator" @change="searchList">
+            <el-option v-for="creator in creatorOptions" :key="creator.id" :label="creator.name" :value="creator.id" />
+          </el-select>
+          <el-select v-if="isAdmin" v-model="listFilters.lifecycle_status" :placeholder="$t('生命周期状态')" class="filter-lifecycle" @change="searchList">
+            <el-option :label="$t('有效记录')" value="active" />
+            <el-option :label="$t('待删除')" value="pending_deletion" />
+            <el-option :label="$t('用户删除')" value="user_deleted" />
+            <el-option :label="$t('全部回收站')" value="deleted" />
+            <el-option :label="$t('全部状态')" value="all" />
+          </el-select>
           <el-date-picker v-model="listFilters.dateRange" type="daterange" value-format="YYYY-MM-DD"
-            :start-placeholder="$t('开始日期')" :end-placeholder="$t('结束日期')" style="width:250px" @change="searchList" />
-          <el-button @click="searchList">{{ $t('查询') }}</el-button>
+            :start-placeholder="$t('开始日期')" :end-placeholder="$t('结束日期')" class="filter-date" @change="searchList" />
+          <el-button type="primary" plain @click="searchList">{{ $t('查询') }}</el-button>
         </div>
         <ScrollTable ref="tableRef" :loader="fetchPage" height="calc(100vh - 320px)">
           <el-table-column prop="sim_no" :label="$t('模拟单号')" width="160" sortable="custom" />
@@ -508,13 +653,39 @@ onMounted(async () => {
             <template #default="{ row }">{{ row.created_by_name || '-' }}</template>
           </el-table-column>
           <el-table-column prop="created_at" :label="$t('创建时间')" width="170" sortable="custom" />
-          <el-table-column :label="$t('操作')" width="220" class-name="col-actions" fixed="right">
+          <el-table-column prop="expires_at" :label="$t('有效期至')" width="170" sortable="custom">
+            <template #default="{ row }">{{ row.expires_at || '-' }}</template>
+          </el-table-column>
+          <el-table-column :label="$t('生命周期状态')" width="150" sortable="custom" prop="status">
             <template #default="{ row }">
-              <div class="row-actions">
+              <el-tag :type="lifecycleTagType(row.status)" size="small">{{ lifecycleLabel(row) }}</el-tag>
+              <div v-if="row.restore_deadline && row.status !== 'active'" class="muted lifecycle-deadline">
+                {{ $t('恢复截止') }}：{{ row.restore_deadline }}
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column :label="$t('操作')" width="300" class-name="col-actions" fixed="right">
+            <template #default="{ row }">
+              <div class="row-actions simulator-row-actions">
                 <el-button size="small" text type="primary" @click="openDetail(row)">{{ $t('查看') }}</el-button>
-                <el-button size="small" text type="success" @click="reuseSimulation(row)">{{ $t('复用') }}</el-button>
+                <el-button v-if="canCreate && row.status === 'active'" size="small" text type="primary" @click="editSimulation(row)">{{ $t('编辑') }}</el-button>
+                <el-button v-if="canCreate" size="small" text type="success" @click="reuseSimulation(row)">{{ $t('复用') }}</el-button>
                 <el-button size="small" text type="warning" @click="exportPdf(row)">{{ $t('导出PDF') }}</el-button>
-                <el-button size="small" text type="danger" @click="removeSimulation(row)">{{ $t('删除') }}</el-button>
+                <el-button
+                  v-if="canExtendRow(row) && row.status !== 'deleted'"
+                  size="small" text type="success"
+                  @click="extendSimulation(row)"
+                >{{ $t('延长 7 天') }}</el-button>
+                <el-button
+                  v-if="isAdmin && row.status !== 'active'"
+                  size="small" text type="primary"
+                  @click="restoreSimulation(row)"
+                >{{ $t('恢复') }}</el-button>
+                <el-button
+                  v-if="canManageRow(row) && row.status === 'active'"
+                  size="small" text type="danger"
+                  @click="removeSimulation(row)"
+                >{{ $t('删除') }}</el-button>
               </div>
             </template>
           </el-table-column>
@@ -611,6 +782,34 @@ onMounted(async () => {
 .sim-item-row > .el-button { height: 32px; padding: 0 4px; justify-self: center; }
 .sim-tip { margin-left: 10px; font-size: 13px; }
 .sim-summary { margin-top: 4px; }
+.readonly-alert { margin-bottom: 12px; }
+.sim-form-fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.simulator-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.simulator-filters .filter-keyword { width: 220px; }
+.simulator-filters .filter-store,
+.simulator-filters .filter-creator { width: 150px; }
+.simulator-filters .filter-lifecycle { width: 150px; }
+.simulator-filters .filter-date { width: 250px; }
+.lifecycle-deadline {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: normal;
+}
+.simulator-row-actions {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
 
 @media (max-width: 1024px) {
   .sim-item-row {

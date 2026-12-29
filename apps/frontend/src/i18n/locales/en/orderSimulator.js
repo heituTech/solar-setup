@@ -62,4 +62,44 @@ export default {
   促销类型: 'Promotion Type',
   状态: 'Status',
   操作: 'Actions',
+
+  // 权限与编辑
+  '当前角色仅可查询、查看和导出订单模拟记录；新增、试算、编辑和删除需要店长、工程师或管理员权限。':
+    'Your role has read/export-only access to simulations. Adding products, calculating, editing, and deleting require a store manager, engineer, or administrator.',
+  编辑: 'Edit',
+  保存修改: 'Save Changes',
+  '取消编辑 / 新建': 'Cancel Edit / New',
+  模拟单已更新: 'Simulation updated',
+  '已载入模拟单，保存将更新原记录': 'Simulation loaded. Saving will update the original record.',
+  '已载入模拟单，可重新试算并另存为新单': 'Simulation loaded. You can recalculate and save it as a new record.',
+  order_simulation_permission_denied: 'You do not have permission to perform this order-simulation action.',
+
+  // 筛选与分页
+  '模拟名称 / 单号 / 客户': 'Simulation Name / No. / Customer',
+  全部创建人: 'All Creators',
+  生命周期状态: 'Lifecycle Status',
+  有效记录: 'Active Records',
+  待删除: 'Pending Deletion',
+  用户删除: 'User Deleted',
+  全部回收站: 'Recycle Bin',
+  全部状态: 'All Statuses',
+  invalid_lifecycle_status: 'Invalid lifecycle status filter.',
+
+  // 生命周期
+  有效期至: 'Valid Until',
+  恢复截止: 'Restore deadline',
+  '延长 7 天': 'Extend 7 Days',
+  延长保存期限: 'Extend Retention',
+  '确认将模拟单「{name}」的保存期限延长 7 天？': 'Extend retention of simulation "{name}" by 7 days?',
+  '已延长保存期限 7 天': 'Retention extended by 7 days',
+  恢复: 'Restore',
+  恢复模拟单: 'Restore Simulation',
+  '确认恢复模拟单「{name}」？恢复后将重新获得 7 天有效期。':
+    'Restore simulation "{name}"? It will receive a new 7-day retention period.',
+  模拟单已恢复: 'Simulation restored',
+  '已删除，可在回收站 7 天内恢复': 'Deleted. It can be restored from the recycle bin within 7 days.',
+  simulation_restore_required: 'This simulation was user-deleted. Restore it before extending.',
+  simulation_not_deleted: 'This simulation is active and does not need restoration.',
+  restore_window_expired: 'The 7-day restore window has expired.',
+  操作失败: 'Operation failed',
 };

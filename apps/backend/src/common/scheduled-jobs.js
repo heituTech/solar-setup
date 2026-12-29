@@ -10,6 +10,7 @@
 
 const notificationService = require('../notification/service');
 const targetRules = require('../targets/target-rules');
+const orderSimulationLifecycle = require('../order-simulator/lifecycle');
 
 const KH_OFFSET_MS = 7 * 60 * 60 * 1000;
 const TICK_MS = 30 * 1000;
@@ -90,6 +91,14 @@ async function runNotificationCleanup(app) {
   return withJobLog(app, 'notification_cleanup', runKey, async () => {
     const result = await notificationService.deleteExpired(app, 30);
     return result;
+  });
+}
+
+/** 每日 00:00 扫描订单模拟 5 天提醒、7 天待删除与恢复窗口关闭；扫描内部还有 MySQL 分布式锁。 */
+async function runOrderSimulationLifecycleJob(app) {
+  const runKey = `order_simulation_lifecycle:${khDateStr()}`;
+  return withJobLog(app, 'order_simulation_lifecycle', runKey, async () => {
+    return orderSimulationLifecycle.runLifecycleScan(app.db);
   });
 }
 
@@ -252,6 +261,11 @@ async function tick(app) {
   const minuteKey = `${khDateStr(now)} ${String(now.hour).padStart(2, '0')}:${String(now.minute).padStart(2, '0')}`;
   if (firedKeys.has(minuteKey)) return;
   try {
+    // 每日 00:00 处理订单模拟到期提醒/待删除/恢复窗口
+    if (now.hour === 0 && now.minute === 0) {
+      firedKeys.add(minuteKey);
+      await runOrderSimulationLifecycleJob(app);
+    }
     // 每日 00:05 清理 30 天前通知
     if (now.hour === 0 && now.minute === 5) {
       firedKeys.add(minuteKey);
@@ -277,7 +291,7 @@ async function tick(app) {
 function startScheduledJobs(app) {
   if (timer) clearInterval(timer);
   timer = setInterval(() => { tick(app).catch(() => {}); }, TICK_MS);
-  app.logger?.info?.('[scheduler] scheduled jobs started (notification_cleanup 00:05 KH, performance_evaluation day-1 00:20 KH, monthly_commission last-day 23:59 KH)');
+  app.logger?.info?.('[scheduler] scheduled jobs started (order_simulation_lifecycle 00:00 KH, notification_cleanup 00:05 KH, performance_evaluation day-1 00:20 KH, monthly_commission last-day 23:59 KH)');
   return timer;
 }
 
@@ -290,6 +304,7 @@ module.exports = {
   startScheduledJobs,
   stopScheduledJobs,
   runNotificationCleanup,
+  runOrderSimulationLifecycleJob,
   runMonthlyCommissionJob,
   runPerformanceEvaluationJob,
   khNow,

@@ -5,8 +5,11 @@ const { badRequest, notFound, pageParams, paged, sortClause, str } = require('..
 const { record } = require('../common/audit');
 
 const DEFAULT_MARGIN_RATE = 30;
+// 项目订单默认毛利率：全局唯一口径，可在 sales_margin_default_rules(channel='project') 维护。
+const PROJECT_MARGIN_DEFAULT_RATE = 30;
+const PROJECT_MARGIN_RULE = Object.freeze({ channel: 'project', material_tag: 'default' });
 // 门店零售分物料标签的默认毛利率（可在 sales_margin_default_rules 表维护；
-// 该常量仅作为规则行缺失时的代码兜底）。项目订单报价毛利率仍统一使用 DEFAULT_MARGIN_RATE=30 口径。
+// 该常量仅作为规则行缺失时的代码兜底）。
 const RETAIL_MARGIN_TAG_DEFAULTS = Object.freeze({
   main_material: 34,
   electrical_auxiliary: 40,
@@ -97,6 +100,9 @@ function mapPricingRow(row) {
   const cost = roundMoney(row.cost_price);
   const sale = roundMoney(row.sale_price);
   const marginMode = row.margin_mode === 'manual' ? 'manual' : normalizeMarginMode(row.margin_mode);
+  const retailMarginRate = marginMode === 'amount'
+    ? deriveGrossMargin(cost, sale, { margin_mode: 'amount' })
+    : roundMoney(row.margin_rate);
   return {
     id: row.id === undefined ? undefined : Number(row.id),
     product_id: Number(row.product_id),
@@ -123,6 +129,10 @@ function mapPricingRow(row) {
     supplier_name: row.supplier_name || null,
     margin_mode: marginMode,
     margin_rate: roundMoney(row.margin_rate),
+    retail_margin_rate: retailMarginRate,
+    project_margin_rate: row.project_margin_rate === undefined || row.project_margin_rate === null
+      ? null
+      : roundMoney(row.project_margin_rate),
     margin_amount: roundMoney(row.margin_amount),
     cost_price: cost,
     sale_price: sale,
@@ -241,6 +251,109 @@ async function getRetailRate(conn, materialTag) {
   return Number.isFinite(rate) && rate > 0 && rate < 100 ? roundMoney(rate) : null;
 }
 
+/** 读取项目订单全局默认毛利率（DB 规则覆盖代码兜底）。 */
+async function getProjectMarginDefaultRule(db) {
+  const rule = {
+    channel: PROJECT_MARGIN_RULE.channel,
+    material_tag: PROJECT_MARGIN_RULE.material_tag,
+    margin_rate: PROJECT_MARGIN_DEFAULT_RATE,
+  };
+  try {
+    const [rows] = await db.query(
+      `SELECT margin_rate, remark, updated_at
+       FROM sales_margin_default_rules
+       WHERE channel = ? AND material_tag = ? LIMIT 1`,
+      [PROJECT_MARGIN_RULE.channel, PROJECT_MARGIN_RULE.material_tag]
+    );
+    if (rows.length) {
+      const rate = Number(rows[0].margin_rate);
+      if (Number.isFinite(rate) && rate > 0 && rate < 100) rule.margin_rate = roundMoney(rate);
+      rule.remark = rows[0].remark || null;
+      rule.updated_at = rows[0].updated_at || null;
+    }
+  } catch (error) {
+    // 迁移未执行等极端情况下使用代码兜底，不阻断定价主流程
+  }
+  return rule;
+}
+
+/** 事务内读取项目订单默认毛利率；无合法规则时回退代码常量。 */
+async function getProjectRate(conn) {
+  const [rows] = await conn.query(
+    `SELECT margin_rate FROM sales_margin_default_rules
+     WHERE channel = ? AND material_tag = ? LIMIT 1`,
+    [PROJECT_MARGIN_RULE.channel, PROJECT_MARGIN_RULE.material_tag]
+  );
+  if (!rows.length) return PROJECT_MARGIN_DEFAULT_RATE;
+  const rate = Number(rows[0].margin_rate);
+  return Number.isFinite(rate) && rate > 0 && rate < 100
+    ? roundMoney(rate)
+    : PROJECT_MARGIN_DEFAULT_RATE;
+}
+
+/**
+ * 维护项目订单全局默认毛利率（仅 admin 路由可达）。
+ * 同步更新仍沿用上一版全局默认值的销售定价项目毛利率快照；项目报价仍按实际报价/审批金额核算。
+ */
+async function updateProjectMarginDefaultRule(db, body = {}, user = {}) {
+  const raw = body.margin_rate ?? body.project_margin_rate ?? body.rules?.project;
+  const rate = Number(raw);
+  if (raw === undefined || raw === null || raw === '' || !Number.isFinite(rate) || rate <= 0 || rate >= 100) {
+    badRequest('invalid_project_margin_rate');
+  }
+  const nextRate = roundMoney(rate);
+  const previous = await getProjectMarginDefaultRule(db);
+  let affected = 0;
+  await withTransaction(db, async (conn) => {
+    await conn.query(
+      `INSERT INTO sales_margin_default_rules
+         (channel, material_tag, margin_rate, remark, updated_by, updated_by_name)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         margin_rate = VALUES(margin_rate),
+         remark = VALUES(remark),
+         updated_by = VALUES(updated_by),
+         updated_by_name = VALUES(updated_by_name)`,
+      [
+        PROJECT_MARGIN_RULE.channel,
+        PROJECT_MARGIN_RULE.material_tag,
+        nextRate,
+        '项目订单统一默认毛利率',
+        user.id || null,
+        user.name || null,
+      ]
+    );
+
+    if (roundMoney(previous.margin_rate) !== nextRate) {
+      const [result] = await conn.query(
+        `UPDATE sales_product_pricing sp
+         JOIN products p ON p.id = sp.product_id
+         SET sp.project_margin_rate = ?
+         WHERE p.product_type = 'material'
+           AND sp.project_margin_rate = ?`,
+        [nextRate, roundMoney(previous.margin_rate)]
+      );
+      affected = Number(result.affectedRows || 0);
+    }
+
+    await record(conn, {
+      module: 'sales-pricing',
+      entity: 'project_margin_default_rule',
+      entityId: null,
+      action: 'update',
+      actor: { id: user.id || null, name: user.name || null },
+      before: { rule: previous, affected: 0 },
+      after: {
+        channel: PROJECT_MARGIN_RULE.channel,
+        material_tag: PROJECT_MARGIN_RULE.material_tag,
+        margin_rate: nextRate,
+        affected,
+      },
+    });
+  });
+  return { ...(await getProjectMarginDefaultRule(db)), affected };
+}
+
 /**
  * 维护门店零售默认毛利率（仅 admin 路由可达），逐标签 upsert 并写审计。
  * 保存新规则时，仍沿用上一版标签默认毛利率的 rate 模式物料同步重算售价；
@@ -347,22 +460,31 @@ async function initializePricing(conn, productId, productRow = null) {
     return { product_id: Number(productId), margin_mode: 'manual', margin_rate: 0, margin_amount: 0, cost_price: 0, sale_price: sale };
   }
   if (product.product_type !== 'material') return null;
-  // 新初始化的物料定价：优先按物料标签套用门店零售默认毛利率（34/40/40 可维护），
-  // 无标签规则时回退产品 gross_margin / 全局 30 口径（项目订单报价仍为 30）。
+  // 新初始化的物料定价：零售毛利率优先按物料标签套用默认规则（34/40/40 可维护），
+  // 无标签规则时回退产品 gross_margin / 全局 30 口径；项目毛利率单独取全局可维护默认值（默认 30）。
   const tagRate = await getRetailRate(conn, product.material_tag);
   const rate = tagRate ?? normalizeRate(product.gross_margin, DEFAULT_MARGIN_RATE);
+  const projectRate = await getProjectRate(conn);
   const cost = roundMoney(product.cost_price);
   const sale = calculateSalePrice(cost, { margin_mode: 'rate', margin_rate: rate });
   const [result] = await conn.query(
     `INSERT IGNORE INTO sales_product_pricing
-      (product_id, margin_mode, margin_rate, margin_amount, cost_price, sale_price, cost_synced_at, calculated_at)
-     VALUES (?, 'rate', ?, 0, ?, ?, NOW(), NOW())`,
-    [productId, rate, cost, sale]
+      (product_id, margin_mode, margin_rate, project_margin_rate, margin_amount, cost_price, sale_price, cost_synced_at, calculated_at)
+     VALUES (?, 'rate', ?, ?, 0, ?, ?, NOW(), NOW())`,
+    [productId, rate, projectRate, cost, sale]
   );
   if (result.affectedRows > 0) {
     await conn.query('UPDATE products SET sale_price = ?, gross_margin = ? WHERE id = ?', [sale, rate, productId]);
   }
-  return { product_id: Number(productId), margin_mode: 'rate', margin_rate: rate, margin_amount: 0, cost_price: cost, sale_price: sale };
+  return {
+    product_id: Number(productId),
+    margin_mode: 'rate',
+    margin_rate: rate,
+    project_margin_rate: projectRate,
+    margin_amount: 0,
+    cost_price: cost,
+    sale_price: sale,
+  };
 }
 
 async function ensurePricingRow(conn, productId, productRow = null) {
@@ -582,10 +704,13 @@ async function listPricing(db, query = {}) {
   // 毛利率优先取门店零售分标签默认规则（sales_margin_default_rules），缺失时回退产品 gross_margin/30。
   await db.query(
     `INSERT IGNORE INTO sales_product_pricing
-      (product_id, margin_mode, margin_rate, margin_amount, cost_price, sale_price, cost_synced_at, calculated_at)
+      (product_id, margin_mode, margin_rate, project_margin_rate, margin_amount, cost_price, sale_price, cost_synced_at, calculated_at)
      SELECT p.id, 'rate',
             ROUND(COALESCE(r.margin_rate,
               CASE WHEN p.gross_margin IS NULL OR p.gross_margin <= 0 OR p.gross_margin >= 100 THEN 30 ELSE p.gross_margin END), 2),
+            (SELECT ROUND(COALESCE(MAX(pr.margin_rate), 30), 2)
+               FROM sales_margin_default_rules pr
+              WHERE pr.channel = 'project' AND pr.material_tag = 'default'),
             0, COALESCE(p.cost_price, 0),
             ROUND(COALESCE(p.cost_price, 0) / (1 - ROUND(COALESCE(r.margin_rate,
               CASE WHEN p.gross_margin IS NULL OR p.gross_margin <= 0 OR p.gross_margin >= 100 THEN 30 ELSE p.gross_margin END), 2) / 100), 2),
@@ -621,6 +746,9 @@ async function listPricing(db, query = {}) {
     model: 'p.model',
     cost_price: 'sp.cost_price',
     sale_price: 'sp.sale_price',
+    margin_rate: 'sp.margin_rate',
+    retail_margin_rate: 'sp.margin_rate',
+    project_margin_rate: 'sp.project_margin_rate',
     material_tag: 'p.material_tag',
     status: 'p.status',
     sale_status: 'p.sale_status',
@@ -760,6 +888,8 @@ async function updatePricing(db, productId, body = {}, user = {}) {
 
 module.exports = {
   DEFAULT_MARGIN_RATE,
+  PROJECT_MARGIN_DEFAULT_RATE,
+  PROJECT_MARGIN_RULE,
   RETAIL_MARGIN_TAG_DEFAULTS,
   MARGIN_MODES,
   PRICING_TARGETS,
@@ -784,5 +914,8 @@ module.exports = {
   updatePricing,
   getMarginDefaultRules,
   updateMarginDefaultRules,
+  getProjectMarginDefaultRule,
+  updateProjectMarginDefaultRule,
+  getProjectRate,
   getRetailRate,
 };

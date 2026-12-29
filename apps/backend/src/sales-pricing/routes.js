@@ -42,6 +42,13 @@ function mount(router, app) {
   router.put(`${BASE}/margin-defaults`, app.auth, adminOnly, async (ctx) => {
     ctx.body = await service.updateMarginDefaultRules(ctx.app.db, bodyOf(ctx), ctx.state.user);
   });
+  // 项目订单全局默认毛利率（可在系统设置维护）；静态路径必须在 /:productId 之前注册
+  router.get(`${BASE}/project-margin-default`, app.auth, adminOnly, async (ctx) => {
+    ctx.body = await service.getProjectMarginDefaultRule(ctx.app.db);
+  });
+  router.put(`${BASE}/project-margin-default`, app.auth, adminOnly, async (ctx) => {
+    ctx.body = await service.updateProjectMarginDefaultRule(ctx.app.db, bodyOf(ctx), ctx.state.user);
+  });
   router.get(`${BASE}/:productId`, app.auth, adminOnly, async (ctx) => {
     ctx.body = await service.getPricing(ctx.app.db, ctx.params.productId);
   });

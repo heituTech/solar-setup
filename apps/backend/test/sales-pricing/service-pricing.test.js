@@ -113,3 +113,34 @@ test('mapPricingRow exposes manual service pricing fields', () => {
   assert.equal(row.service_package_enabled, 1);
   assert.equal(row.service_retail_enabled, 0);
 });
+
+test('mapPricingRow keeps project and retail margin fields independent', () => {
+  const rateRow = pricing.mapPricingRow({
+    product_id: 101,
+    margin_mode: 'rate',
+    margin_rate: 34,
+    project_margin_rate: 30,
+    margin_amount: 0,
+    cost_price: 66,
+    sale_price: 100,
+  });
+  assert.equal(rateRow.retail_margin_rate, 34);
+  assert.equal(rateRow.project_margin_rate, 30);
+
+  const amountRow = pricing.mapPricingRow({
+    product_id: 102,
+    margin_mode: 'amount',
+    margin_rate: 30,
+    project_margin_rate: 30,
+    margin_amount: 20,
+    cost_price: 80,
+    sale_price: 100,
+  });
+  assert.equal(amountRow.retail_margin_rate, 20);
+  assert.equal(amountRow.project_margin_rate, 30);
+});
+
+test('project margin default constant remains 30 percent', () => {
+  assert.equal(pricing.PROJECT_MARGIN_DEFAULT_RATE, 30);
+  assert.deepEqual(pricing.PROJECT_MARGIN_RULE, { channel: 'project', material_tag: 'default' });
+});

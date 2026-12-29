@@ -6,8 +6,25 @@ export default {
   默认零售毛利率已保存: 'Default retail margin rates saved',
   '默认零售毛利率已保存，已联动更新 {count} 个沿用默认口径的物料售价':
     'Default retail margin rates saved; {count} material prices using the default basis were recalculated.',
-  '新物料初始化销售定价时按所属标签套用默认毛利率；保存规则后，仍沿用旧默认毛利率的物料会按新毛利率联动重算售价，已单独配置毛利率或固定毛利额的产品保留其配置。项目订单报价毛利率统一按 30% 口径，不受此默认值影响。':
-    'New products inherit the default margin rate of their material tag when pricing is initialized. After saving, products still using the previous default rate are recalculated at the new rate; products with a custom rate or fixed margin amount keep their settings. Project-order quotes continue to use the unified 30% margin basis and are not affected by these defaults.',
+  '新物料初始化销售定价时按所属标签套用默认毛利率；保存规则后，仍沿用旧默认毛利率的物料会按新毛利率联动重算售价，已单独配置毛利率或固定毛利额的产品保留其配置。项目毛利率为独立字段，默认 30%，请在「系统管理 → 系统设置」中维护，不受零售默认值影响。':
+    'New products inherit the default retail margin rate of their material tag when pricing is initialized. After saving, products still using the previous default rate are recalculated at the new rate; products with a custom rate or fixed margin amount keep their settings. The project margin is a separate field with a 30% default; maintain it under System Management → System Settings. Retail defaults do not affect it.',
+  项目毛利率: 'Project Gross Margin Rate',
+  零售毛利率: 'Retail Gross Margin Rate',
+  项目毛利率默认: 'Project Margin Default',
+  系统设置: 'System Settings',
+  毛利率默认设置: 'Default Margin Settings',
+  项目订单毛利率: 'Project-order gross margin rate',
+  保存项目毛利率: 'Save Project Margin',
+  项目毛利率已保存: 'Project gross margin rate saved',
+  '项目毛利率已保存，已同步更新 {count} 个产品行':
+    'Project gross margin rate saved; {count} product rows were synchronized.',
+  '项目毛利率是项目订单与项目报价核算使用的统一默认口径；保存后会同步更新销售状态和价格表中的「项目毛利率」列。项目实际成交报价仍以审批通过的报价单为准。':
+    'The project margin is the unified default basis for project orders and quote calculations. Saving synchronizes the Project Gross Margin Rate column in Sales Status & Pricing. Actual project deal quotes remain based on approved quotations.',
+  最后修改人: 'Last modified by',
+  修改时间: 'Modified at',
+  '按主材、电气辅材、结构材料分别维护': 'Maintained separately for main materials, electrical auxiliaries, and structural materials',
+  '门店零售毛利率按物料标签维护默认值，并与零售销售价联动；入口位于「销售管理 → 销售状态和价格 → 零售毛利率默认」。':
+    'Retail margin defaults are maintained by material tag and linked to retail sale prices. Open Sales Management → Sales Status & Pricing → Retail Margin Defaults.',
   采购成本价: 'Procurement Cost',
   毛利配置: 'Margin Settings',
   配置毛利: 'Configure Margin',

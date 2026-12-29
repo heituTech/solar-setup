@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { get, put } from '@/api/client';
 import { money } from '@/utils/format';
@@ -58,6 +58,7 @@ async function saveMarginDefaults() {
 }
 
 const route = useRoute();
+const router = useRouter();
 const tableRef = ref(null);
 const pricingTarget = ref(route.query.target === 'service' ? 'service' : 'product');
 // 与产品主数据页面一致的筛选维度：关键字 / 分类 / 分类标签 / 在售状态（停用产品不展示）
@@ -95,6 +96,16 @@ const previewSale = computed(() => {
   if (!Number.isFinite(rate) || rate < 0 || rate >= 100) return 0;
   return Math.round((cost / (1 - rate / 100)) * 100) / 100;
 });
+
+function percentText(value) {
+  const rate = Number(value);
+  if (!Number.isFinite(rate)) return '-';
+  return `${Math.round(rate * 100) / 100}%`;
+}
+
+function goSystemSettings() {
+  router.push('/system/settings');
+}
 
 function handleViewportResize() {
   isMobile.value = window.innerWidth <= 768;
@@ -236,6 +247,9 @@ async function save() {
     <div class="page-header pricing-header">
       <div class="page-title">{{ $t('销售状态和价格') }}</div>
       <div class="pricing-header__actions">
+        <el-button v-if="pricingTarget === 'product'" @click="goSystemSettings">
+          {{ $t('项目毛利率默认') }}
+        </el-button>
         <el-button v-if="pricingTarget === 'product'" @click="defaultsVisible = true">
           {{ $t('零售毛利率默认') }}
         </el-button>
@@ -265,7 +279,7 @@ async function save() {
         :closable="false"
         show-icon
         class="mb12"
-        :title="$t('新物料初始化销售定价时按所属标签套用默认毛利率；保存规则后，仍沿用旧默认毛利率的物料会按新毛利率联动重算售价，已单独配置毛利率或固定毛利额的产品保留其配置。项目订单报价毛利率统一按 30% 口径，不受此默认值影响。')"
+        :title="$t('新物料初始化销售定价时按所属标签套用默认毛利率；保存规则后，仍沿用旧默认毛利率的物料会按新毛利率联动重算售价，已单独配置毛利率或固定毛利额的产品保留其配置。项目毛利率为独立字段，默认 30%，请在「系统管理 → 系统设置」中维护，不受零售默认值影响。')"
       />
       <el-form>
         <el-form-item v-for="tag in MATERIAL_TAGS" :key="tag.value" :label="$t(tag.label)" required>
@@ -361,10 +375,29 @@ async function save() {
         <el-table-column prop="cost_price" :label="$t('采购成本价')" min-width="115" align="right" sortable="custom">
           <template #default="{ row }">{{ money(row.cost_price) }}</template>
         </el-table-column>
-        <el-table-column :label="$t('毛利配置')" min-width="140">
+        <el-table-column
+          prop="project_margin_rate"
+          :label="$t('项目毛利率')"
+          min-width="150"
+          align="right"
+          sortable="custom"
+          label-class-name="margin-rate-header"
+        >
+          <template #default="{ row }">{{ percentText(row.project_margin_rate) }}</template>
+        </el-table-column>
+        <el-table-column
+          prop="retail_margin_rate"
+          :label="$t('零售毛利率')"
+          min-width="165"
+          align="right"
+          sortable="custom"
+          label-class-name="margin-rate-header"
+        >
           <template #default="{ row }">
-            <span v-if="row.margin_mode === 'amount'">{{ $t('固定毛利额') }}：{{ money(row.margin_amount) }}</span>
-            <span v-else>{{ $t('毛利率') }}：{{ Number(row.margin_rate || 0) }}%</span>
+            <div class="margin-rate-cell">{{ percentText(row.retail_margin_rate) }}</div>
+            <div v-if="row.margin_mode === 'amount'" class="margin-rate-sub">
+              {{ $t('固定毛利额') }}：{{ money(row.margin_amount) }}
+            </div>
           </template>
         </el-table-column>
         <el-table-column prop="sale_price" :label="$t('销售价')" min-width="115" align="right" sortable="custom">
@@ -533,6 +566,14 @@ async function save() {
 }
 .margin-defaults-input { width: 200px; max-width: calc(100% - 40px); }
 .margin-defaults-unit { margin-left: 8px; color: var(--el-text-color-secondary); }
+.margin-rate-cell { font-variant-numeric: tabular-nums; }
+.margin-rate-sub { margin-top: 2px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.35; }
+:deep(.margin-rate-header .cell) {
+  white-space: normal;
+  line-height: 1.35;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
 @media (max-width: 768px) {
   .margin-defaults-input { width: calc(100% - 40px); }
 }

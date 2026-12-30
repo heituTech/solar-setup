@@ -348,7 +348,7 @@ function resetSurveyForm() {
       electrical_engineer_id: assignedEngineerOptionId('electrical'),
       survey_date: survey.value.survey_date || '',
       roof_type: survey.value.roof_type || '彩钢瓦', roof_area: Number(survey.value.roof_area || 0),
-      roof_condition: survey.value.roof_condition || '', grid_phase: survey.value.grid_phase || '三相',
+      roof_condition: survey.value.roof_condition || '', grid_phase: survey.value.grid_phase === '单相' ? '单相' : '三相',
       land_type: survey.value.land_type || '', foundation_type: survey.value.foundation_type || '',
       grid_distance: survey.value.grid_distance === null || survey.value.grid_distance === undefined
         ? null : Number(survey.value.grid_distance),
@@ -1173,7 +1173,14 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
             <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
               :title="$t('由电气工程师录入交/直流线缆长度，审批报价时按产品主数据单价自动生成线缆明细。')" />
             <el-row :gutter="12">
-              <el-col :xs="24" :sm="12"><el-form-item :label="$t('并网相数')"><el-input v-model="surveyForm.grid_phase" /></el-form-item></el-col>
+              <el-col :xs="24" :sm="12">
+                <el-form-item :label="$t('并网相数')">
+                  <el-select v-model="surveyForm.grid_phase" style="width:100%">
+                    <el-option :label="$t('单相')" value="单相" />
+                    <el-option :label="$t('三相')" value="三相" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
               <el-col :xs="24" :sm="12"><el-form-item :label="$t('电表编号')"><el-input v-model="surveyForm.meter_no" /></el-form-item></el-col>
               <el-col :xs="24" :sm="12">
                 <el-form-item :label="$t('直流线缆产品')">

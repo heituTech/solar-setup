@@ -561,6 +561,7 @@ export default {
   '上一阶段尚未完成，不能开启该阶段': 'The previous stage is not completed; this stage cannot be opened',
   '彩钢瓦': 'Color Steel Tile Roof',
   '三相': 'Three-phase',
+  '单相': 'Single-phase',
   '物料来源': 'Material Source',
   '请选择装配物料来源（库存领料或外购）': 'Select the assembly material source (inventory issue or purchase)',
   '领料单不属于本项目': 'The issue note does not belong to this project',

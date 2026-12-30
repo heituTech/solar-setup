@@ -376,6 +376,8 @@ export default {
   '请上传屋内电气总开关位置照片': 'Please upload main switch location photo',
   '请上传逆变器和电池摆放位置照片': 'Please upload inverter/battery location photo',
   '请选择是否需要地下埋线': 'Please select whether underground cabling is needed',
+  '信息收集': 'Intake',
+  '销售人员录入客户需求、电话初筛结论，并完成线下合规事项确认；提交后进入勘测排期。': 'Sales staff enter customer requirements, phone screening notes, and confirm offline compliance items; then schedule survey.',
   '保存指派': 'Save Assignment',
   '指派已保存，工程师将收到通知': 'Assignment saved; engineers will be notified',
   其他: 'Other',

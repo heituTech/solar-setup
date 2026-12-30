@@ -1150,9 +1150,9 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
           </el-card>
         </el-tab-pane>
 
-        <el-tab-pane :label="$t('勘测')" name="survey">
+        <el-tab-pane :label="$t('信息收集')" name="intake">
           <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-            :title="$t('工程师录入现场勘测信息并上传照片，提交后进入方案报价环节。')" />
+            :title="$t('销售人员录入客户需求、电话初筛结论，并完成线下合规事项确认；提交后进入勘测排期。')" />
           <el-alert type="warning" :closable="false" show-icon style="margin-bottom:12px"
             :title="$t('合规性（含是否存在土地硬卡、场地/屋顶产权、物业或业主书面许可等）由销售人员在线下自行与客户确认；系统不再做合规校验、录入或审批拦截，请确认无硬性障碍后再推进。')" />
           <el-card shadow="never" style="margin-bottom:16px">
@@ -1215,6 +1215,10 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
               :description="$t('请在勘测/签约前完成线下核实，包括但不限于：是否存在土地硬卡（如建设用地/农用地/租赁地性质、耕地或生态红线等限制）、屋顶/场地产权归属、物业或业主书面许可、并网与用电合规要求等；确认无硬性障碍后再推进开单与施工。')" />
             <div class="muted" style="margin-top:8px">{{ $t('如项目此前已填写过合规记录，可在「审计日志」中查看历史留档。') }}</div>
           </el-card>
+        </el-tab-pane>
+        <el-tab-pane :label="$t('勘测')" name="survey">
+          <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
+            :title="$t('工程师录入现场勘测信息并上传照片，提交后进入方案报价环节。')" />
           <el-card shadow="never" style="margin-bottom:16px">
             <template #header>{{ $t('勘测预约与到场') }}</template>
             <el-form label-position="top">

@@ -429,6 +429,13 @@ function resetSurveyForm() {
     if (!surveyForm.site_types.length) surveyForm.site_types = ['roof'];
   }
 }
+// 独立保存指派：店长/管理员只提交工程师字段，后端发送邮件+系统消息
+async function saveSurveyAssignment() {
+  await act(`/project/projects/${id}/survey`, {
+    structural_engineer_id: surveyForm.structural_engineer_id,
+    electrical_engineer_id: surveyForm.electrical_engineer_id,
+  }, t('指派已保存，工程师将收到通知'));
+}
 async function saveSurvey() {
   if (canEditSurveyStructural.value && !String(surveyForm.structural_remarks || '').trim()) {
     ElMessage.warning(t('请填写结构工程师备注（≤1000字）'));
@@ -1253,6 +1260,9 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
               </el-col>
               <el-col :xs="24" :sm="12"><el-form-item :label="$t('勘测日期')"><el-date-picker v-model="surveyForm.survey_date" type="date" value-format="YYYY-MM-DD" placeholder="2026-11-26" style="width:100%" :disabled="!canEditSurveyStructural" /></el-form-item></el-col>
             </el-row>
+            <el-button v-if="canAssignSurvey" size="small" type="success" plain @click="saveSurveyAssignment">
+              {{ $t('保存指派') }}
+            </el-button>
 
             <el-divider content-position="left">{{ $t('场地与结构勘测') }}</el-divider>
             <el-form-item :label="$t('场地类型')">

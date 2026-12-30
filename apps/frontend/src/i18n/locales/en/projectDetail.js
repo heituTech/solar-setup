@@ -376,6 +376,8 @@ export default {
   '请上传屋内电气总开关位置照片': 'Please upload main switch location photo',
   '请上传逆变器和电池摆放位置照片': 'Please upload inverter/battery location photo',
   '请选择是否需要地下埋线': 'Please select whether underground cabling is needed',
+  '保存指派': 'Save Assignment',
+  '指派已保存，工程师将收到通知': 'Assignment saved; engineers will be notified',
   其他: 'Other',
   '初步系统规模 kW': 'Preliminary System Size (kW)',
   是否有主电源: 'Main Power Available',

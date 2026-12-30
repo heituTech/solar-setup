@@ -3490,6 +3490,7 @@ async function saveSurvey(db, projectId, payload, user) {
   }
 
   return withTransaction(db, async (conn) => {
+    const notifiedUserIds = [];
     if (canAssign) {
       for (const [roleType, engineer] of Object.entries(assignments)) {
         await conn.query('DELETE FROM project_engineers WHERE project_id = ? AND role_type = ?', [projectId, roleType]);
@@ -3498,6 +3499,7 @@ async function saveSurvey(db, projectId, payload, user) {
             'INSERT INTO project_engineers (project_id, user_id, role_type, engineer_name) VALUES (?,?,?,?)',
             [projectId, engineer.user_id, roleType, engineer.name]
           );
+          notifiedUserIds.push({ userId: Number(engineer.user_id), roleType, name: engineer.name });
         }
       }
     }
@@ -3635,7 +3637,25 @@ async function saveSurvey(db, projectId, payload, user) {
       'UPDATE projects SET surveyor_id = ?, surveyor_name = ?, status = ? WHERE id = ?',
       [primary.user_id, primary.engineer_name, STATUS.SURVEYING, projectId]
     );
-    return survey;
+    return { survey, notifiedUserIds };
+  }).then(async (result) => {
+    if (result.notifiedUserIds && result.notifiedUserIds.length) {
+      const notificationService = require('../notification/service');
+      const roleLabel = (roleType) => roleType === 'structural' ? '结构工程师' : roleType === 'electrical' ? '电气工程师' : '工程师';
+      for (const item of result.notifiedUserIds) {
+        await notificationService.dispatch({ db }, {
+          userIds: [item.userId],
+          title: `勘测指派通知：${project.project_no}`,
+          content: [
+            `您被指派为项目 ${project.project_no} 的${roleLabel(item.roleType)}。`,
+            `客户：${project.customer_name || '-'}；地址：${project.address || '-'}。`,
+            `请点击链接前往勘测结果页填写数据：${process.env.PUBLIC_URL || ''}/pv/erp/#/project/${projectId}?tab=survey`,
+          ].join('\n'),
+          type: 'project', bizType: 'survey_assign', bizId: projectId,
+        });
+      }
+    }
+    return result.survey;
   });
 }
 

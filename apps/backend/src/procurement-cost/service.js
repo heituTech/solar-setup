@@ -38,6 +38,9 @@ function mapCostRow(row) {
     margin_rate: row.margin_rate === null || row.margin_rate === undefined ? null : roundMoney(row.margin_rate),
     margin_amount: row.margin_amount === null || row.margin_amount === undefined ? null : roundMoney(row.margin_amount),
     sale_price: row.sale_price === null || row.sale_price === undefined ? null : roundMoney(row.sale_price),
+    project_margin_rate: row.project_margin_rate === null || row.project_margin_rate === undefined
+      ? null
+      : roundMoney(row.project_margin_rate),
     calculated_at: row.calculated_at || null,
     updated_at: row.updated_at || null,
   };
@@ -46,7 +49,7 @@ function mapCostRow(row) {
 const COST_SELECT = `SELECT p.id AS product_id, p.code, p.name, p.category, p.brand, p.model, p.unit,
   p.status, p.cost_price, p.supplier_id, p.updated_at,
   s.code AS supplier_code, s.name AS supplier_name,
-  sp.margin_mode, sp.margin_rate, sp.margin_amount, sp.sale_price, sp.calculated_at
+  sp.margin_mode, sp.margin_rate, sp.margin_amount, sp.sale_price, sp.project_margin_rate, sp.calculated_at
   FROM products p
   LEFT JOIN suppliers s ON s.id = p.supplier_id
   LEFT JOIN sales_product_pricing sp ON sp.product_id = p.id`;

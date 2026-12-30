@@ -65,6 +65,15 @@ function openEdit(row) {
   dialog.value = true;
 }
 
+// 项目开单价 = 成本价 / (1 - 项目毛利率)，项目毛利率由销售管理模块维护，本页不展示不编辑
+function projectSalePrice(row) {
+  const cost = Number(row?.cost_price || 0);
+  if (cost <= 0) return null;
+  const rate = Number(row?.project_margin_rate || 0);
+  if (!Number.isFinite(rate) || rate <= 0 || rate >= 100) return null;
+  return Math.round((cost / (1 - rate / 100)) * 100) / 100;
+}
+
 async function save() {
   const cost = Number(form.cost_price);
   if (!Number.isFinite(cost) || cost < 0) {
@@ -76,7 +85,7 @@ async function save() {
       cost_price: cost,
       remark: form.remark || undefined,
     });
-    ElMessage.success(t('成本价已更新，销售价已自动重算'));
+    ElMessage.success(t('成本价已更新，零售价与项目开单价已自动联动重算'));
     dialog.value = false;
     await load();
   } catch (error) {
@@ -94,7 +103,7 @@ async function save() {
     </div>
 
     <el-alert type="info" :closable="false" show-icon class="mb12"
-      :title="$t('采购管理统一维护成本价：保存后将自动同步至销售管理，并按销售毛利配置重算销售价。')" />
+      :title="$t('采购管理统一维护成本价：保存后将按销售管理维护的零售毛利率与项目毛利率，自动联动重算零售价与项目开单价。')" />
 
     <div class="filters cost-price-filters">
       <el-input v-model="filters.name" :placeholder="$t('产品名称（模糊）')" clearable class="cost-filter-item cost-filter-name" />
@@ -123,15 +132,11 @@ async function save() {
       <el-table-column prop="cost_price" :label="$t('当前成本价')" min-width="120" align="right" sortable="custom">
         <template #default="{ row }">{{ money(row.cost_price) }}</template>
       </el-table-column>
-      <el-table-column :label="$t('联动销售价')" min-width="120" align="right">
+      <el-table-column :label="$t('联动零售价')" min-width="120" align="right">
         <template #default="{ row }">{{ row.sale_price === null ? '-' : money(row.sale_price) }}</template>
       </el-table-column>
-      <el-table-column :label="$t('定价方式')" min-width="130">
-        <template #default="{ row }">
-          <span v-if="row.margin_mode === 'amount'">{{ $t('固定毛利额') }}：{{ money(row.margin_amount) }}</span>
-          <span v-else-if="row.margin_mode === 'rate'">{{ $t('毛利率') }}：{{ Number(row.margin_rate || 0) }}%</span>
-          <span v-else>-</span>
-        </template>
+      <el-table-column :label="$t('联动项目开单价')" min-width="130" align="right">
+        <template #default="{ row }">{{ projectSalePrice(row) === null ? '-' : money(projectSalePrice(row)) }}</template>
       </el-table-column>
       <el-table-column prop="updated_at" :label="$t('最近更新')" min-width="160" sortable="custom" />
       <el-table-column :label="$t('操作')" width="130" fixed="right">
@@ -152,11 +157,11 @@ async function save() {
         <el-form-item :label="$t('备注')">
           <el-input v-model="form.remark" maxlength="255" :placeholder="$t('选填，记录成本价调整说明')" />
         </el-form-item>
-        <div class="muted">{{ $t('保存后采购管理输出最新成本价，销售管理将同步重算并确认销售价。') }}</div>
+        <div class="muted">{{ $t('保存后采购管理输出最新成本价，销售管理将按零售毛利率与项目毛利率自动联动重算零售价与项目开单价。') }}</div>
       </el-form>
       <template #footer>
         <el-button @click="dialog = false">{{ $t('取消') }}</el-button>
-        <el-button type="primary" :loading="saving" @click="save">{{ $t('保存并重算销售价') }}</el-button>
+        <el-button type="primary" :loading="saving" @click="save">{{ $t('保存并联动零售价与项目开单价') }}</el-button>
       </template>
     </el-dialog>
   </div>

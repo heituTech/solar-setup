@@ -604,9 +604,10 @@ async function save() {
 }
 .pricing-form :deep(.el-radio-group) { flex: 1 1 auto; min-width: 0; }
 .pricing-form .service-description { flex: 1 1 100%; min-width: 0; }
-/* 固定同宽：三个 ratio 输入框与价格输入框严格等宽，不受 label 长短影响 */
-.full-input { flex: 0 0 220px; width: 220px; }
-.ratio-input { flex: 0 0 220px; width: 220px; }
+/* 固定同宽：三个 ratio 输入框与价格输入框严格等宽，不受 label 长短影响
+   （优先级高于 .pricing-form :deep(.el-input-number) 的 flex:1 覆盖） */
+.pricing-form :deep(.el-input-number.full-input) { flex: 0 0 220px; width: 220px; }
+.pricing-form :deep(.el-input-number.ratio-input) { flex: 0 0 220px; width: 220px; }
 .ratio-unit { color: #6b7280; flex: 0 0 auto; min-width: 1.6em; text-align: right; }
 .formula-hint { margin-left: 10px; font-size: 12px; }
 .service-description {
@@ -627,8 +628,8 @@ async function save() {
   .pricing-header :deep(.el-radio-button) { width: 50%; }
   .pricing-header :deep(.el-radio-button__inner) { width: 100%; }
   .pricing-form :deep(.el-form-item__content) { align-items: stretch; }
-  .full-input,
-  .ratio-input { flex: 1 1 100%; width: 100%; }
+  .pricing-form :deep(.el-input-number.full-input),
+  .pricing-form :deep(.el-input-number.ratio-input) { flex: 1 1 100%; width: 100%; }
   .formula-hint { display: block; margin: 6px 0 0; }
 }
 </style>

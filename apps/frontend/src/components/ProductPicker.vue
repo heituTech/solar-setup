@@ -29,6 +29,9 @@ const props = defineProps({
   // 全品类试算/开单场景（如订单模拟器）：关闭按角色强制 material_tag 过滤，
   // 让销售/店长也能选择电气辅材等非 main_material 分类（如线缆 cable）
   disableMaterialTagFilter: { type: Boolean, default: false },
+  // 固定 material_tag（结构勘测=structural_material、电气勘测=electrical_auxiliary）：
+  // 后端按该标签强制过滤，前端隐藏分类下拉，避免用户切到其他分类
+  fixedMaterialTag: { type: String, default: '' },
 });
 const emit = defineEmits(['update:modelValue', 'select']);
 const auth = useAuthStore();
@@ -189,9 +192,14 @@ function fetchRows({ page, page_size, sort_by, sort_order }) {
   if (filters.category && filters.type === 'material') query.set('category', filters.category);
   // 物料页签按当前角色过滤分类标签（销售仅主材、电气仅电气辅材、结构仅结构材料）；
   // 订单模拟器等全品类场景通过 disableMaterialTagFilter 关闭该限制（线缆等电气辅材可选）
-  if (filters.type === 'material' && !props.disableMaterialTagFilter) {
-    const tag = materialTagForRole(auth.role);
-    if (tag) query.set('material_tag', tag);
+  if (filters.type === 'material') {
+    if (props.fixedMaterialTag) {
+      // 勘测等场景：强制固定标签，忽略角色过滤
+      query.set('material_tag', props.fixedMaterialTag);
+    } else if (!props.disableMaterialTagFilter) {
+      const tag = materialTagForRole(auth.role);
+      if (tag) query.set('material_tag', tag);
+    }
   }
   // 产品选择列表默认仅见「在售且启用」产品；停用产品任何角色均不可见
   query.set('active_only', '1');
@@ -234,8 +242,8 @@ watch(() => props.modelValue, (open) => {
   muted = true;
   filters.keyword = '';
   filters.type = typeOptions.value[0]?.value || 'material';
-  // 打开时按已选明细决定默认分类；产品页签才展示分类筛选
-  filters.category = filters.type === 'material' ? defaultCategory() : '';
+  // 打开时按已选明细决定默认分类；固定 material_tag 模式（勘测）不按已选补分类
+  filters.category = filters.type === 'material' && !props.fixedMaterialTag ? defaultCategory() : '';
   filters.sale_status = '';
   showOffSale.value = false;
   muted = false;
@@ -307,7 +315,7 @@ onMounted(async () => {
       <el-tab-pane v-for="item in typeOptions" :key="item.value" :name="item.value" :label="item.label" />
     </el-tabs>
     <div class="product-picker__filters">
-      <el-select v-if="filters.type === 'material'" v-model="filters.category" :placeholder="$t('分类')" clearable style="width:150px">
+      <el-select v-if="filters.type === 'material' && !fixedMaterialTag" v-model="filters.category" :placeholder="$t('分类')" clearable style="width:150px">
         <el-option v-for="item in categoryOptions" :key="item.value" :value="item.value" :label="$t(item.label)" />
       </el-select>
       <el-select v-model="filters.sale_status" :placeholder="$t('在售状态')" style="width:130px">

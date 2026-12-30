@@ -7,6 +7,7 @@ import { useAuthStore } from '@/stores/auth';
 import FileUploader from '@/components/FileUploader.vue';
 import PackageSimulator from '@/components/PackageSimulator.vue';
 import ScrollTable from '@/components/ScrollTable.vue';
+import ProductPicker from '@/components/ProductPicker.vue';
 import ProjectExecutionPanel from './ProjectExecutionPanel.vue';
 import {
   money, STAGE_LABEL, STAGE_TYPE, QUOTE_STATUS, ISSUE_STATUS, PAY_STATUS, paymentMethodLabel,
@@ -317,7 +318,32 @@ const surveyForm = reactive({
   dc_cable_product_id: null, dc_cable_length: 0,
   ac_cable_product_id: null, ac_cable_length: 0, electrical_remarks: '',
   site_types: ['roof'],
+  // 结构材料 / 电气辅材明细：勘测工程师通过 ProductPicker 多选添加的物料清单
+  structural_materials: [], electrical_materials: [],
 });
+// 勘测产品选择器：结构材料（固定 structural_material）与电气辅材（固定 electrical_auxiliary）
+const structuralPickerVisible = ref(false);
+const electricalPickerVisible = ref(false);
+function onPickStructuralMaterial(row) {
+  if (!row) return;
+  if (surveyForm.structural_materials.some((item) => Number(item.product_id) === Number(row.id))) return;
+  surveyForm.structural_materials.push({
+    product_id: row.id,
+    product_code: row.code || row.combo_code || row.product_code || '',
+    product_name: row.name || row.combo_name || row.product_name || '',
+    unit: row.unit || '', qty: 1,
+  });
+}
+function onPickElectricalMaterial(row) {
+  if (!row) return;
+  if (surveyForm.electrical_materials.some((item) => Number(item.product_id) === Number(row.id))) return;
+  surveyForm.electrical_materials.push({
+    product_id: row.id,
+    product_code: row.code || row.combo_code || row.product_code || '',
+    product_name: row.name || row.combo_name || row.product_name || '',
+    unit: row.unit || '', qty: 1,
+  });
+}
 // 场地类型多选：屋顶/地面/水面可混合，用于控制场地与结构勘测字段显示
 const surveySiteTypes = computed(() => {
   const raw = surveyForm.site_types;
@@ -391,6 +417,8 @@ function resetSurveyForm() {
       electrical_remarks: survey.value.electrical_remarks || '',
       site_types: String(survey.value.site_type || detail.value?.requirement_sheet?.site_type || 'roof')
         .split(',').filter((s) => ['roof', 'ground', 'water', 'other'].includes(s)),
+      structural_materials: photoIdList(survey.value.structural_materials),
+      electrical_materials: photoIdList(survey.value.electrical_materials),
     });
     if (!surveyForm.site_types.length) surveyForm.site_types = ['roof'];
   }
@@ -419,13 +447,13 @@ async function saveSurvey() {
     // 非结构权限：丢弃结构字段，避免后端被覆盖
     for (const key of ['survey_date', 'site_type', 'roof_type', 'roof_area', 'roof_condition',
       'land_type', 'foundation_type', 'grid_distance', 'construction_condition',
-      'structural_remarks', 'remarks', 'photo_ids']) {
+      'structural_remarks', 'structural_materials', 'remarks', 'photo_ids']) {
       delete payload[key];
     }
   }
   if (!canEditSurveyElectrical.value) {
     for (const key of ['grid_phase', 'meter_no', 'dc_cable_product_id', 'dc_cable_length',
-      'ac_cable_product_id', 'ac_cable_length', 'electrical_remarks']) {
+      'ac_cable_product_id', 'ac_cable_length', 'electrical_materials', 'electrical_remarks']) {
       delete payload[key];
     }
   }
@@ -1242,6 +1270,31 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                 <el-radio value="unknown">{{ $t('待评估') }}</el-radio>
               </el-radio-group>
             </el-form-item>
+            <el-form-item :label="$t('结构材料')">
+              <div style="width:100%">
+                <el-button v-if="canEditSurveyStructural" size="small" type="primary" plain
+                  @click="structuralPickerVisible = true">{{ $t('添加结构材料') }}</el-button>
+                <el-table v-if="surveyForm.structural_materials.length" :data="surveyForm.structural_materials"
+                  size="small" border style="margin-top:8px" :empty-text="$t('暂未选择')">
+                  <el-table-column :label="$t('编码')" prop="product_code" width="110" />
+                  <el-table-column :label="$t('名称')" prop="product_name" min-width="200" show-overflow-tooltip />
+                  <el-table-column :label="$t('数量')" width="100">
+                    <template #default="{ row }">
+                      <el-input-number v-model="row.qty" :min="0" :precision="2" size="small"
+                        style="width:90px" :disabled="!canEditSurveyStructural" />
+                    </template>
+                  </el-table-column>
+                  <el-table-column :label="$t('单位')" prop="unit" width="70" />
+                  <el-table-column v-if="canEditSurveyStructural" :label="$t('操作')" width="70" fixed="right">
+                    <template #default="{ $index }">
+                      <el-button size="small" text type="danger" @click="surveyForm.structural_materials.splice($index, 1)">
+                        {{ $t('移除') }}
+                      </el-button>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </div>
+            </el-form-item>
             <el-form-item :label="$t('结构工程师备注')">
               <el-input v-model="surveyForm.structural_remarks" type="textarea" :rows="3" maxlength="1000" show-word-limit
                 :placeholder="$t('必填，≤1000字：结构现状、风险点、加固方案、注意事项等')" :disabled="!canEditSurveyStructural" />
@@ -1294,6 +1347,31 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                 </el-form-item>
               </el-col>
             </el-row>
+            <el-form-item :label="$t('电气辅材')">
+              <div style="width:100%">
+                <el-button v-if="canEditSurveyElectrical" size="small" type="primary" plain
+                  @click="electricalPickerVisible = true">{{ $t('添加电气辅材') }}</el-button>
+                <el-table v-if="surveyForm.electrical_materials.length" :data="surveyForm.electrical_materials"
+                  size="small" border style="margin-top:8px" :empty-text="$t('暂未选择')">
+                  <el-table-column :label="$t('编码')" prop="product_code" width="110" />
+                  <el-table-column :label="$t('名称')" prop="product_name" min-width="200" show-overflow-tooltip />
+                  <el-table-column :label="$t('数量')" width="100">
+                    <template #default="{ row }">
+                      <el-input-number v-model="row.qty" :min="0" :precision="2" size="small"
+                        style="width:90px" :disabled="!canEditSurveyElectrical" />
+                    </template>
+                  </el-table-column>
+                  <el-table-column :label="$t('单位')" prop="unit" width="70" />
+                  <el-table-column v-if="canEditSurveyElectrical" :label="$t('操作')" width="70" fixed="right">
+                    <template #default="{ $index }">
+                      <el-button size="small" text type="danger" @click="surveyForm.electrical_materials.splice($index, 1)">
+                        {{ $t('移除') }}
+                      </el-button>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </div>
+            </el-form-item>
             <el-form-item :label="$t('电气备注')">
               <el-input v-model="surveyForm.electrical_remarks" type="textarea" :rows="3" maxlength="1000" show-word-limit
                 :placeholder="$t('必填，≤1000字：电气现状、并网距离、线缆路由、风险点等')" :disabled="!canEditElectrical" />
@@ -1951,6 +2029,15 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
         <el-button type="primary" @click="submitReturn">{{ $t('确认退回') }}</el-button>
       </template>
     </el-dialog>
+
+    <!-- 勘测：结构材料选择器（固定 structural_material，仅产品/产品组合 tab） -->
+    <ProductPicker v-model="structuralPickerVisible" :title="$t('选择结构材料')"
+      :types="['material', 'combination']" fixed-material-tag="structural_material"
+      @select="onPickStructuralMaterial" />
+    <!-- 勘测：电气辅材选择器（固定 electrical_auxiliary，仅产品/产品组合 tab） -->
+    <ProductPicker v-model="electricalPickerVisible" :title="$t('选择电气辅材')"
+      :types="['material', 'combination']" fixed-material-tag="electrical_auxiliary"
+      @select="onPickElectricalMaterial" />
   </div>
 </template>
 

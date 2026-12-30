@@ -113,6 +113,9 @@ async function list(db, query = {}) {
   const { page, pageSize, offset } = pageParams(query);
   const where = [];
   const params = [];
+  // 账号管理列表默认隐藏供应商账号；仅当显式 include_supplier=1 时才返回
+  const includeSupplier = query.include_supplier === true || query.include_supplier === '1';
+  if (!includeSupplier) where.push("role <> 'supplier'");
   if (query.role) { where.push('role = ?'); params.push(query.role); }
   // 门店筛选：包含所属门店账号与多门店服务范围的工程角色
   if (query.store_id) {

@@ -586,9 +586,27 @@ async function save() {
   line-height: 1.5;
 }
 .service-price-fixed b { color: #16a34a; }
-.full-input { width: 220px; max-width: 100%; }
-.ratio-input { width: 190px; max-width: calc(100% - 34px); }
-.ratio-unit { margin-left: 8px; color: #6b7280; }
+/* 弹窗表单：输入框自适应撑满、数字右对齐，单位贴右固定列 */
+.pricing-form :deep(.el-form-item__content) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+.pricing-form :deep(.el-input-number) {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+.pricing-form :deep(.el-input-number .el-input__inner) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.pricing-form :deep(.el-radio-group) { flex: 1 1 auto; min-width: 0; }
+.pricing-form .service-description { flex: 1 1 100%; min-width: 0; }
+.full-input { flex: 1 1 auto; min-width: 0; }
+.ratio-input { flex: 1 1 auto; min-width: 0; }
+.ratio-unit { color: #6b7280; flex: 0 0 auto; min-width: 1.6em; text-align: right; }
 .formula-hint { margin-left: 10px; font-size: 12px; }
 .service-description {
   color: #4b5563;
@@ -607,8 +625,7 @@ async function save() {
   .pricing-header :deep(.el-radio-group) { width: 100%; }
   .pricing-header :deep(.el-radio-button) { width: 50%; }
   .pricing-header :deep(.el-radio-button__inner) { width: 100%; }
-  .full-input,
-  .ratio-input { width: 100%; }
+  .pricing-form :deep(.el-form-item__content) { align-items: stretch; }
   .formula-hint { display: block; margin: 6px 0 0; }
 }
 </style>

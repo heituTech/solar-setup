@@ -225,10 +225,19 @@ async function options(db, user) {
     isAdmin ? [] : [Number(user ? user.id : 0)]
   );
   const [suppliers] = await db.query("SELECT id, code, name FROM suppliers WHERE status = 'active' ORDER BY id");
-  const [engineers] = await db.query(
-    "SELECT id, code, name, type, phone, user_id FROM engineers WHERE status = 'active' ORDER BY id"
+  // 工程师下拉源：以 users 表的工程师账号（structural/electrical）为准，
+  // 与 engineers 主数据表 LEFT JOIN 补充 code/phone；store_ids 从 user_stores 取。
+  // 历史上新建工程师账号只写 users+user_stores、不写 engineers 表，导致下拉源脱节，
+  // 现统一以账号为准，id 直接用 user_id，便于指派回显与校验。
+  const [engineerAccounts] = await db.query(
+    `SELECT u.id AS user_id, u.name, u.role, e.id AS engineer_id, e.code, e.phone
+       FROM users u
+       LEFT JOIN engineers e ON e.user_id = u.id AND e.status = 'active'
+      WHERE u.role IN ('structural_engineer', 'electrical_engineer')
+        AND u.status = 'active'
+      ORDER BY u.id`
   );
-  const engineerUserIds = [...new Set(engineers.map((item) => Number(item.user_id)).filter(Boolean))];
+  const engineerUserIds = engineerAccounts.map((item) => Number(item.user_id));
   const engineerScopeMap = new Map();
   if (engineerUserIds.length) {
     const [scopes] = await db.query(
@@ -241,9 +250,15 @@ async function options(db, user) {
       engineerScopeMap.get(key).push(Number(row.store_id));
     }
   }
-  for (const engineer of engineers) {
-    engineer.store_ids = engineerScopeMap.get(Number(engineer.user_id)) || [];
-  }
+  const engineers = engineerAccounts.map((item) => ({
+    id: Number(item.user_id),
+    user_id: Number(item.user_id),
+    code: item.code || `ENG${String(item.user_id).padStart(5, '0')}`,
+    name: item.name,
+    type: item.role === 'structural_engineer' ? 'structural' : 'electrical',
+    phone: item.phone || '',
+    store_ids: engineerScopeMap.get(Number(item.user_id)) || [],
+  }));
   const [crews] = await db.query(
     "SELECT id, code, name, leader_name, captain_user_id, store_id FROM crews WHERE status = 'active' ORDER BY id"
   );

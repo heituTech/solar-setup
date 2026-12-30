@@ -2997,17 +2997,23 @@ function engineerRoleType(engineer) {
   return engineer.type === 'structural' ? 'structural' : 'electrical';
 }
 
-/** 校验工程师账号及门店服务范围。 */
-async function resolveEngineer(db, engineerId, storeId) {
-  const [rows] = await db.query('SELECT * FROM engineers WHERE id = ? AND status = ? LIMIT 1', [engineerId, 'active']);
+/** 校验工程师账号（入参为 user_id）及门店服务范围。 */
+async function resolveEngineer(db, userId, storeId) {
+  const [rows] = await db.query(
+    `SELECT id, name, role FROM users
+      WHERE id = ? AND status = 'active'
+        AND role IN ('structural_engineer', 'electrical_engineer')
+      LIMIT 1`, [userId]
+  );
   if (!rows.length) badRequest('engineer_not_found');
-  if (!rows[0].user_id) badRequest('engineer_account_required');
+  const user = rows[0];
+  const roleType = user.role === 'structural_engineer' ? 'structural' : 'electrical';
   const [scoped] = await db.query(
     'SELECT 1 FROM user_stores WHERE user_id = ? AND store_id = ? LIMIT 1',
-    [rows[0].user_id, storeId]
+    [user.id, storeId]
   );
   if (!scoped.length) badRequest('engineer_store_forbidden');
-  return rows[0];
+  return { id: user.id, user_id: user.id, name: user.name, type: roleType };
 }
 
 async function isAssignedEngineer(db, projectId, userId) {

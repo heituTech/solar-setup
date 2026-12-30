@@ -4,7 +4,6 @@ import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Close } from '@element-plus/icons-vue';
 import { get, post, patch, put, del } from '@/api/client';
-import { money } from '@/utils/format';
 import { DEFAULT_GROSS_MARGIN } from '@/utils/pricing';
 import { defaultCategoryFor } from '@/utils/pickerCategory';
 import { MATERIAL_TAGS, materialTagLabel } from '@/utils/materialCategory';
@@ -549,21 +548,6 @@ const packageDetailGroups = computed(() => {
     }))
     .filter((group) => group.lines.length);
 });
-const packageDetailTotals = computed(() => {
-  const lines = packageDetail.value?.components || [];
-  const round = (value) => Math.round(value * 100) / 100;
-  let product = 0;
-  let service = 0;
-  for (const line of lines) {
-    const amount = Number(line.component_sale_price || 0) * Number(line.qty || 0);
-    const group = groupOfProduct({ product_type: line.component_product_type });
-    if (group === 'service' || group === 'service_package') service += amount;
-    else product += amount;
-  }
-  product = round(product);
-  service = round(service);
-  return { product, service, total: round(product + service) };
-});
 
 async function openPackageDetail(row) {
   try {
@@ -740,31 +724,6 @@ const serviceOptions = computed(() => {
 const servicePackageSelectedServices = computed(() => (servicePackageForm.value.service_ids || [])
   .map((id) => serviceOptions.value.find((item) => Number(item.id) === Number(id)))
   .filter(Boolean));
-const servicePackageHasRatio = computed(() => servicePackageSelectedServices.value
-  .some((service) => service.service_pricing_mode === 'ratio'));
-// 自动定价参考值：固定价服务按 单价 × 数量 累加；比例服务在套餐上下文中动态计算
-const servicePackageAutoPrice = computed(() => {
-  const qtys = servicePackageForm.value.service_qtys || {};
-  const total = servicePackageSelectedServices.value.reduce((sum, service) => {
-    if (service.service_pricing_mode === 'ratio') return sum;
-    const qty = Math.max(1, Math.floor(Number(qtys[String(service.id)] || 1)));
-    return sum + Number(service.sale_price || 0) * qty;
-  }, 0);
-  return Math.round(total * 100) / 100;
-});
-const servicePackageEffectivePrice = computed(() => (
-  servicePackageForm.value.service_package_pricing_mode === 'manual'
-    ? Number(servicePackageForm.value.sale_price || 0)
-    : servicePackageAutoPrice.value
-));
-function servicePackageLineAmount(service) {
-  const qty = Math.max(1, Math.floor(Number(servicePackageForm.value.service_qtys?.[String(service.id)] || 1)));
-  return Math.round(Number(service.sale_price || 0) * qty * 100) / 100;
-}
-function onServicePackagePricingModeChange(mode) {
-  // 切换手动定价时默认带出明细累加价，便于在此基础上调整
-  if (mode === 'manual') servicePackageForm.value.sale_price = servicePackageAutoPrice.value;
-}
 const servicePackageComponentNames = (row) => (row.components || [])
   .map((item) => {
     const name = item.component_name || '';
@@ -838,14 +797,8 @@ async function openServicePackageDetail(row) {
 async function saveServicePackage() {
   if (!servicePackageForm.value.name) return ElMessage.warning(t('请填写服务组合名称'));
   if (!servicePackageForm.value.service_ids.length) return ElMessage.warning(t('请至少选择一个服务项'));
-  const pricingMode = servicePackageForm.value.service_package_pricing_mode === 'manual' ? 'manual' : 'auto';
-  if (pricingMode === 'manual') {
-    const price = Number(servicePackageForm.value.sale_price);
-    if (servicePackageForm.value.sale_price === null || servicePackageForm.value.sale_price === ''
-      || !Number.isFinite(price) || price < 0) {
-      return ElMessage.warning(t('请填写服务组合售价'));
-    }
-  }
+  // 产品主数据入口只维护描述与构成；定价方式与售价由「销售管理 - 销售状态和价格」维护，
+  // 此处固定按明细累加（auto）提交，不再携带手动售价/最低服务价。
   const items = servicePackageForm.value.service_ids.map((id) => ({
     component_product_id: id,
     qty: Math.max(1, Math.floor(Number(servicePackageForm.value.service_qtys?.[String(id)] || 1))),
@@ -855,13 +808,9 @@ async function saveServicePackage() {
     name_en: servicePackageForm.value.name_en,
     name_km: servicePackageForm.value.name_km,
     spec: servicePackageForm.value.spec,
-    service_package_pricing_mode: pricingMode,
-    min_service_price: servicePackageForm.value.min_service_price,
+    service_package_pricing_mode: 'auto',
     items,
   };
-  if (pricingMode === 'manual') {
-    payload.sale_price = Math.round(Number(servicePackageForm.value.sale_price) * 100) / 100;
-  }
   try {
     if (servicePackageEditingId.value) {
       await patch(`/pdm/service-packages/${servicePackageEditingId.value}`, payload);
@@ -918,11 +867,6 @@ const comboLines = ref([]);
 const comboCost = computed(() => Math.round(comboLines.value.reduce((sum, line) => {
   const product = componentMap.value.get(Number(line.component_product_id));
   return sum + (product ? Number(product.cost_price) * Number(line.qty || 0) : 0);
-}, 0) * 100) / 100);
-// 组合售价 = Σ(成员售价)，由后端落库，前端仅展示
-const comboSaleTotal = computed(() => Math.round(comboLines.value.reduce((sum, line) => {
-  const product = componentMap.value.get(Number(line.component_product_id));
-  return sum + (product ? Number(product.sale_price) * Number(line.qty || 0) : 0);
 }, 0) * 100) / 100);
 
 function fetchCombos({ page, page_size, sort_by, sort_order }) {
@@ -1163,29 +1107,19 @@ onMounted(loadOptions);
           <el-table-column prop="brand" :label="$t('品牌')" min-width="110" sortable="custom" />
           <el-table-column prop="model" :label="$t('型号')" min-width="130" sortable="custom" />
           <el-table-column prop="unit" :label="$t('单位')" width="80" sortable="custom" />
+          <el-table-column prop="name_en" :label="$t('英文名称')" min-width="150" show-overflow-tooltip />
+          <el-table-column prop="name_km" :label="$t('高棉语名称')" min-width="150" show-overflow-tooltip />
+          <el-table-column prop="spec" :label="$t('规格')" min-width="140" show-overflow-tooltip />
         </template>
         <template v-else>
-          <el-table-column prop="service_description" :label="$t('服务简介')" min-width="260" show-overflow-tooltip />
-          <el-table-column :label="$t('定价方式')" width="150">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.service_pricing_mode === 'ratio' ? 'warning' : 'info'">
-                {{ row.service_pricing_mode === 'ratio' ? $t('按比例计算') : $t('固定价格') }}
-              </el-tag>
-            </template>
-          </el-table-column>
+          <el-table-column prop="name_en" :label="$t('英文名称')" min-width="150" show-overflow-tooltip />
+          <el-table-column prop="name_km" :label="$t('高棉语名称')" min-width="150" show-overflow-tooltip />
+          <el-table-column prop="service_description" :label="$t('服务简介')" min-width="220" show-overflow-tooltip />
           <el-table-column :label="$t('服务用途')" width="160">
             <template #default="{ row }">
               <el-tag v-if="Number(row.service_retail_enabled)" size="small" type="success">{{ $t('可零售服务') }}</el-tag>
               <el-tag v-if="Number(row.service_package_enabled)" size="small" type="warning" style="margin-left:4px">{{ $t('套餐服务') }}</el-tag>
               <span v-if="!Number(row.service_retail_enabled) && !Number(row.service_package_enabled)">-</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="sale_price" :label="$t('售价')" min-width="140" align="right">
-            <template #default="{ row }">
-              <span v-if="row.service_pricing_mode === 'ratio'">
-                {{ $t('按比例') }}：{{ row.service_ratio_module }}% / {{ row.service_ratio_inverter }}% / {{ row.service_ratio_battery }}%
-              </span>
-              <span v-else>{{ money(row.sale_price) }}</span>
             </template>
           </el-table-column>
         </template>
@@ -1236,15 +1170,6 @@ onMounted(loadOptions);
           <template #default="{ row }">{{ servicePackageComponentNames(row) || '-' }}</template>
         </el-table-column>
         <el-table-column prop="component_count" :label="$t('服务项数')" width="90" align="center" />
-        <el-table-column :label="$t('参考售价')" min-width="160" align="right">
-          <template #default="{ row }">
-            <el-tag v-if="row.service_package_pricing_mode === 'manual'" size="small" type="warning" style="margin-right:6px">
-              {{ $t('手动定价') }}
-            </el-tag>
-            <span v-if="row.has_ratio_pricing">{{ $t('按比例计价') }}</span>
-            <span v-else>{{ money(row.sale_price) }}</span>
-          </template>
-        </el-table-column>
         <el-table-column prop="status" :label="$t('状态')" width="90">
           <template #default="{ row }">
             <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
@@ -1284,15 +1209,6 @@ onMounted(loadOptions);
         <el-table-column prop="name" :label="$t('套餐名称')" min-width="190" sortable="custom" />
         <el-table-column prop="spec" :label="$t('包含组件')" min-width="220" show-overflow-tooltip />
         <el-table-column prop="component_count" :label="$t('产品项数')" width="90" align="center" />
-        <el-table-column v-if="canMaintain" :label="$t('套餐成本')" min-width="110" align="right">
-          <template #default="{ row }">{{ money(row.bom_cost) }}</template>
-        </el-table-column>
-        <el-table-column prop="sale_price" :label="$t('套餐售价')" min-width="110" align="right" sortable="custom">
-          <template #default="{ row }">{{ money(row.sale_price) }}</template>
-        </el-table-column>
-        <el-table-column v-if="canMaintain" :label="$t('毛利率')" min-width="90" align="right">
-          <template #default="{ row }">{{ row.margin }}%</template>
-        </el-table-column>
         <el-table-column :label="$t('状态')" width="140" sortable="custom" prop="package_status">
           <template #default="{ row }">
             <el-tag size="small" :type="packageStatusType(row.package_status)">
@@ -1339,12 +1255,6 @@ onMounted(loadOptions);
         <el-table-column prop="name" :label="$t('组合名称')" min-width="200" sortable="custom" />
         <el-table-column prop="spec" :label="$t('包含组件')" min-width="260" show-overflow-tooltip />
         <el-table-column prop="component_count" :label="$t('成员数')" width="90" align="center" />
-        <el-table-column :label="$t('售价')" min-width="120" align="right">
-          <template #default="{ row }">{{ money(row.sale_price) }}</template>
-        </el-table-column>
-        <el-table-column v-if="canMaintain" :label="$t('组合成本')" min-width="120" align="right">
-          <template #default="{ row }">{{ money(row.bom_cost) }}</template>
-        </el-table-column>
         <el-table-column prop="status" :label="$t('状态')" width="90" sortable="custom">
           <template #default="{ row }">
             <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">
@@ -1373,14 +1283,8 @@ onMounted(loadOptions);
         </el-row>
         <el-row :gutter="12">
           <el-col :xs="24" :sm="8"><el-form-item :label="$t('高棉语名称')"><el-input v-model="comboForm.name_km" /></el-form-item></el-col>
-          <el-col :xs="24" :sm="8"><el-form-item :label="$t('组合售价')"><b>{{ money(comboSaleTotal) }}</b></el-form-item></el-col>
-          <el-col :xs="24" :sm="8"><el-form-item :label="$t('组合成本')"><b>{{ money(comboCost) }}</b></el-form-item></el-col>
         </el-row>
         <el-form-item :label="$t('说明')"><el-input v-model="comboForm.spec" /></el-form-item>
-        <el-form-item :label="$t('最低售价')">
-          <el-input-number v-model="comboForm.min_sale_price" :min="0" :precision="2" :value-on-clear="null" style="width:220px" />
-          <span class="muted" style="margin-left:8px">{{ $t('促销后金额不得低于该价格，留空表示不限制') }}</span>
-        </el-form-item>
         <el-form-item :label="$t('组合成员')">
           <div class="component-lines" style="width:100%">
             <div v-for="(line, index) in comboLines" :key="index" class="line-row">
@@ -1388,16 +1292,12 @@ onMounted(loadOptions);
                 :model-value="line.component_product_id ? componentLabel(line.component_product_id) : ''"
                 :placeholder="$t('选择组件')" @click="openPicker('combo', index)" />
               <el-input-number v-model="line.qty" class="line-qty" :min="1" :precision="0" :step="1" />
-              <span class="muted line-price">
-                {{ money((componentMap.get(line.component_product_id)?.cost_price || 0) * Number(line.qty || 0)) }}
-              </span>
               <el-button class="line-delete" type="danger" circle plain :icon="Close"
                 :title="$t('删除')" :aria-label="$t('删除')" @click="removeComboItem(index)" />
             </div>
             <el-button text type="primary" @click="addComboItem">+ {{ $t('添加成员') }}</el-button>
           </div>
         </el-form-item>
-        <div class="muted" style="margin-left:110px">{{ $t('按成员售价与成本自动计算') }}</div>
       </el-form>
       <template #footer>
         <el-button @click="comboDialog = false">{{ $t('取消') }}</el-button>
@@ -1432,9 +1332,6 @@ onMounted(loadOptions);
               {{ row.status === 'active' ? $t('启用') : $t('停用') }}
             </el-tag>
           </template>
-        </el-table-column>
-        <el-table-column :label="$t('单价')" width="110" align="right">
-          <template #default="{ row }">{{ money(row.sale_price) }}</template>
         </el-table-column>
       </ScrollTable>
       <div class="picker-footer">
@@ -1475,63 +1372,13 @@ onMounted(loadOptions);
             <el-checkbox v-model="productForm.service_package_enabled">{{ $t('套餐服务') }}</el-checkbox>
             <div class="muted" style="width:100%">{{ $t('勾选“可零售服务”后可在门店销售选择；勾选“套餐服务”后可在套餐定制中选择') }}</div>
           </el-form-item>
-          <el-form-item v-if="productEditingId" :label="$t('当前定价')">
-            <div class="service-pricing-readonly">
-              <div class="service-pricing-readonly__line">
-                <el-tag :type="productForm.service_pricing_mode === 'ratio' ? 'warning' : 'success'" size="small">
-                  {{ productForm.service_pricing_mode === 'ratio' ? $t('按比例计算') : $t('固定价格') }}
-                </el-tag>
-                <b v-if="productForm.service_pricing_mode === 'fixed'">{{ money(productForm.sale_price) }}</b>
-              </div>
-              <div v-if="productForm.service_pricing_mode === 'ratio'" class="service-pricing-readonly__ratios">
-                <span>{{ $t('光伏板') }} {{ Number(productForm.service_ratio_module || 0) }}%</span>
-                <span>{{ $t('逆变器') }} {{ Number(productForm.service_ratio_inverter || 0) }}%</span>
-                <span>{{ $t('电池') }} {{ Number(productForm.service_ratio_battery || 0) }}%</span>
-              </div>
-              <div class="muted">
-                {{ $t('最低服务价') }}：{{ productForm.min_service_price === null || productForm.min_service_price === undefined || productForm.min_service_price === '' ? '-' : money(productForm.min_service_price) }}
-              </div>
-              <div class="muted service-pricing-readonly__tip">
-                {{ $t('服务价格已统一由「销售管理 - 销售状态和价格」维护，避免两个入口重复修改导致口径不一致。') }}
-              </div>
-              <el-button type="primary" plain size="small" @click="goServicePricing">
-                {{ $t('前往销售状态和价格') }}
-              </el-button>
-            </div>
-          </el-form-item>
 
-          <template v-else>
-            <el-form-item :label="$t('定价方式')" required>
-              <el-radio-group v-model="productForm.service_pricing_mode">
-                <el-radio value="fixed">{{ $t('固定价格') }}</el-radio>
-                <el-radio value="ratio">{{ $t('按比例计算') }}</el-radio>
-              </el-radio-group>
-            </el-form-item>
-            <el-form-item v-if="productForm.service_pricing_mode === 'fixed'" :label="$t('固定价格')">
-              <el-input-number v-model="productForm.sale_price" :min="0" :precision="2" style="width:220px" />
-            </el-form-item>
-            <template v-else>
-              <el-form-item :label="$t('光伏板价格比例')">
-                <el-input-number v-model="productForm.service_ratio_module" :min="0" :max="100" :precision="2" style="width:180px" />
-                <span class="muted" style="margin-left:8px">%</span>
-              </el-form-item>
-              <el-form-item :label="$t('逆变器价格比例')">
-                <el-input-number v-model="productForm.service_ratio_inverter" :min="0" :max="100" :precision="2" style="width:180px" />
-                <span class="muted" style="margin-left:8px">%</span>
-              </el-form-item>
-              <el-form-item :label="$t('电池价格比例')">
-                <el-input-number v-model="productForm.service_ratio_battery" :min="0" :max="100" :precision="2" style="width:180px" />
-                <span class="muted" style="margin-left:8px">%</span>
-              </el-form-item>
-              <div class="muted" style="margin:0 0 12px 120px">
-                {{ $t('服务项售价 = 套餐内光伏板金额 × 光伏板比例 + 套餐内逆变器金额 × 逆变器比例 + 套餐内电池金额 × 电池比例') }}
-              </div>
-            </template>
-            <el-form-item :label="$t('最低服务价')">
-              <el-input-number v-model="productForm.min_service_price" :min="0" :precision="2" :value-on-clear="null" style="width:220px" />
-              <span class="muted" style="margin-left:8px">{{ $t('促销后金额不得低于该价格，留空表示不限制') }}</span>
-            </el-form-item>
-          </template>
+          <div v-if="productEditingId" class="muted service-pricing-readonly__tip">
+            {{ $t('服务价格已统一由「销售管理 - 销售状态和价格」维护，避免两个入口重复修改导致口径不一致。') }}
+            <el-button type="primary" plain size="small" style="margin-left:8px" @click="goServicePricing">
+              {{ $t('前往销售状态和价格') }}
+            </el-button>
+          </div>
         </template>
 
         <template v-else>
@@ -1605,7 +1452,6 @@ onMounted(loadOptions);
               {{ packageStatusLabel(packageDetail.package_status) }}
             </el-tag>
           </el-descriptions-item>
-          <el-descriptions-item :label="$t('套餐售价')">{{ money(packageDetail.sale_price) }}</el-descriptions-item>
           <el-descriptions-item :label="$t('产品项数')">{{ packageDetail.component_count }}</el-descriptions-item>
           <el-descriptions-item :label="$t('创建人')">{{ packageDetail.created_by_name || '-' }}</el-descriptions-item>
           <el-descriptions-item :label="$t('创建时间')">{{ packageDetail.created_at }}</el-descriptions-item>
@@ -1615,23 +1461,20 @@ onMounted(loadOptions);
           <div class="pkg-detail-title">{{ $t(group.label) }}（{{ group.lines.length }}）</div>
           <el-table :data="group.lines" size="small" border>
             <el-table-column prop="component_code" :label="$t('组件编码')" width="110" />
-            <el-table-column :label="$t('组件名称')" min-width="240">
+            <el-table-column :label="$t('组件名称')" min-width="280">
               <template #default="{ row }">
                 <div>{{ row.component_name }}</div>
                 <div v-for="(member, memberIndex) in (row.members || [])" :key="memberIndex" class="muted">
-                  {{ $t('包含组件：{name} × {qty}{unit}（单价 {price}，小计 {subtotal}）', {
+                  {{ $t('包含组件：{name} × {qty}{unit}', {
                     name: member.component_name,
                     qty: Number(member.qty || 0) * Number(row.qty || 0),
                     unit: member.component_unit || '',
-                    price: money(member.component_sale_price),
-                    subtotal: money(Number(member.component_sale_price || 0) * Number(member.qty || 0) * Number(row.qty || 0)),
                   }) }}
                 </div>
                 <div v-for="(service, serviceIndex) in (row.service_members || [])" :key="`s-${serviceIndex}`" class="muted">
-                  {{ $t('包含服务：{name} × {qty}（服务单价 {price}{ratio}）', {
+                  {{ $t('包含服务：{name} × {qty}{ratio}', {
                     name: service.product_name,
                     qty: Number(service.qty || 0) * Number(row.qty || 0),
-                    price: money(service.unit_price),
                     ratio: service.pricing_mode === 'ratio' ? $t('，按比例计算') : '',
                   }) }}
                 </div>
@@ -1639,20 +1482,9 @@ onMounted(loadOptions);
             </el-table-column>
             <el-table-column prop="qty" :label="$t('数量')" width="80" align="right" />
             <el-table-column prop="component_unit" :label="$t('单位')" width="70" />
-            <el-table-column :label="$t('组件售价')" width="110" align="right">
-              <template #default="{ row }">{{ money(row.component_sale_price) }}</template>
-            </el-table-column>
-            <el-table-column :label="$t('小计')" width="110" align="right">
-              <template #default="{ row }">{{ money(Number(row.component_sale_price || 0) * Number(row.qty || 0)) }}</template>
-            </el-table-column>
           </el-table>
         </div>
         <div v-if="!packageDetailGroups.length" class="muted" style="margin-top:12px">{{ $t('套餐暂无组件') }}</div>
-        <div class="pkg-detail-totals">
-          <span>{{ $t('产品价格小计') }}：<b>{{ money(packageDetailTotals.product) }}</b></span>
-          <span>{{ $t('服务价格小计') }}：<b>{{ money(packageDetailTotals.service) }}</b></span>
-          <span class="pkg-detail-total">{{ $t('总计价格') }}：<b>{{ money(packageDetailTotals.total) }}</b></span>
-        </div>
       </template>
       <template #footer>
         <el-button type="primary" :loading="exportingPackagePdf" @click="exportPackagePdf">{{ $t('导出 PDF') }}</el-button>
@@ -1663,7 +1495,7 @@ onMounted(loadOptions);
     <!-- 套餐编辑（使用公共套餐模拟器组件） -->
     <el-dialog v-model="packageDialog" :title="$t(`${packageEditingId ? '编辑' : '新增'}套餐`)" width="860px">
       <PackageSimulator v-model:form="packageForm" v-model:lines="packageLines"
-        :options="options" :extra-products="packageExtraProducts" :show-cost="canMaintain" show-min-price />
+        :options="options" :extra-products="packageExtraProducts" hide-pricing />
       <template #footer>
         <el-button @click="packageDialog = false">{{ $t('取消') }}</el-button>
         <el-button type="primary" @click="savePackage">{{ $t('保存') }}</el-button>
@@ -1682,57 +1514,16 @@ onMounted(loadOptions);
               {{ servicePackageDetail.status === 'active' ? $t('启用') : $t('停用') }}
             </el-tag>
           </el-descriptions-item>
-          <el-descriptions-item :label="$t('定价方式')">
-            {{ servicePackageDetail.service_package_pricing_mode === 'manual' ? $t('手动定价') : $t('明细累加') }}
-          </el-descriptions-item>
-          <el-descriptions-item :label="$t('参考售价')">
-            <span v-if="servicePackageDetail.has_ratio_pricing">{{ $t('按比例计价') }}</span>
-            <span v-else>{{ money(servicePackageDetail.sale_price) }}</span>
-          </el-descriptions-item>
           <el-descriptions-item :label="$t('说明')">{{ servicePackageDetail.spec || '-' }}</el-descriptions-item>
         </el-descriptions>
         <el-table :data="servicePackageDetail.components || []" size="small" border style="margin-top:12px">
           <el-table-column prop="component_code" :label="$t('服务编码')" width="110" />
-          <el-table-column prop="component_name" :label="$t('服务名称')" min-width="150" />
+          <el-table-column prop="component_name" :label="$t('服务名称')" min-width="180" />
           <el-table-column prop="qty" :label="$t('数量')" width="80" align="right" />
-          <el-table-column :label="$t('服务简介')" min-width="260">
+          <el-table-column :label="$t('服务简介')" min-width="280">
             <template #default="{ row }">{{ row.component_service_description || '-' }}</template>
           </el-table-column>
-          <el-table-column :label="$t('定价方式')" width="150">
-            <template #default="{ row }">
-              <span v-if="row.component_service_pricing_mode === 'ratio'">
-                {{ $t('按比例') }}：{{ row.component_service_ratio_module }}% / {{ row.component_service_ratio_inverter }}% / {{ row.component_service_ratio_battery }}%
-              </span>
-              <span v-else>{{ $t('固定价格') }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column :label="$t('单价')" width="110" align="right">
-            <template #default="{ row }">
-              <span v-if="row.component_service_pricing_mode === 'ratio'">{{ $t('按比例') }}</span>
-              <span v-else>{{ money(row.unit_price) }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column :label="$t('金额')" width="110" align="right">
-            <template #default="{ row }">
-              <span v-if="row.component_service_pricing_mode === 'ratio'">{{ $t('按比例') }}</span>
-              <span v-else>{{ money(row.amount) }}</span>
-            </template>
-          </el-table-column>
         </el-table>
-        <div class="service-pkg-summary">
-          <span>
-            {{ $t('明细累加价') }}：
-            <b>{{ money(servicePackageDetail.auto_sale_price) }}</b>
-            <span v-if="servicePackageDetail.has_ratio_pricing" class="muted"> · {{ $t('含按比例计价服务，实际以套餐/项目为准') }}</span>
-          </span>
-          <span>
-            {{ $t('服务组合售价') }}：
-            <b v-if="servicePackageDetail.service_package_pricing_mode !== 'manual' && servicePackageDetail.has_ratio_pricing">
-              {{ $t('按比例计价') }}
-            </b>
-            <b v-else>{{ money(servicePackageDetail.sale_price) }}</b>
-          </span>
-        </div>
       </template>
       <template #footer>
         <el-button @click="servicePackageDetailVisible = false">{{ $t('关闭') }}</el-button>
@@ -1750,30 +1541,6 @@ onMounted(loadOptions);
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('高棉语名称')"><el-input v-model="servicePackageForm.name_km" /></el-form-item></el-col>
           <el-col :xs="24" :sm="12"><el-form-item :label="$t('说明')"><el-input v-model="servicePackageForm.spec" /></el-form-item></el-col>
         </el-row>
-        <el-row :gutter="12">
-          <el-col :xs="24" :sm="12">
-            <el-form-item :label="$t('定价方式')">
-              <el-radio-group v-model="servicePackageForm.service_package_pricing_mode" @change="onServicePackagePricingModeChange">
-                <el-radio-button value="auto">{{ $t('明细累加') }}</el-radio-button>
-                <el-radio-button value="manual">{{ $t('手动定价') }}</el-radio-button>
-              </el-radio-group>
-            </el-form-item>
-          </el-col>
-          <el-col :xs="24" :sm="12">
-            <el-form-item :label="$t('售价')">
-              <el-input-number v-if="servicePackageForm.service_package_pricing_mode === 'manual'"
-                v-model="servicePackageForm.sale_price" :min="0" :precision="2" :step="1" style="width:100%" />
-              <span v-else>
-                {{ money(servicePackageAutoPrice) }}
-                <span v-if="servicePackageHasRatio" class="muted"> · {{ $t('含按比例计价服务，实际以套餐/项目为准') }}</span>
-              </span>
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-form-item :label="$t('最低服务价')">
-          <el-input-number v-model="servicePackageForm.min_service_price" :min="0" :precision="2" :value-on-clear="null" style="width:220px" />
-          <span class="muted" style="margin-left:8px">{{ $t('促销后金额不得低于该价格，留空表示不限制') }}</span>
-        </el-form-item>
         <el-form-item :label="$t('包含服务项')" required>
           <el-select v-model="servicePackageForm.service_ids" multiple filterable style="width:100%"
             :placeholder="$t('请选择一个或多个服务项')" @change="syncServicePackageQuantities">
@@ -1781,43 +1548,19 @@ onMounted(loadOptions);
               :label="`${item.code} ${item.name}`" />
           </el-select>
         </el-form-item>
-        <div v-if="servicePackageSelectedServices.length" class="service-pkg-price-title">{{ $t('价格明细') }}</div>
+        <div v-if="servicePackageSelectedServices.length" class="service-pkg-preview-title">{{ $t('已选服务') }}</div>
         <div v-for="service in servicePackageSelectedServices" :key="service.id" class="service-pkg-preview">
           <div class="service-pkg-row">
             <div class="service-pkg-name">
               <b>{{ service.code }} {{ service.name }}</b>
-              <el-tag size="small" style="margin-left:8px" :type="service.service_pricing_mode === 'ratio' ? 'warning' : 'info'">
-                {{ service.service_pricing_mode === 'ratio' ? $t('按比例计算') : $t('固定价格') }}
-              </el-tag>
             </div>
-            <div class="service-pkg-pricing">
-              <div class="service-pkg-field">
-                <span class="muted">{{ $t('单价') }}</span>
-                <span v-if="service.service_pricing_mode === 'ratio'">{{ $t('按比例') }}</span>
-                <span v-else>{{ money(service.sale_price) }}</span>
-              </div>
-              <div class="service-pkg-qty">
-                <span class="muted">{{ $t('数量') }}</span>
-                <el-input-number v-model="servicePackageForm.service_qtys[String(service.id)]"
-                  :min="1" :precision="0" :step="1" size="small" style="width:110px" />
-              </div>
-              <div class="service-pkg-field">
-                <span class="muted">{{ $t('金额') }}</span>
-                <b v-if="service.service_pricing_mode !== 'ratio'">{{ money(servicePackageLineAmount(service)) }}</b>
-                <b v-else>{{ $t('按比例') }}</b>
-              </div>
+            <div class="service-pkg-qty">
+              <span class="muted">{{ $t('数量') }}</span>
+              <el-input-number v-model="servicePackageForm.service_qtys[String(service.id)]"
+                :min="1" :precision="0" :step="1" size="small" style="width:110px" />
             </div>
           </div>
           <div class="muted">{{ service.service_description || '-' }}</div>
-        </div>
-        <div v-if="servicePackageSelectedServices.length" class="service-pkg-summary">
-          <span>
-            {{ $t('明细累加价') }}：<b>{{ money(servicePackageAutoPrice) }}</b>
-            <span v-if="servicePackageHasRatio" class="muted"> · {{ $t('含按比例计价服务，实际以套餐/项目为准') }}</span>
-          </span>
-          <span>
-            {{ $t('服务组合售价') }}：<b>{{ money(servicePackageEffectivePrice) }}</b>
-          </span>
         </div>
       </el-form>
       <template #footer>

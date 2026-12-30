@@ -19,12 +19,10 @@ const CONTENT_W = PAGE_W - MARGIN * 2;
 const BOTTOM = PAGE_H - 54;
 
 const COLUMNS = [
-  { key: 'code', width: 70, align: 'left' },
-  { key: 'name', width: 235, align: 'left' },
-  { key: 'qty', width: 45, align: 'right' },
-  { key: 'unit', width: 40, align: 'center' },
-  { key: 'price', width: 65, align: 'right' },
-  { key: 'subtotal', width: 60, align: 'right' },
+  { key: 'code', width: 90, align: 'left' },
+  { key: 'name', width: 360, align: 'left' },
+  { key: 'qty', width: 55, align: 'right' },
+  { key: 'unit', width: 50, align: 'center' },
 ];
 
 // 优先单页展示：从常规字号开始逐级缩小，首个单页方案即采用；仍超出时取最小字号的方案
@@ -37,22 +35,19 @@ const TEXT = {
     code: '套餐编码',
     name: '套餐名称',
     status: '状态',
-    salePrice: '套餐售价',
     itemCount: '产品项数',
     createdBy: '创建人',
     createdAt: '创建时间',
     spec: '说明',
     empty: '套餐暂无组件',
-    subtotal: '小计',
-    total: '总售价',
     page: (n, total) => `第 ${n} / ${total} 页`,
     statusLabels: { draft: '模拟', on_sale: '在售', void: '作废' },
     groups: { product: '产品', combination: '产品组合', service: '服务', service_package: '服务组合' },
-    cols: { code: '组件编码', name: '组件名称', qty: '数量', unit: '单位', price: '组件售价', subtotal: '小计' },
-    comboMember: (name, qty, unit, price, subtotal) =>
-      `包含组件：${name} × ${qty}${unit ? ` ${unit}` : ''}（单价 ${price}，小计 ${subtotal}）`,
-    serviceMember: (name, qty, unit, price, subtotal, ratio) =>
-      `包含服务：${name} × ${qty}${unit ? ` ${unit}` : ''}（服务单价 ${price}${ratio ? '，按比例计算' : ''}，小计 ${subtotal}）`,
+    cols: { code: '组件编码', name: '组件名称', qty: '数量', unit: '单位' },
+    comboMember: (name, qty, unit) =>
+      `包含组件：${name} × ${qty}${unit ? ` ${unit}` : ''}`,
+    serviceMember: (name, qty, unit, ratio) =>
+      `包含服务：${name} × ${qty}${unit ? ` ${unit}` : ''}${ratio ? '，按比例计算' : ''}`,
   },
   en: {
     title: 'Package Details',
@@ -60,22 +55,19 @@ const TEXT = {
     code: 'Package Code',
     name: 'Package Name',
     status: 'Status',
-    salePrice: 'Package Price',
     itemCount: 'Items',
     createdBy: 'Created By',
     createdAt: 'Created At',
     spec: 'Description',
     empty: 'This package has no components',
-    subtotal: 'Subtotal',
-    total: 'Total Sale Price',
     page: (n, total) => `Page ${n} / ${total}`,
     statusLabels: { draft: 'Draft', on_sale: 'On Sale', void: 'Void' },
     groups: { product: 'Products', combination: 'Product Combos', service: 'Services', service_package: 'Service Combos' },
-    cols: { code: 'Code', name: 'Item', qty: 'Qty', unit: 'Unit', price: 'Unit Price', subtotal: 'Subtotal' },
-    comboMember: (name, qty, unit, price, subtotal) =>
-      `Included: ${name} x ${qty}${unit ? ` ${unit}` : ''} (Unit price ${price}, Subtotal ${subtotal})`,
-    serviceMember: (name, qty, unit, price, subtotal, ratio) =>
-      `Included service: ${name} x ${qty}${unit ? ` ${unit}` : ''} (Service price ${price}${ratio ? ', by ratio' : ''}, Subtotal ${subtotal})`,
+    cols: { code: 'Code', name: 'Item', qty: 'Qty', unit: 'Unit' },
+    comboMember: (name, qty, unit) =>
+      `Included: ${name} x ${qty}${unit ? ` ${unit}` : ''}`,
+    serviceMember: (name, qty, unit, ratio) =>
+      `Included service: ${name} x ${qty}${unit ? ` ${unit}` : ''}${ratio ? ', by ratio' : ''}`,
   },
   km: {
     title: 'ព័ត៌មានលម្អិតកញ្ចប់',
@@ -83,22 +75,19 @@ const TEXT = {
     code: 'លេខកូដកញ្ចប់',
     name: 'ឈ្មោះកញ្ចប់',
     status: 'ស្ថានភាព',
-    salePrice: 'តម្លៃកញ្ចប់',
     itemCount: 'ចំនួនធាតុ',
     createdBy: 'អ្នកបង្កើត',
     createdAt: 'ពេលបង្កើត',
     spec: 'ការពិពណ៌នា',
     empty: 'កញ្ចប់នេះមិនមានគ្រឿងបន្លាស់ទេ',
-    subtotal: 'សរុបរង',
-    total: 'តម្លៃលក់សរុប',
     page: (n, total) => `ទំព័រ ${n} / ${total}`,
     statusLabels: { draft: 'សាកល្បង', on_sale: 'កំពុងលក់', void: 'លុបចោល' },
     groups: { product: 'ផលិតផល', combination: 'ការផ្សំផលិតផល', service: 'សេវាកម្ម', service_package: 'កញ្ចប់សេវាកម្ម' },
-    cols: { code: 'លេខកូដគ្រឿងបន្លាស់', name: 'ឈ្មោះគ្រឿងបន្លាស់', qty: 'បរិមាណ', unit: 'ឯកតា', price: 'តម្លៃលក់គ្រឿងបន្លាស់', subtotal: 'សរុបរង' },
-    comboMember: (name, qty, unit, price, subtotal) =>
-      `គ្រឿងបន្លាស់រួមបញ្ចូល៖ ${name} × ${qty}${unit ? ` ${unit}` : ''} (តម្លៃឯកតា ${price}, សរុបរង ${subtotal})`,
-    serviceMember: (name, qty, unit, price, subtotal, ratio) =>
-      `សេវាកម្មរួមបញ្ចូល៖ ${name} × ${qty}${unit ? ` ${unit}` : ''} (តម្លៃសេវាកម្ម ${price}${ratio ? ', គណនាតាមសមាមាត្រ' : ''}, សរុបរង ${subtotal})`,
+    cols: { code: 'លេខកូដគ្រឿងបន្លាស់', name: 'ឈ្មោះគ្រឿងបន្លាស់', qty: 'បរិមាណ', unit: 'ឯកតា' },
+    comboMember: (name, qty, unit) =>
+      `គ្រឿងបន្លាស់រួមបញ្ចូល៖ ${name} × ${qty}${unit ? ` ${unit}` : ''}`,
+    serviceMember: (name, qty, unit, ratio) =>
+      `សេវាកម្មរួមបញ្ចូល៖ ${name} × ${qty}${unit ? ` ${unit}` : ''}${ratio ? ', គណនាតាមសមាមាត្រ' : ''}`,
   },
 };
 
@@ -126,20 +115,6 @@ function fmt(value) {
   const num = Number(value);
   if (!Number.isFinite(num)) return '0';
   return String(Math.round(num * 100) / 100);
-}
-
-function round2(value) {
-  return Math.round(Number(value || 0) * 100) / 100;
-}
-
-function formatMoney(value) {
-  const num = Number(value);
-  const safe = Number.isFinite(num) ? num : 0;
-  const negative = safe < 0;
-  const text = Math.abs(safe).toFixed(2);
-  const [integer, decimal] = text.split('.');
-  const grouped = integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return `${negative ? '-' : ''}$${grouped}.${decimal}`;
 }
 
 function formatQty(value) {
@@ -317,7 +292,6 @@ function buildMetaPairs(detail, L, packageName) {
     [L.code, detail.code || '-'],
     [L.name, packageName],
     [L.status, L.statusLabels[detail.package_status] || detail.package_status || '-'],
-    [L.salePrice, formatMoney(detail.sale_price)],
     [L.itemCount, String(count)],
     [L.createdBy, detail.created_by_name || '-'],
     [L.createdAt, formatDate(detail.created_at)],
@@ -327,8 +301,6 @@ function buildMetaPairs(detail, L, packageName) {
 
 function buildRowCells(line, L, k = 1) {
   const qty = Number(line.qty) || 0;
-  const unitPrice = Number(line.component_sale_price ?? line.unit_price ?? 0) || 0;
-  const amount = line.amount !== undefined ? Number(line.amount) || 0 : unitPrice * qty;
   const codeWidth = COLUMNS[0].width - 8;
   const nameWidth = COLUMNS[1].width - 8;
 
@@ -338,11 +310,8 @@ function buildRowCells(line, L, k = 1) {
 
   for (const member of line.component_members || []) {
     const memberQty = (Number(member.qty) || 1) * qty;
-    const memberPrice = Number(member.unit_price) || 0;
-    const subtotal = memberPrice * memberQty;
     const desc = L.comboMember(
-      member.product_name || '-', formatQty(memberQty), member.unit || '',
-      formatMoney(memberPrice), formatMoney(subtotal)
+      member.product_name || '-', formatQty(memberQty), member.unit || ''
     );
     for (const text of wrapText(desc, nameWidth - 8, 8 * k)) {
       name.push({ text, size: 8 * k, lineH: 10.5 * k, color: [0.42, 0.42, 0.42], indent: 8 });
@@ -350,11 +319,9 @@ function buildRowCells(line, L, k = 1) {
   }
   for (const service of line.service_members || []) {
     const serviceQty = (Number(service.qty) || 1) * qty;
-    const servicePrice = Number(service.unit_price) || 0;
-    const subtotal = servicePrice * serviceQty;
     const desc = L.serviceMember(
       service.product_name || '-', formatQty(serviceQty), '',
-      formatMoney(servicePrice), formatMoney(subtotal), service.pricing_mode === 'ratio'
+      service.pricing_mode === 'ratio'
     );
     for (const text of wrapText(desc, nameWidth - 8, 8 * k)) {
       name.push({ text, size: 8 * k, lineH: 10.5 * k, color: [0.42, 0.42, 0.42], indent: 8 });
@@ -366,8 +333,6 @@ function buildRowCells(line, L, k = 1) {
     name,
     qty: formatQty(qty),
     unit: line.component_unit || '',
-    price: formatMoney(unitPrice),
-    subtotal: formatMoney(amount),
   };
 }
 
@@ -447,10 +412,6 @@ function layoutPackage(detail, lang, scale = 1) {
     add(x + COLUMNS[2].width - 5, centerY, cells.qty, { size: 9 * k, align: 'right' });
     x += COLUMNS[2].width;
     add(x + COLUMNS[3].width / 2, centerY, cells.unit, { size: 9 * k, align: 'center' });
-    x += COLUMNS[3].width;
-    add(x + COLUMNS[4].width - 5, centerY, cells.price, { size: 9 * k, align: 'right' });
-    x += COLUMNS[4].width;
-    add(x + COLUMNS[5].width - 5, centerY, cells.subtotal, { size: 9 * k, align: 'right' });
 
     // grid
     let gx = MARGIN;
@@ -567,33 +528,6 @@ function layoutPackage(detail, lang, scale = 1) {
     }
     y += 10 * k;
   }
-
-  // 汇总：小计 + 总售价
-  if (y + 66 * k > BOTTOM) {
-    startPage();
-    drawRunningHeader();
-  }
-  const subtotal = round2(components.reduce((sum, line) => {
-    const price = Number(line.component_sale_price ?? line.unit_price ?? 0) || 0;
-    const amount = line.amount !== undefined ? Number(line.amount) || 0 : price * (Number(line.qty) || 0);
-    return sum + amount;
-  }, 0));
-  const total = detail.sale_price !== undefined && detail.sale_price !== null
-    ? round2(detail.sale_price)
-    : subtotal;
-  const boxWidth = 250;
-  const boxX = PAGE_W - MARGIN - boxWidth;
-  const boxHeight = 48 * k;
-  y += 4 * k;
-  ops.push(rectOp(boxX, y, boxWidth, boxHeight, [0.95, 0.97, 1]));
-  add(boxX + 10, y + 18 * k, L.subtotal, { size: 9.5 * k, color: [0.3, 0.3, 0.3] });
-  add(boxX + boxWidth - 10, y + 18 * k, formatMoney(subtotal), { size: 9.5 * k, align: 'right' });
-  ops.push(lineOp(boxX + 10, y + 25 * k, boxX + boxWidth - 10, y + 25 * k, [0.82, 0.86, 0.92], 0.5));
-  add(boxX + 10, y + 40 * k, L.total, { size: 11.5 * k, bold: true, color: [0.08, 0.22, 0.4] });
-  add(boxX + boxWidth - 10, y + 40 * k, formatMoney(total), {
-    size: 12.5 * k, bold: true, align: 'right', color: [0.05, 0.25, 0.45],
-  });
-  y += boxHeight;
 
   // 页码
   const totalPages = pages.length;
@@ -784,30 +718,24 @@ function renderKhmerPdf(detail, scale = 1) {
 
     const buildRow = (line) => {
       const qty = Number(line.qty) || 0;
-      const unitPrice = Number(line.component_sale_price ?? line.unit_price ?? 0) || 0;
-      const amount = line.amount !== undefined ? Number(line.amount) || 0 : unitPrice * qty;
       const codeText = String(line.component_code || '-');
       const nameParts = [{
         text: String(line.component_name || '-'), size: 9.5 * k, color: '#1f1f1f', indent: 0,
       }];
       for (const member of line.component_members || []) {
         const memberQty = (Number(member.qty) || 1) * qty;
-        const memberPrice = Number(member.unit_price) || 0;
         nameParts.push({
           text: L.comboMember(
-            member.product_name || '-', formatQty(memberQty), member.unit || '',
-            formatMoney(memberPrice), formatMoney(memberPrice * memberQty)
+            member.product_name || '-', formatQty(memberQty), member.unit || ''
           ),
           size: 8 * k, color: '#6b6b6b', indent: 8,
         });
       }
       for (const service of line.service_members || []) {
         const serviceQty = (Number(service.qty) || 1) * qty;
-        const servicePrice = Number(service.unit_price) || 0;
         nameParts.push({
           text: L.serviceMember(
             service.product_name || '-', formatQty(serviceQty), '',
-            formatMoney(servicePrice), formatMoney(servicePrice * serviceQty),
             service.pricing_mode === 'ratio'
           ),
           size: 8 * k, color: '#6b6b6b', indent: 8,
@@ -827,8 +755,6 @@ function renderKhmerPdf(detail, scale = 1) {
         codeText, nameParts, codeWidth, nameWidth,
         qty: formatQty(qty),
         unit: line.component_unit || '',
-        price: formatMoney(unitPrice),
-        subtotal: formatMoney(amount),
         rowHeight: Math.max(20 * k, Math.max(codeHeight, nameHeight) + 8 * k),
       };
     };
@@ -858,8 +784,6 @@ function renderKhmerPdf(detail, scale = 1) {
       const cells = [
         { text: row.qty, col: COLUMNS[2] },
         { text: row.unit, col: COLUMNS[3] },
-        { text: row.price, col: COLUMNS[4] },
-        { text: row.subtotal, col: COLUMNS[5] },
       ];
       for (const cell of cells) {
         font(9, '#1f1f1f');
@@ -912,38 +836,6 @@ function renderKhmerPdf(detail, scale = 1) {
         for (const line of group.lines) drawRow(buildRow(line), group);
         y += 10 * k;
       }
-
-      if (y + 66 * k > bottom) {
-        doc.addPage();
-        y = MARGIN;
-        drawRunningHeader();
-      }
-      const subtotal = round2(components.reduce((sum, line) => {
-        const price = Number(line.component_sale_price ?? line.unit_price ?? 0) || 0;
-        const amount = line.amount !== undefined ? Number(line.amount) || 0 : price * (Number(line.qty) || 0);
-        return sum + amount;
-      }, 0));
-      const total = detail.sale_price !== undefined && detail.sale_price !== null
-        ? round2(detail.sale_price)
-        : subtotal;
-      const boxWidth = 250;
-      const boxX = PAGE_W - MARGIN - boxWidth;
-      const boxHeight = 48 * k;
-      y += 4 * k;
-      doc.save().rect(boxX, y, boxWidth, boxHeight).fill('#f2f7ff').restore();
-      font(9.5, '#4d4d4d');
-      doc.text(L.subtotal, boxX + 10, y + 12 * k, { lineBreak: false });
-      doc.text(formatMoney(subtotal), boxX + 10, y + 12 * k, {
-        width: boxWidth - 20, align: 'right', lineBreak: false,
-      });
-      stroke('#d1dbe8', 0.5).moveTo(boxX + 10, y + 25 * k).lineTo(boxX + boxWidth - 10, y + 25 * k).stroke();
-      font(11, '#0f3866');
-      doc.text(L.total, boxX + 10, y + 32 * k, { lineBreak: false });
-      font(12.5, '#0d406f');
-      doc.text(formatMoney(total), boxX + 10, y + 31 * k, {
-        width: boxWidth - 20, align: 'right', lineBreak: false,
-      });
-      y += boxHeight;
 
       const range = doc.bufferedPageRange();
       pageCount = range.count;

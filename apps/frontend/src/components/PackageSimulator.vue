@@ -28,6 +28,8 @@ const props = defineProps({
   showCost: { type: Boolean, default: false },
   showTemplate: { type: Boolean, default: false },
   showMinPrice: { type: Boolean, default: false },
+  // 产品主数据模式：完全隐藏售价/成本/金额等一切价格元素
+  hidePricing: { type: Boolean, default: false },
 });
 
 const form = defineModel('form', { type: Object, required: true });
@@ -261,7 +263,7 @@ defineExpose({ applyTemplate });
                   <SelectPopupButton class="picker-field" :model-value="componentLabel(line.component_product_id)"
                     :placeholder="$t('选择产品 / 服务')" @click="openPicker(index)" />
                   <el-input-number v-model="line.qty" class="line-qty" :min="1" :precision="0" :step="1" />
-                  <span class="muted line-price">{{ money(lineAmount(index)) }}</span>
+                  <span v-if="!hidePricing" class="muted line-price">{{ money(lineAmount(index)) }}</span>
                   <el-button class="line-delete" type="danger" circle plain :icon="Close"
                     :title="$t('删除')" :aria-label="$t('删除')" @click="removeLine(index)" />
                 </div>
@@ -270,7 +272,7 @@ defineExpose({ applyTemplate });
           </div>
         </ProductSelectionPanel>
       </el-form-item>
-      <el-row :gutter="12">
+      <el-row v-if="!hidePricing" :gutter="12">
         <el-col :xs="24" :sm="12" :lg="showCost ? 8 : 24">
           <el-form-item :label="$t('套餐售价')"><b>{{ money(totalSale) }}</b></el-form-item>
         </el-col>
@@ -283,11 +285,11 @@ defineExpose({ applyTemplate });
           </el-col>
         </template>
       </el-row>
-      <el-form-item v-if="showMinPrice" :label="$t('最低售价')">
+      <el-form-item v-if="showMinPrice && !hidePricing" :label="$t('最低售价')">
         <el-input-number v-model="form.min_sale_price" :min="0" :precision="2" :value-on-clear="null" style="width:220px" />
         <span class="muted" style="margin-left:8px">{{ $t('促销后金额不得低于该价格，留空表示不限制') }}</span>
       </el-form-item>
-      <div class="muted package-pricing-note">
+      <div v-if="!hidePricing" class="muted package-pricing-note">
         {{ $t('套餐售价与成本由组件价格自动汇总；比例服务项按套餐内光伏板、逆变器、电池金额计算') }}
       </div>
     </el-form>

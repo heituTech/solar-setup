@@ -315,8 +315,7 @@ const surveyForm = reactive({
   construction_condition: 'unknown', structural_remarks: '',
   land_type: '', foundation_type: '', grid_distance: null,
   grid_phase: '三相', meter_no: '', remarks: '', photo_ids: [],
-  dc_cable_product_id: null, dc_cable_length: 0,
-  ac_cable_product_id: null, ac_cable_length: 0, electrical_remarks: '',
+  electrical_remarks: '',
   site_types: ['roof'],
   // 结构材料 / 电气辅材明细：勘测工程师通过 ProductPicker 多选添加的物料清单
   structural_materials: [], electrical_materials: [],
@@ -412,10 +411,6 @@ function resetSurveyForm() {
         ? null : Number(survey.value.grid_distance),
       meter_no: survey.value.meter_no || '', remarks: survey.value.remarks || '',
       photo_ids: photoIdList(survey.value.photo_ids),
-      dc_cable_product_id: survey.value.dc_cable_product_id || null,
-      dc_cable_length: Number(survey.value.dc_cable_length || 0),
-      ac_cable_product_id: survey.value.ac_cable_product_id || null,
-      ac_cable_length: Number(survey.value.ac_cable_length || 0),
       electrical_remarks: survey.value.electrical_remarks || '',
       site_types: String(survey.value.site_type || detail.value?.requirement_sheet?.site_type || 'roof')
         .split(',').filter((s) => ['roof', 'ground', 'water', 'other'].includes(s)),
@@ -480,8 +475,7 @@ async function saveSurvey() {
     }
   }
   if (!canEditSurveyElectrical.value) {
-    for (const key of ['grid_phase', 'meter_no', 'dc_cable_product_id', 'dc_cable_length',
-      'ac_cable_product_id', 'ac_cable_length', 'electrical_materials',
+    for (const key of ['grid_phase', 'meter_no', 'electrical_materials',
       'main_switch_photo_ids', 'inverter_battery_photo_ids',
       'underground_cabling', 'electrical_remarks']) {
       delete payload[key];
@@ -1355,32 +1349,6 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                 </el-form-item>
               </el-col>
               <el-col :xs="24" :sm="12"><el-form-item :label="$t('电表编号')"><el-input v-model="surveyForm.meter_no" :disabled="!canEditSurveyElectrical" /></el-form-item></el-col>
-              <el-col :xs="24" :sm="12">
-                <el-form-item :label="$t('直流线缆产品')">
-                  <el-select v-model="surveyForm.dc_cable_product_id" clearable filterable style="width:100%" :disabled="!canEditElectrical">
-                    <el-option v-for="product in cableProducts" :key="product.id" :value="product.id"
-                      :label="`${product.code} ${product.name}（${product.unit}）`" />
-                  </el-select>
-                </el-form-item>
-              </el-col>
-              <el-col :xs="24" :sm="12">
-                <el-form-item :label="$t('直流线长（米）')">
-                  <el-input-number v-model="surveyForm.dc_cable_length" :min="0" :precision="2" style="width:100%" :disabled="!canEditElectrical" />
-                </el-form-item>
-              </el-col>
-              <el-col :xs="24" :sm="12">
-                <el-form-item :label="$t('交流线缆产品')">
-                  <el-select v-model="surveyForm.ac_cable_product_id" clearable filterable style="width:100%" :disabled="!canEditElectrical">
-                    <el-option v-for="product in cableProducts" :key="product.id" :value="product.id"
-                      :label="`${product.code} ${product.name}（${product.unit}）`" />
-                  </el-select>
-                </el-form-item>
-              </el-col>
-              <el-col :xs="24" :sm="12">
-                <el-form-item :label="$t('交流线长（米）')">
-                  <el-input-number v-model="surveyForm.ac_cable_length" :min="0" :precision="2" style="width:100%" :disabled="!canEditElectrical" />
-                </el-form-item>
-              </el-col>
             </el-row>
             <el-form-item :label="$t('电气辅材')">
               <div style="width:100%">

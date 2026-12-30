@@ -3022,6 +3022,13 @@ async function isAssignedEngineer(db, projectId, userId) {
   );
   return rows.length > 0;
 }
+async function isAssignedRoleEngineer(db, projectId, userId, roleType) {
+  const [rows] = await db.query(
+    'SELECT 1 FROM project_engineers WHERE project_id = ? AND user_id = ? AND role_type = ? LIMIT 1',
+    [projectId, userId, roleType]
+  );
+  return rows.length > 0;
+}
 
 // ---------------------------------------------------------------------------
 // 需求确认单与电话初筛（阶段一控制点：无确认单不排勘测）
@@ -3428,14 +3435,21 @@ async function saveSurvey(db, projectId, payload, user) {
   const project = await getProject(db, projectId, user);
   assertStatus(project, [STATUS.CREATED, STATUS.SURVEYING]);
 
-  const canEditSurvey = ['admin', 'store_manager', 'store_clerk'].includes(user.role);
+  // 权限矩阵：结构勘测 = admin/store_manager/store_clerk/已指派结构工程师；
+  //           电气勘测 = admin/store_manager/store_clerk/已指派电气工程师；
+  //           其他干系人（含未指派工程师）只读
   const canAssign = ['admin', 'store_manager'].includes(user.role);
-  const canEditElectrical = ['admin', 'store_manager', 'electrical_engineer'].includes(user.role);
-  if (!canEditSurvey) {
-    const assigned = await isAssignedEngineer(db, projectId, user.id)
-      || Number(project.surveyor_id) === Number(user.id);
-    if (!assigned) fail('surveyor_forbidden', 403);
-  }
+  const storeRoles = ['admin', 'store_manager', 'store_clerk'];
+  const assignedStruct = user.role === 'structural_engineer'
+    && await isAssignedRoleEngineer(db, projectId, user.id, 'structural');
+  const assignedElec = user.role === 'electrical_engineer'
+    && await isAssignedRoleEngineer(db, projectId, user.id, 'electrical');
+  const legacySurveyor = Number(project.surveyor_id) === Number(user.id);
+  const canEditStructural = storeRoles.includes(user.role) || assignedStruct
+    || (legacySurveyor && user.role === 'structural_engineer');
+  const canEditElectrical = storeRoles.includes(user.role) || assignedElec
+    || (legacySurveyor && user.role === 'electrical_engineer');
+  if (!canEditStructural && !canEditElectrical) fail('surveyor_forbidden', 403);
 
   // 店长/店员可同时指定电气与结构工程师，兼容旧的单 engineer_id 入参
   const assignments = {};
@@ -3513,7 +3527,8 @@ async function saveSurvey(db, projectId, payload, user) {
       .join(',') || (existing[0]?.site_type || 'roof');
     const gridDistance = payload.grid_distance === null || payload.grid_distance === undefined
       || payload.grid_distance === '' ? null : money(payload.grid_distance, 0);
-    const common = [
+    // 结构字段：仅 canEditStructural 的角色可写；电气字段（grid_phase/meter_no）归电气权限
+    const structuralFields = [
       ['site_type', siteType],
       ['survey_date', str(payload.survey_date, { max: 20 })],
       ['roof_type', str(payload.roof_type, { max: 40 })],
@@ -3522,15 +3537,24 @@ async function saveSurvey(db, projectId, payload, user) {
       ['land_type', str(payload.land_type, { max: 80 })],
       ['foundation_type', str(payload.foundation_type, { max: 80 })],
       ['grid_distance', gridDistance],
-      ['grid_phase', str(payload.grid_phase, { max: 20 })],
-      ['meter_no', str(payload.meter_no, { max: 80 })],
       ['remarks', str(payload.remarks, { max: 1000 })],
       ['photo_ids', photoIds],
     ];
+    const electricalSurveyFields = [
+      ['grid_phase', str(payload.grid_phase, { max: 20 })],
+      ['meter_no', str(payload.meter_no, { max: 80 })],
+    ];
+    // UPDATE 模式：仅更新有权限的字段组；INSERT 模式：全部字段落默认值/空
+    const common = canEditStructural ? structuralFields : [];
+    const extra = canEditElectrical ? electricalSurveyFields : [];
     let survey;
     if (existing.length) {
       const sets = common.map(([column]) => `${column} = ?`);
       const params = common.map(([, value]) => value);
+      for (const [column, value] of extra) {
+        sets.push(`${column} = ?`);
+        params.push(value);
+      }
       sets.push('engineer_id = ?', 'engineer_name = ?');
       params.push(surveyEngineerId, primary.engineer_name);
       if (canEditElectrical) {
@@ -3549,22 +3573,31 @@ async function saveSurvey(db, projectId, payload, user) {
         after: { ...existing[0], ...payload, photo_ids: photoIds },
       });
     } else {
-      const columns = ['project_id', 'survey_no', 'engineer_id', 'engineer_name',
-        ...common.map(([column]) => column)];
-      const values = [projectId, null, surveyEngineerId, primary.engineer_name,
-        ...common.map(([, value]) => value)];
+      // INSERT 模式：结构权限 → 落结构字段；电气权限 → 落电气字段（grid_phase/meter_no + 线缆）
+      const insertCols = ['project_id', 'survey_no', 'engineer_id', 'engineer_name'];
+      const insertVals = [projectId, null, surveyEngineerId, primary.engineer_name];
+      if (canEditStructural) {
+        for (const [column, value] of structuralFields) {
+          insertCols.push(column);
+          insertVals.push(value);
+        }
+      }
+      for (const [column, value] of extra) {
+        insertCols.push(column);
+        insertVals.push(value);
+      }
       if (canEditElectrical) {
         for (const [column, value] of Object.entries(electricalFields)) {
-          columns.push(column);
-          values.push(value === undefined ? null : value);
+          insertCols.push(column);
+          insertVals.push(value === undefined ? null : value);
         }
       }
       const surveyNo = await nextCode(conn, 'survey', 'SV', { period: dayPeriod(), separator: '-', width: 4 });
-      values[1] = surveyNo;
-      columns.push('status', 'created_by');
-      values.push('draft', user.id);
+      insertVals[1] = surveyNo;
+      insertCols.push('status', 'created_by');
+      insertVals.push('draft', user.id);
       const [inserted] = await conn.query(
-        `INSERT INTO surveys (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`, values
+        `INSERT INTO surveys (${insertCols.join(',')}) VALUES (${insertCols.map(() => '?').join(',')})`, insertVals
       );
       survey = { id: inserted.insertId, survey_no: surveyNo };
       await record(conn, {
@@ -3584,7 +3617,8 @@ async function submitSurvey(db, projectId, user) {
   const project = await getProject(db, projectId, user);
   assertStatus(project, [STATUS.SURVEYING]);
   await stages.assertStageOpen(db, projectId, 'survey');
-  if (isEngineer(user)) {
+  // 店长/销售可代提交；工程师必须是已指派的结构或电气工程师
+  if (!['admin', 'store_manager', 'store_clerk'].includes(user.role)) {
     const assigned = await isAssignedEngineer(db, projectId, user.id)
       || Number(project.surveyor_id) === Number(user.id);
     if (!assigned) fail('surveyor_forbidden', 403);

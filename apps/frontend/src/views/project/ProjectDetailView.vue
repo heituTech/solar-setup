@@ -46,7 +46,22 @@ const finance = computed(() => detail.value?.finance || { receivables: [], recei
 const files = computed(() => detail.value?.files || []);
 const audits = computed(() => detail.value?.audits || []);
 
-const canSurvey = computed(() => ['admin', 'store_manager', 'store_clerk', 'electrical_engineer', 'structural_engineer'].includes(auth.role));
+// 勘测权限矩阵：结构/电气字段分别授权；其他干系人只读
+const canEditSurveyStructural = computed(() => {
+  if (['admin', 'store_manager', 'store_clerk'].includes(auth.role)) return true;
+  if (auth.role !== 'structural_engineer') return false;
+  return assignedEngineers.value.some(
+    (item) => item.role_type === 'structural' && Number(item.user_id) === Number(auth.user?.id)
+  ) || Number(project.value.surveyor_id) === Number(auth.user?.id);
+});
+const canEditSurveyElectrical = computed(() => {
+  if (['admin', 'store_manager', 'store_clerk'].includes(auth.role)) return true;
+  if (auth.role !== 'electrical_engineer') return false;
+  return assignedEngineers.value.some(
+    (item) => item.role_type === 'electrical' && Number(item.user_id) === Number(auth.user?.id)
+  ) || Number(project.value.surveyor_id) === Number(auth.user?.id);
+});
+const canSurvey = computed(() => canEditSurveyStructural.value || canEditSurveyElectrical.value);
 const materialProducts = computed(() => filterSellableProducts(
   filterProductsByRole(
     (options.value.products || []).filter((product) => product.product_type !== 'package'),
@@ -312,7 +327,7 @@ const surveySiteTypes = computed(() => {
 });
 const surveySiteType = computed(() => surveySiteTypes.value[0] || 'roof');
 const canAssignSurvey = computed(() => ['admin', 'store_manager'].includes(auth.role));
-const canEditElectrical = computed(() => canAssignSurvey.value || auth.role === 'electrical_engineer');
+const canEditElectrical = canEditSurveyElectrical;
 const assignedEngineers = computed(() => detail.value?.engineers || []);
 // 仅展示归属该项目门店的工程师（跨门店资源池按服务门店过滤）
 const projectEngineers = computed(() => {
@@ -379,12 +394,18 @@ async function saveSurvey() {
     delete payload.structural_engineer_id;
     delete payload.electrical_engineer_id;
   }
-  if (!canEditElectrical.value) {
-    delete payload.dc_cable_product_id;
-    delete payload.dc_cable_length;
-    delete payload.ac_cable_product_id;
-    delete payload.ac_cable_length;
-    delete payload.electrical_remarks;
+  if (!canEditSurveyStructural.value) {
+    // 非结构权限：丢弃结构字段，避免后端被覆盖
+    for (const key of ['survey_date', 'site_type', 'roof_type', 'roof_area', 'roof_condition',
+      'land_type', 'foundation_type', 'grid_distance', 'remarks', 'photo_ids']) {
+      delete payload[key];
+    }
+  }
+  if (!canEditSurveyElectrical.value) {
+    for (const key of ['grid_phase', 'meter_no', 'dc_cable_product_id', 'dc_cable_length',
+      'ac_cable_product_id', 'ac_cable_length', 'electrical_remarks']) {
+      delete payload[key];
+    }
   }
   await act(`/project/projects/${id}/survey`, payload, t('勘测信息已保存'));
 }
@@ -1155,12 +1176,12 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                   </el-select>
                 </el-form-item>
               </el-col>
-              <el-col :xs="24" :sm="12"><el-form-item :label="$t('勘测日期')"><el-date-picker v-model="surveyForm.survey_date" type="date" value-format="YYYY-MM-DD" placeholder="2026-11-26" style="width:100%" /></el-form-item></el-col>
+              <el-col :xs="24" :sm="12"><el-form-item :label="$t('勘测日期')"><el-date-picker v-model="surveyForm.survey_date" type="date" value-format="YYYY-MM-DD" placeholder="2026-11-26" style="width:100%" :disabled="!canEditSurveyStructural" /></el-form-item></el-col>
             </el-row>
 
             <el-divider content-position="left">{{ $t('场地与结构勘测') }}</el-divider>
             <el-form-item :label="$t('场地类型')">
-              <el-select v-model="surveyForm.site_types" multiple collapse-tags collapse-tags-tooltip style="width:100%" :placeholder="$t('可多选：混合场地请同时勾选')">
+              <el-select v-model="surveyForm.site_types" multiple collapse-tags collapse-tags-tooltip style="width:100%" :placeholder="$t('可多选：混合场地请同时勾选')" :disabled="!canEditSurveyStructural">
                 <el-option :label="$t('屋顶')" value="roof" />
                 <el-option :label="$t('地面')" value="ground" />
                 <el-option :label="$t('水面')" value="water" />
@@ -1168,21 +1189,21 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
             </el-form-item>
             <el-row :gutter="12">
               <template v-if="surveySiteTypes.includes('ground')">
-                <el-col :xs="24" :sm="12"><el-form-item :label="$t('土地性质')"><el-input v-model="surveyForm.land_type" :placeholder="$t('如：建设用地、农用地、租赁地')" /></el-form-item></el-col>
-                <el-col :xs="24" :sm="12"><el-form-item :label="$t('占地面积㎡')"><el-input-number v-model="surveyForm.roof_area" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
-                <el-col :xs="24" :sm="12"><el-form-item :label="$t('基础形式')"><el-input v-model="surveyForm.foundation_type" :placeholder="$t('如：混凝土基础、地桩、螺旋桩')" /></el-form-item></el-col>
-                <el-col :xs="24" :sm="12"><el-form-item :label="$t('并网点距离（m）')"><el-input-number v-model="surveyForm.grid_distance" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="12"><el-form-item :label="$t('土地性质')"><el-input v-model="surveyForm.land_type" :placeholder="$t('如：建设用地、农用地、租赁地')" :disabled="!canEditSurveyStructural" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="12"><el-form-item :label="$t('占地面积㎡')"><el-input-number v-model="surveyForm.roof_area" :min="0" :precision="2" style="width:100%" :disabled="!canEditSurveyStructural" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="12"><el-form-item :label="$t('基础形式')"><el-input v-model="surveyForm.foundation_type" :placeholder="$t('如：混凝土基础、地桩、螺旋桩')" :disabled="!canEditSurveyStructural" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="12"><el-form-item :label="$t('并网点距离（m）')"><el-input-number v-model="surveyForm.grid_distance" :min="0" :precision="2" style="width:100%" :disabled="!canEditSurveyStructural" /></el-form-item></el-col>
               </template>
               <template v-if="surveySiteTypes.includes('roof')">
-                <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶类型')"><el-input v-model="surveyForm.roof_type" /></el-form-item></el-col>
-                <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶面积㎡')"><el-input-number v-model="surveyForm.roof_area" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶类型')"><el-input v-model="surveyForm.roof_type" :disabled="!canEditSurveyStructural" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶面积㎡')"><el-input-number v-model="surveyForm.roof_area" :min="0" :precision="2" style="width:100%" :disabled="!canEditSurveyStructural" /></el-form-item></el-col>
               </template>
             </el-row>
-            <el-form-item :label="surveySiteTypes.includes('ground') && !surveySiteTypes.includes('roof') ? $t('场地状况') : $t('屋顶状况')"><el-input v-model="surveyForm.roof_condition" /></el-form-item>
-            <el-form-item :label="$t('备注')"><el-input v-model="surveyForm.remarks" type="textarea" :rows="2" /></el-form-item>
+            <el-form-item :label="surveySiteTypes.includes('ground') && !surveySiteTypes.includes('roof') ? $t('场地状况') : $t('屋顶状况')"><el-input v-model="surveyForm.roof_condition" :disabled="!canEditSurveyStructural" /></el-form-item>
+            <el-form-item :label="$t('备注')"><el-input v-model="surveyForm.remarks" type="textarea" :rows="2" :disabled="!canEditSurveyStructural" /></el-form-item>
             <el-form-item :label="$t('现场照片')">
               <div>
-                <FileUploader biz-type="survey" :biz-id="survey ? survey.id : 0" accept="image/*" :button-text="$t('上传现场照片')" @uploaded="onSurveyPhoto" />
+                <FileUploader v-if="canEditSurveyStructural" biz-type="survey" :biz-id="survey ? survey.id : 0" accept="image/*" :button-text="$t('上传现场照片')" @uploaded="onSurveyPhoto" />
                 <span class="muted" style="margin-left:8px">{{ $t('已关联 {n} 张', { n: surveyForm.photo_ids.length }) }}</span>
               </div>
             </el-form-item>
@@ -1193,13 +1214,13 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
             <el-row :gutter="12">
               <el-col :xs="24" :sm="12">
                 <el-form-item :label="$t('并网相数')">
-                  <el-select v-model="surveyForm.grid_phase" style="width:100%">
+                  <el-select v-model="surveyForm.grid_phase" style="width:100%" :disabled="!canEditSurveyElectrical">
                     <el-option :label="$t('单相')" value="单相" />
                     <el-option :label="$t('三相')" value="三相" />
                   </el-select>
                 </el-form-item>
               </el-col>
-              <el-col :xs="24" :sm="12"><el-form-item :label="$t('电表编号')"><el-input v-model="surveyForm.meter_no" /></el-form-item></el-col>
+              <el-col :xs="24" :sm="12"><el-form-item :label="$t('电表编号')"><el-input v-model="surveyForm.meter_no" :disabled="!canEditSurveyElectrical" /></el-form-item></el-col>
               <el-col :xs="24" :sm="12">
                 <el-form-item :label="$t('直流线缆产品')">
                   <el-select v-model="surveyForm.dc_cable_product_id" clearable filterable style="width:100%" :disabled="!canEditElectrical">

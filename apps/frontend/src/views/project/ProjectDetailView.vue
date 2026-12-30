@@ -431,30 +431,39 @@ async function saveSurveyAssignment() {
     electrical_engineer_id: surveyForm.electrical_engineer_id,
   }, t('指派已保存，工程师将收到通知'));
 }
-async function saveSurvey() {
+// 提交勘测前校验：结构备注、电气备注、两张照片、地下埋线必齐
+function validateSurveyBeforeSubmit() {
   if (canEditSurveyStructural.value && !String(surveyForm.structural_remarks || '').trim()) {
-    ElMessage.warning(t('请填写结构工程师备注（≤1000字）'));
-    return;
+    ElMessage.warning(t('请填写结构备注（≤1000字）'));
+    return false;
   }
-  if (canEditSurveyElectrical.value && !String(surveyForm.electrical_remarks || '').trim()) {
-    ElMessage.warning(t('请填写电气勘测备注（≤1000字）'));
-    return;
-  }
-  // 电气权限下必填：总开关照片、逆变器/电池位置照片、是否需地下埋线
   if (canEditSurveyElectrical.value) {
+    if (!String(surveyForm.electrical_remarks || '').trim()) {
+      ElMessage.warning(t('请填写电气勘测备注（≤1000字）'));
+      return false;
+    }
     if (!surveyForm.main_switch_photo_ids.length) {
       ElMessage.warning(t('请上传屋内电气总开关位置照片'));
-      return;
+      return false;
     }
     if (!surveyForm.inverter_battery_photo_ids.length) {
       ElMessage.warning(t('请上传逆变器和电池摆放位置照片'));
-      return;
+      return false;
     }
     if (!['yes', 'no'].includes(surveyForm.underground_cabling)) {
       ElMessage.warning(t('请选择是否需要地下埋线'));
-      return;
+      return false;
     }
   }
+  return true;
+}
+// 提交勘测：先保存所有数据，校验通过后再调提交接口
+async function submitSurvey() {
+  if (!validateSurveyBeforeSubmit()) return;
+  await saveSurvey();
+  await act(`/project/projects/${id}/survey/submit`, {}, t('勘测已提交'));
+}
+async function saveSurvey() {
   const payload = {
     ...surveyForm,
     site_type: (surveyForm.site_types || []).join(','),
@@ -1181,7 +1190,7 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                   <el-form-item :label="$t('客户确认方式')">
                     <el-select v-model="requirementForm.confirm_channel" style="width:100%" :disabled="!canSell">
                       <el-option :label="$t('签字确认')" value="signature" />
-                      <el-option :label="$t('微信文字确认')" value="wechat" />
+                      <el-option :label="$t('通讯app消息确认')" value="wechat" />
                       <el-option :label="$t('短信确认')" value="sms" />
                       <el-option :label="$t('纸质确认')" value="paper" />
                     </el-select>
@@ -1324,11 +1333,10 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                 </el-table>
               </div>
             </el-form-item>
-            <el-form-item :label="$t('结构工程师备注')">
+            <el-form-item :label="$t('结构备注')">
               <el-input v-model="surveyForm.structural_remarks" type="textarea" :rows="3" maxlength="1000" show-word-limit
                 :placeholder="$t('必填，≤1000字：结构现状、风险点、加固方案、注意事项等')" :disabled="!canEditSurveyStructural" />
             </el-form-item>
-            <el-form-item :label="$t('备注')"><el-input v-model="surveyForm.remarks" type="textarea" :rows="2" :disabled="!canEditSurveyStructural" /></el-form-item>
             <el-form-item :label="$t('现场照片')">
               <div>
                 <FileUploader v-if="canEditSurveyStructural" biz-type="survey" :biz-id="survey ? survey.id : 0" accept="image/*" :button-text="$t('上传现场照片')" @uploaded="onSurveyPhoto" />
@@ -1402,7 +1410,7 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
 
             <el-form-item>
               <el-button type="primary" :disabled="!canSurvey" @click="saveSurvey">{{ $t('保存勘测') }}</el-button>
-              <el-button v-if="survey && survey.status === 'draft'" :disabled="!canSurvey" @click="act(`/project/projects/${id}/survey/submit`, {}, $t('勘测已提交'))">{{ $t('提交勘测') }}</el-button>
+              <el-button v-if="survey && survey.status === 'draft'" :disabled="!canSurvey" @click="submitSurvey">{{ $t('提交勘测') }}</el-button>
               <el-tag v-if="survey" style="margin-left:8px" :type="survey.status === 'submitted' ? 'success' : 'info'">
                 {{ survey.status === 'submitted' ? $t('已提交') : $t('草稿') }}
               </el-tag>

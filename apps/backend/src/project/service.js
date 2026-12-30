@@ -3506,9 +3506,11 @@ async function saveSurvey(db, projectId, payload, user) {
 
     const [existing] = await conn.query('SELECT * FROM surveys WHERE project_id = ? LIMIT 1', [projectId]);
     const photoIds = JSON.stringify(Array.isArray(payload.photo_ids) ? payload.photo_ids : []);
-    // 场地类型：屋顶电站沿用屋顶字段，地面电站填写土地性质、基础形式与并网点距离
-    const siteType = ['roof', 'ground', 'other'].includes(payload.site_type)
-      ? payload.site_type : (existing[0]?.site_type || 'roof');
+    // 场地类型：多选（roof/ground/water/other 可任意组合，逗号分隔）；空则沿用历史值
+    const allowedSiteTypes = ['roof', 'ground', 'water', 'other'];
+    const siteType = String(payload.site_type || '')
+      .split(',').map((s) => s.trim()).filter((s) => allowedSiteTypes.includes(s))
+      .join(',') || (existing[0]?.site_type || 'roof');
     const gridDistance = payload.grid_distance === null || payload.grid_distance === undefined
       || payload.grid_distance === '' ? null : money(payload.grid_distance, 0);
     const common = [

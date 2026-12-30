@@ -300,10 +300,17 @@ const surveyForm = reactive({
   grid_phase: '三相', meter_no: '', remarks: '', photo_ids: [],
   dc_cable_product_id: null, dc_cable_length: 0,
   ac_cable_product_id: null, ac_cable_length: 0, electrical_remarks: '',
+  site_types: ['roof'],
 });
-// 场地类型来自需求确认单：屋顶电站与地面电站显示不同的勘测字段
-const surveySiteType = computed(() => surveyForm.site_type
-  || detail.value?.requirement_sheet?.site_type || 'roof');
+// 场地类型多选：屋顶/地面/水面可混合，用于控制场地与结构勘测字段显示
+const surveySiteTypes = computed(() => {
+  const raw = surveyForm.site_types;
+  if (Array.isArray(raw) && raw.length) return raw;
+  // 兼容旧单值字符串回显
+  const legacy = surveyForm.site_type || detail.value?.requirement_sheet?.site_type || 'roof';
+  return [legacy].flatMap((s) => String(s || 'roof').split(',').filter(Boolean));
+});
+const surveySiteType = computed(() => surveySiteTypes.value[0] || 'roof');
 const canAssignSurvey = computed(() => ['admin', 'store_manager'].includes(auth.role));
 const canEditElectrical = computed(() => canAssignSurvey.value || auth.role === 'electrical_engineer');
 const assignedEngineers = computed(() => detail.value?.engineers || []);
@@ -359,11 +366,15 @@ function resetSurveyForm() {
       ac_cable_product_id: survey.value.ac_cable_product_id || null,
       ac_cable_length: Number(survey.value.ac_cable_length || 0),
       electrical_remarks: survey.value.electrical_remarks || '',
+      site_types: String(survey.value.site_type || detail.value?.requirement_sheet?.site_type || 'roof')
+        .split(',').filter((s) => ['roof', 'ground', 'water', 'other'].includes(s)),
     });
+    if (!surveyForm.site_types.length) surveyForm.site_types = ['roof'];
   }
 }
 async function saveSurvey() {
-  const payload = { ...surveyForm, site_type: surveySiteType.value };
+  const payload = { ...surveyForm, site_type: (surveyForm.site_types || []).join(',') };
+  delete payload.site_types;
   if (!canAssignSurvey.value) {
     delete payload.structural_engineer_id;
     delete payload.electrical_engineer_id;
@@ -1144,23 +1155,30 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                   </el-select>
                 </el-form-item>
               </el-col>
-              <el-col :xs="24" :sm="12"><el-form-item :label="$t('勘测日期')"><el-input v-model="surveyForm.survey_date" placeholder="2026-11-26" /></el-form-item></el-col>
+              <el-col :xs="24" :sm="12"><el-form-item :label="$t('勘测日期')"><el-date-picker v-model="surveyForm.survey_date" type="date" value-format="YYYY-MM-DD" placeholder="2026-11-26" style="width:100%" /></el-form-item></el-col>
             </el-row>
 
             <el-divider content-position="left">{{ $t('场地与结构勘测') }}</el-divider>
+            <el-form-item :label="$t('场地类型')">
+              <el-select v-model="surveyForm.site_types" multiple collapse-tags collapse-tags-tooltip style="width:100%" :placeholder="$t('可多选：混合场地请同时勾选')">
+                <el-option :label="$t('屋顶')" value="roof" />
+                <el-option :label="$t('地面')" value="ground" />
+                <el-option :label="$t('水面')" value="water" />
+              </el-select>
+            </el-form-item>
             <el-row :gutter="12">
-              <template v-if="surveySiteType === 'ground'">
+              <template v-if="surveySiteTypes.includes('ground')">
                 <el-col :xs="24" :sm="12"><el-form-item :label="$t('土地性质')"><el-input v-model="surveyForm.land_type" :placeholder="$t('如：建设用地、农用地、租赁地')" /></el-form-item></el-col>
                 <el-col :xs="24" :sm="12"><el-form-item :label="$t('占地面积㎡')"><el-input-number v-model="surveyForm.roof_area" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
                 <el-col :xs="24" :sm="12"><el-form-item :label="$t('基础形式')"><el-input v-model="surveyForm.foundation_type" :placeholder="$t('如：混凝土基础、地桩、螺旋桩')" /></el-form-item></el-col>
                 <el-col :xs="24" :sm="12"><el-form-item :label="$t('并网点距离（m）')"><el-input-number v-model="surveyForm.grid_distance" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
               </template>
-              <template v-else>
+              <template v-if="surveySiteTypes.includes('roof')">
                 <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶类型')"><el-input v-model="surveyForm.roof_type" /></el-form-item></el-col>
                 <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶面积㎡')"><el-input-number v-model="surveyForm.roof_area" :min="0" :precision="2" style="width:100%" /></el-form-item></el-col>
               </template>
             </el-row>
-            <el-form-item :label="surveySiteType === 'ground' ? $t('场地状况') : $t('屋顶状况')"><el-input v-model="surveyForm.roof_condition" /></el-form-item>
+            <el-form-item :label="surveySiteTypes.includes('ground') && !surveySiteTypes.includes('roof') ? $t('场地状况') : $t('屋顶状况')"><el-input v-model="surveyForm.roof_condition" /></el-form-item>
             <el-form-item :label="$t('备注')"><el-input v-model="surveyForm.remarks" type="textarea" :rows="2" /></el-form-item>
             <el-form-item :label="$t('现场照片')">
               <div>

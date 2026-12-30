@@ -3476,7 +3476,7 @@ async function saveSurvey(db, projectId, payload, user) {
       ? undefined : (Number(payload.dc_cable_product_id) || null),
     dc_cable_length: payload.dc_cable_length === undefined ? undefined : money(payload.dc_cable_length, 0),
     electrical_remarks: payload.electrical_remarks === undefined
-      ? undefined : str(payload.electrical_remarks, { max: 500 }),
+      ? undefined : str(payload.electrical_remarks, { max: 1000 }),
   };
   const cableIds = [electricalFields.ac_cable_product_id, electricalFields.dc_cable_product_id]
     .filter((productId) => productId !== undefined && productId !== null);
@@ -3527,16 +3527,31 @@ async function saveSurvey(db, projectId, payload, user) {
       .join(',') || (existing[0]?.site_type || 'roof');
     const gridDistance = payload.grid_distance === null || payload.grid_distance === undefined
       || payload.grid_distance === '' ? null : money(payload.grid_distance, 0);
+    // 屋顶类型多选（钢筋混凝土平顶/彩钢瓦/瓦片/琉璃瓦/沥青瓦/金属板/其他），逗号分隔
+    const allowedRoofTypes = ['concrete_flat', 'color_steel', 'tile', 'glazed_tile',
+      'asphalt_shingle', 'metal_panel', 'other'];
+    const roofType = String(payload.roof_type || '')
+      .split(',').map((s) => s.trim()).filter((s) => allowedRoofTypes.includes(s))
+      .join(',');
+    // 施工条件评估：ready=符合施工条件 / need_reinforce=需加固 / need_engineering=需其他工程处理 / unknown=待评估
+    const allowedConditions = ['ready', 'need_reinforce', 'need_engineering', 'unknown'];
+    const constructionCondition = allowedConditions.includes(payload.construction_condition)
+      ? payload.construction_condition : (existing[0]?.construction_condition || null);
+    // 结构工程师备注（必填，≤1000字）；仅在结构权限下更新
+    const structuralRemarks = payload.structural_remarks === undefined
+      ? undefined : str(payload.structural_remarks, { max: 1000 });
     // 结构字段：仅 canEditStructural 的角色可写；电气字段（grid_phase/meter_no）归电气权限
     const structuralFields = [
       ['site_type', siteType],
       ['survey_date', str(payload.survey_date, { max: 20 })],
-      ['roof_type', str(payload.roof_type, { max: 40 })],
+      ['roof_type', roofType],
       ['roof_area', money(payload.roof_area, 0)],
       ['roof_condition', str(payload.roof_condition, { max: 255 })],
       ['land_type', str(payload.land_type, { max: 80 })],
       ['foundation_type', str(payload.foundation_type, { max: 80 })],
       ['grid_distance', gridDistance],
+      ['construction_condition', constructionCondition],
+      ['structural_remarks', structuralRemarks],
       ['remarks', str(payload.remarks, { max: 1000 })],
       ['photo_ids', photoIds],
     ];
@@ -3549,9 +3564,15 @@ async function saveSurvey(db, projectId, payload, user) {
     const extra = canEditElectrical ? electricalSurveyFields : [];
     let survey;
     if (existing.length) {
-      const sets = common.map(([column]) => `${column} = ?`);
-      const params = common.map(([, value]) => value);
+      const sets = [];
+      const params = [];
+      for (const [column, value] of common) {
+        if (value === undefined) continue;
+        sets.push(`${column} = ?`);
+        params.push(value);
+      }
       for (const [column, value] of extra) {
+        if (value === undefined) continue;
         sets.push(`${column} = ?`);
         params.push(value);
       }

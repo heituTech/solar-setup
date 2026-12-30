@@ -310,7 +310,8 @@ function onComplianceFile(file) { complianceForm.permission_file_id = file.id; E
 
 const surveyForm = reactive({
   structural_engineer_id: null, electrical_engineer_id: null,
-  survey_date: '', roof_type: '彩钢瓦', roof_area: 0, roof_condition: '',
+  survey_date: '', roof_types: ['color_steel'], roof_area: 0, roof_condition: '',
+  construction_condition: 'unknown', structural_remarks: '',
   land_type: '', foundation_type: '', grid_distance: null,
   grid_phase: '三相', meter_no: '', remarks: '', photo_ids: [],
   dc_cable_product_id: null, dc_cable_length: 0,
@@ -369,8 +370,15 @@ function resetSurveyForm() {
       structural_engineer_id: assignedEngineerOptionId('structural'),
       electrical_engineer_id: assignedEngineerOptionId('electrical'),
       survey_date: survey.value.survey_date || '',
-      roof_type: survey.value.roof_type || '彩钢瓦', roof_area: Number(survey.value.roof_area || 0),
-      roof_condition: survey.value.roof_condition || '', grid_phase: survey.value.grid_phase === '单相' ? '单相' : '三相',
+      roof_types: String(survey.value.roof_type || 'color_steel')
+        .split(',').filter((s) => ['concrete_flat', 'color_steel', 'tile', 'glazed_tile',
+          'asphalt_shingle', 'metal_panel', 'other'].includes(s)),
+      roof_area: Number(survey.value.roof_area || 0),
+      roof_condition: survey.value.roof_condition || '',
+      construction_condition: ['ready', 'need_reinforce', 'need_engineering', 'unknown']
+        .includes(survey.value.construction_condition) ? survey.value.construction_condition : 'unknown',
+      structural_remarks: survey.value.structural_remarks || '',
+      grid_phase: survey.value.grid_phase === '单相' ? '单相' : '三相',
       land_type: survey.value.land_type || '', foundation_type: survey.value.foundation_type || '',
       grid_distance: survey.value.grid_distance === null || survey.value.grid_distance === undefined
         ? null : Number(survey.value.grid_distance),
@@ -388,8 +396,21 @@ function resetSurveyForm() {
   }
 }
 async function saveSurvey() {
-  const payload = { ...surveyForm, site_type: (surveyForm.site_types || []).join(',') };
+  if (canEditSurveyStructural.value && !String(surveyForm.structural_remarks || '').trim()) {
+    ElMessage.warning(t('请填写结构工程师备注（≤1000字）'));
+    return;
+  }
+  if (canEditSurveyElectrical.value && !String(surveyForm.electrical_remarks || '').trim()) {
+    ElMessage.warning(t('请填写电气勘测备注（≤1000字）'));
+    return;
+  }
+  const payload = {
+    ...surveyForm,
+    site_type: (surveyForm.site_types || []).join(','),
+    roof_type: (surveyForm.roof_types || []).join(','),
+  };
   delete payload.site_types;
+  delete payload.roof_types;
   if (!canAssignSurvey.value) {
     delete payload.structural_engineer_id;
     delete payload.electrical_engineer_id;
@@ -397,7 +418,8 @@ async function saveSurvey() {
   if (!canEditSurveyStructural.value) {
     // 非结构权限：丢弃结构字段，避免后端被覆盖
     for (const key of ['survey_date', 'site_type', 'roof_type', 'roof_area', 'roof_condition',
-      'land_type', 'foundation_type', 'grid_distance', 'remarks', 'photo_ids']) {
+      'land_type', 'foundation_type', 'grid_distance', 'construction_condition',
+      'structural_remarks', 'remarks', 'photo_ids']) {
       delete payload[key];
     }
   }
@@ -1195,11 +1217,35 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                 <el-col :xs="24" :sm="12"><el-form-item :label="$t('并网点距离（m）')"><el-input-number v-model="surveyForm.grid_distance" :min="0" :precision="2" style="width:100%" :disabled="!canEditSurveyStructural" /></el-form-item></el-col>
               </template>
               <template v-if="surveySiteTypes.includes('roof')">
-                <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶类型')"><el-input v-model="surveyForm.roof_type" :disabled="!canEditSurveyStructural" /></el-form-item></el-col>
+                <el-col :xs="24" :sm="12">
+                  <el-form-item :label="$t('屋顶类型')">
+                    <el-select v-model="surveyForm.roof_types" multiple collapse-tags collapse-tags-tooltip style="width:100%" :disabled="!canEditSurveyStructural">
+                      <el-option :label="$t('钢筋混凝土平顶')" value="concrete_flat" />
+                      <el-option :label="$t('彩钢瓦')" value="color_steel" />
+                      <el-option :label="$t('瓦片')" value="tile" />
+                      <el-option :label="$t('琉璃瓦')" value="glazed_tile" />
+                      <el-option :label="$t('沥青瓦')" value="asphalt_shingle" />
+                      <el-option :label="$t('金属板')" value="metal_panel" />
+                      <el-option :label="$t('其他')" value="other" />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
                 <el-col :xs="24" :sm="12"><el-form-item :label="$t('屋顶面积㎡')"><el-input-number v-model="surveyForm.roof_area" :min="0" :precision="2" style="width:100%" :disabled="!canEditSurveyStructural" /></el-form-item></el-col>
               </template>
             </el-row>
             <el-form-item :label="surveySiteTypes.includes('ground') && !surveySiteTypes.includes('roof') ? $t('场地状况') : $t('屋顶状况')"><el-input v-model="surveyForm.roof_condition" :disabled="!canEditSurveyStructural" /></el-form-item>
+            <el-form-item :label="$t('施工条件评估')">
+              <el-radio-group v-model="surveyForm.construction_condition" :disabled="!canEditSurveyStructural">
+                <el-radio value="ready">{{ $t('符合施工条件') }}</el-radio>
+                <el-radio value="need_reinforce">{{ $t('需加固') }}</el-radio>
+                <el-radio value="need_engineering">{{ $t('需其他工程处理') }}</el-radio>
+                <el-radio value="unknown">{{ $t('待评估') }}</el-radio>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item :label="$t('结构工程师备注')">
+              <el-input v-model="surveyForm.structural_remarks" type="textarea" :rows="3" maxlength="1000" show-word-limit
+                :placeholder="$t('必填，≤1000字：结构现状、风险点、加固方案、注意事项等')" :disabled="!canEditSurveyStructural" />
+            </el-form-item>
             <el-form-item :label="$t('备注')"><el-input v-model="surveyForm.remarks" type="textarea" :rows="2" :disabled="!canEditSurveyStructural" /></el-form-item>
             <el-form-item :label="$t('现场照片')">
               <div>
@@ -1249,7 +1295,8 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
               </el-col>
             </el-row>
             <el-form-item :label="$t('电气备注')">
-              <el-input v-model="surveyForm.electrical_remarks" type="textarea" :rows="2" :disabled="!canEditElectrical" />
+              <el-input v-model="surveyForm.electrical_remarks" type="textarea" :rows="3" maxlength="1000" show-word-limit
+                :placeholder="$t('必填，≤1000字：电气现状、并网距离、线缆路由、风险点等')" :disabled="!canEditElectrical" />
             </el-form-item>
 
             <el-form-item>

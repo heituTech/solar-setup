@@ -320,6 +320,8 @@ const surveyForm = reactive({
   site_types: ['roof'],
   // 结构材料 / 电气辅材明细：勘测工程师通过 ProductPicker 多选添加的物料清单
   structural_materials: [], electrical_materials: [],
+  // 电气工程师必填：总开关位置照片、逆变器/电池摆放位置照片、是否需地下埋线
+  main_switch_photo_ids: [], inverter_battery_photo_ids: [], underground_cabling: 'unknown',
 });
 // 勘测产品选择器：结构材料（固定 structural_material）与电气辅材（固定 electrical_auxiliary）
 const structuralPickerVisible = ref(false);
@@ -419,6 +421,10 @@ function resetSurveyForm() {
         .split(',').filter((s) => ['roof', 'ground', 'water', 'other'].includes(s)),
       structural_materials: photoIdList(survey.value.structural_materials),
       electrical_materials: photoIdList(survey.value.electrical_materials),
+      main_switch_photo_ids: photoIdList(survey.value.main_switch_photo_ids),
+      inverter_battery_photo_ids: photoIdList(survey.value.inverter_battery_photo_ids),
+      underground_cabling: ['yes', 'no', 'unknown'].includes(survey.value.underground_cabling)
+        ? survey.value.underground_cabling : 'unknown',
     });
     if (!surveyForm.site_types.length) surveyForm.site_types = ['roof'];
   }
@@ -431,6 +437,21 @@ async function saveSurvey() {
   if (canEditSurveyElectrical.value && !String(surveyForm.electrical_remarks || '').trim()) {
     ElMessage.warning(t('请填写电气勘测备注（≤1000字）'));
     return;
+  }
+  // 电气权限下必填：总开关照片、逆变器/电池位置照片、是否需地下埋线
+  if (canEditSurveyElectrical.value) {
+    if (!surveyForm.main_switch_photo_ids.length) {
+      ElMessage.warning(t('请上传屋内电气总开关位置照片'));
+      return;
+    }
+    if (!surveyForm.inverter_battery_photo_ids.length) {
+      ElMessage.warning(t('请上传逆变器和电池摆放位置照片'));
+      return;
+    }
+    if (!['yes', 'no'].includes(surveyForm.underground_cabling)) {
+      ElMessage.warning(t('请选择是否需要地下埋线'));
+      return;
+    }
   }
   const payload = {
     ...surveyForm,
@@ -453,13 +474,17 @@ async function saveSurvey() {
   }
   if (!canEditSurveyElectrical.value) {
     for (const key of ['grid_phase', 'meter_no', 'dc_cable_product_id', 'dc_cable_length',
-      'ac_cable_product_id', 'ac_cable_length', 'electrical_materials', 'electrical_remarks']) {
+      'ac_cable_product_id', 'ac_cable_length', 'electrical_materials',
+      'main_switch_photo_ids', 'inverter_battery_photo_ids',
+      'underground_cabling', 'electrical_remarks']) {
       delete payload[key];
     }
   }
   await act(`/project/projects/${id}/survey`, payload, t('勘测信息已保存'));
 }
 function onSurveyPhoto(file) { surveyForm.photo_ids.push(file.id); }
+function onMainSwitchPhoto(file) { surveyForm.main_switch_photo_ids.push(file.id); }
+function onInverterBatteryPhoto(file) { surveyForm.inverter_battery_photo_ids.push(file.id); }
 
 // ---------------- 勘测后方案推荐 ----------------
 const solutionForm = reactive({ product_id: null, customer_name: '', remark: '' });
@@ -1371,6 +1396,26 @@ onMounted(async () => { await loadOptions(); await load(); resetSurveyForm(); })
                   </el-table-column>
                 </el-table>
               </div>
+            </el-form-item>
+            <el-form-item :label="$t('总开关照片')">
+              <div>
+                <FileUploader v-if="canEditSurveyElectrical" biz-type="survey" :biz-id="survey ? survey.id : 0"
+                  accept="image/*" :button-text="$t('上传屋内电气总开关位置照片')" @uploaded="onMainSwitchPhoto" />
+                <span class="muted" style="margin-left:8px">{{ $t('已关联 {n} 张', { n: surveyForm.main_switch_photo_ids.length }) }}</span>
+              </div>
+            </el-form-item>
+            <el-form-item :label="$t('逆变器电池位置照片')">
+              <div>
+                <FileUploader v-if="canEditSurveyElectrical" biz-type="survey" :biz-id="survey ? survey.id : 0"
+                  accept="image/*" :button-text="$t('上传逆变器和电池摆放位置照片')" @uploaded="onInverterBatteryPhoto" />
+                <span class="muted" style="margin-left:8px">{{ $t('已关联 {n} 张', { n: surveyForm.inverter_battery_photo_ids.length }) }}</span>
+              </div>
+            </el-form-item>
+            <el-form-item :label="$t('是否需地下埋线')">
+              <el-radio-group v-model="surveyForm.underground_cabling" :disabled="!canEditSurveyElectrical">
+                <el-radio value="yes">{{ $t('需要') }}</el-radio>
+                <el-radio value="no">{{ $t('不需要') }}</el-radio>
+              </el-radio-group>
             </el-form-item>
             <el-form-item :label="$t('电气备注')">
               <el-input v-model="surveyForm.electrical_remarks" type="textarea" :rows="3" maxlength="1000" show-word-limit

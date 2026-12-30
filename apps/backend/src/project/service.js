@@ -3560,6 +3560,9 @@ async function saveSurvey(db, projectId, payload, user) {
       ['grid_phase', str(payload.grid_phase, { max: 20 })],
       ['meter_no', str(payload.meter_no, { max: 80 })],
       ['electrical_materials', JSON.stringify(Array.isArray(payload.electrical_materials) ? payload.electrical_materials : [])],
+      ['main_switch_photo_ids', JSON.stringify(Array.isArray(payload.main_switch_photo_ids) ? payload.main_switch_photo_ids : [])],
+      ['inverter_battery_photo_ids', JSON.stringify(Array.isArray(payload.inverter_battery_photo_ids) ? payload.inverter_battery_photo_ids : [])],
+      ['underground_cabling', ['yes', 'no', 'unknown'].includes(payload.underground_cabling) ? payload.underground_cabling : 'unknown'],
     ];
     // UPDATE 模式：仅更新有权限的字段组；INSERT 模式：全部字段落默认值/空
     const common = canEditStructural ? structuralFields : [];

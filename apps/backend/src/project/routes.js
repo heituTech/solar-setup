@@ -330,7 +330,7 @@ async function createCommissionSettlement(ctx) {
 }
 async function runCommissionMonth(ctx) {
   ctx.body = await prospectCommissionService.runMonth(
-    ctx.app.db, ctx.request.body || {}, ctx.state.user
+    ctx.app.db, ctx.request.body || {}, ctx.state.user, ctx.app
   );
 }
 async function listCommissionSettlements(ctx) {

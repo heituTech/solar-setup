@@ -20,6 +20,13 @@ const {
 const { isAdmin } = require('../common/scope');
 const commissionService = require('./commission-service');
 const calc = require('./commission-calc');
+// 顶层 require 会与定时任务链形成循环依赖（notification ← project ← scheduled-jobs ← project），
+// 通知模块在 runMonth 成功回调内延迟 require，避免加载期环引用。
+let notificationService = null;
+function getNotificationService() {
+  if (!notificationService) notificationService = require('../notification/service');
+  return notificationService;
+}
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -529,7 +536,7 @@ async function listManagerCommissions(db, query, user) {
 // 月度批量结算
 // ---------------------------------------------------------------------------
 
-async function runMonth(db, payload, user) {
+async function runMonth(db, payload, user, app = null) {
   const month = validMonth(payload.rule_month);
   const requestedStore = payload.store_id ? Number(payload.store_id) : null;
   const scopeStore = resolveScopeStore(user, requestedStore);
@@ -545,6 +552,21 @@ async function runMonth(db, payload, user) {
 
   const runResult = { month, stores: [], totals: { prospects: 0, managers: 0, owner_amount: 0, lead_amount: 0, manager_amount: 0 } };
   const inputJson = { rule_month: month, store_id: scopeStore, triggered_by: { id: user.id, name: user.name } };
+  // 收集「当月有提成金额」的接收人：商机 owner / lead（销售人员）+ 店长快照接收人。
+  // 仅给实际生成金额的人发通知，避免零金额骚扰；同一人在多个商机重复出现时累加金额。
+  const recipientMap = new Map();
+  const addRecipient = (userId, userName, kind, amount) => {
+    const id = Number(userId || 0);
+    if (!id) return;
+    const value = Number(amount || 0);
+    if (Math.abs(value) < 0.005) return;
+    const entry = recipientMap.get(id) || { user_id: id, name: userName || `#${id}`, kinds: new Set(), prospect_amount: 0, manager_amount: 0 };
+    if (userName && (!entry.name || entry.name.startsWith('#'))) entry.name = userName;
+    entry.kinds.add(kind);
+    if (kind === 'manager') entry.manager_amount = calc.round2(entry.manager_amount + value);
+    else entry.prospect_amount = calc.round2(entry.prospect_amount + value);
+    recipientMap.set(id, entry);
+  };
 
   try {
     for (const store of stores) {
@@ -572,6 +594,8 @@ async function runMonth(db, payload, user) {
           storeSummary.settlements += 1;
           storeSummary.owner_amount = calc.round2(storeSummary.owner_amount + saved.settlement.owner.amount);
           storeSummary.lead_amount = calc.round2(storeSummary.lead_amount + saved.settlement.lead.amount);
+          addRecipient(saved.settlement.owner.user_id, saved.settlement.owner.user_name, 'prospect', saved.settlement.owner.amount);
+          addRecipient(saved.settlement.lead.user_id, saved.settlement.lead.user_name, 'prospect', saved.settlement.lead.amount);
         } catch (error) {
           storeSummary.errors.push({ prospect_id: prospectId, error: error.message || String(error) });
         }
@@ -581,6 +605,9 @@ async function runMonth(db, payload, user) {
         storeSummary.manager_snapshots = managerResult.managers.length;
         storeSummary.manager_amount = managerResult.managers
           .reduce((sum, item) => sum + Number(item.commission_amount || 0), 0);
+        for (const mgr of managerResult.managers) {
+          addRecipient(mgr.manager_user_id, mgr.manager_user_name, 'manager', mgr.commission_amount);
+        }
       } catch (error) {
         storeSummary.errors.push({ scope: 'manager_commission', error: error.message || String(error) });
       }
@@ -596,6 +623,35 @@ async function runMonth(db, payload, user) {
        VALUES ('month_batch', ?, ?, ?, ?, ?, ?, 'success')`,
       [month, scopeStore, user.id, user.name, JSON.stringify(inputJson), JSON.stringify(runResult)]
     );
+    // 结算成功后：向当月实际产生提成金额的销售人员与店长发送站内消息 + 邮件（dispatch 自动附带）。
+    // 通知失败不影响结算主流程；app 为空（如纯脚本调用）时跳过通知。
+    if (app && typeof app.db === 'object') {
+      try {
+        const ns = getNotificationService();
+        for (const rec of recipientMap.values()) {
+          const isManager = rec.kinds.has('manager');
+          const kindLabel = isManager
+            ? (rec.kinds.has('prospect') ? '店长到账提成与商机提成' : '店长到账提成')
+            : '商机提成';
+          const lines = [
+            `提成月份：${month}`,
+            `操作人：${user.name || `#${user.id}`} 已完成当月结算保存`,
+          ];
+          if (rec.prospect_amount) lines.push(`商机归属/线索归属提成（试算台账口径）：$${Number(rec.prospect_amount).toFixed(2)}`);
+          if (rec.manager_amount) lines.push(`当月门店到账提成：$${Number(rec.manager_amount).toFixed(2)}`);
+          lines.push(`通知类型：${kindLabel}；详情请到「提成与成交量」页查看。`);
+          await ns.dispatch(app, {
+            userIds: [rec.user_id],
+            title: `当月提成已保存（${month}）`,
+            content: lines.join('\n'),
+            type: 'commission', bizType: 'monthly_commission_saved', bizId: null,
+          }).catch((e) => app.logger?.warn?.('commission saved notify failed: %s', e?.message));
+        }
+        runResult.notified = recipientMap.size;
+      } catch (error) {
+        app.logger?.warn?.('commission saved notify failed: %s', error?.message);
+      }
+    }
     return runResult;
   } catch (error) {
     await db.query(

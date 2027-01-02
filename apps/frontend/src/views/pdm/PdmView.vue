@@ -179,9 +179,20 @@ async function loadCategoryTemplate(category) {
     if (seq === parameterTemplateRequestSeq) parameterTemplateLoading.value = false;
   }
 }
+// 分类 → 分类标签自动联动映射（未命中的分类保持用户手选，不强制覆盖）
+const CATEGORY_MATERIAL_TAG_MAP = {
+  bracket: 'structural_material',
+  module: 'main_material',
+  inverter: 'main_material',
+  battery: 'main_material',
+  cable: 'electrical_auxiliary',
+  distribution_box: 'electrical_auxiliary',
+};
 function onProductCategoryChange(category) {
   specForm.value = {};
   loadCategoryTemplate(category);
+  const autoTag = CATEGORY_MATERIAL_TAG_MAP[category];
+  if (autoTag) productForm.value.material_tag = autoTag;
 }
 function blankProduct(productType = 'material') {
   return {

@@ -1168,4 +1168,6 @@ export default {
   '立即下架后，前端销售渠道将不再展示该商品，客户无法下单。': 'After immediate delisting, the product will no longer appear in sales channels and customers cannot order it.',
   '立即上架后，商品将在前端销售渠道正常展示并可下单。': 'After immediate listing, the product will appear in sales channels and customers can order it.',
   '操作失败，请稍后重试': 'Operation failed. Please try again later.',
+  零售价: 'Retail Price',
+  项目开单价: 'Project Unit Price',
 };

@@ -103,6 +103,15 @@ function percentText(value) {
   return `${Math.round(rate * 100) / 100}%`;
 }
 
+// 项目开单价 = 成本价 / (1 - 项目毛利率)，与采购页口径一致
+function projectSalePrice(row) {
+  const cost = Number(row?.cost_price || 0);
+  if (cost <= 0) return null;
+  const rate = Number(row?.project_margin_rate || 0);
+  if (!Number.isFinite(rate) || rate <= 0 || rate >= 100) return null;
+  return Math.round((cost / (1 - rate / 100)) * 100) / 100;
+}
+
 function goSystemSettings() {
   router.push('/system/settings');
 }
@@ -469,8 +478,11 @@ async function save() {
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="sale_price" :label="$t('销售价')" min-width="115" align="right" sortable="custom">
+        <el-table-column prop="sale_price" :label="$t('零售价')" min-width="115" align="right" sortable="custom">
           <template #default="{ row }">{{ money(row.sale_price) }}</template>
+        </el-table-column>
+        <el-table-column :label="$t('项目开单价')" min-width="125" align="right">
+          <template #default="{ row }">{{ projectSalePrice(row) === null ? '-' : money(projectSalePrice(row)) }}</template>
         </el-table-column>
         <el-table-column :label="$t('在售状态')" min-width="130">
           <template #default="{ row }">

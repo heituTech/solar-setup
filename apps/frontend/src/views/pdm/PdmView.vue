@@ -185,6 +185,7 @@ const CATEGORY_MATERIAL_TAG_MAP = {
   module: 'main_material',
   inverter: 'main_material',
   battery: 'main_material',
+  solar_pump: 'main_material',
   cable: 'electrical_auxiliary',
   distribution_box: 'electrical_auxiliary',
 };

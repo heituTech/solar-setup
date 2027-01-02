@@ -14,7 +14,7 @@ const PRODUCT_TYPES = ['material', 'package', 'service', 'combination', 'service
 const STATUS_ENUM = ['active', 'inactive'];
 // 在售状态（商品上下架状态）：统一归属产品管理模块维护
 const SALE_STATUS_ENUM = ['on_sale', 'off_sale'];
-const CATEGORIES = ['module', 'inverter', 'battery', 'bracket', 'cable', 'distribution_box', 'package', 'combination', 'other'];
+const CATEGORIES = ['module', 'inverter', 'battery', 'solar_pump', 'bracket', 'cable', 'distribution_box', 'package', 'combination', 'other'];
 // 物料分类标签：主材 / 电气辅材 / 结构材料
 const MATERIAL_TAGS = ['main_material', 'electrical_auxiliary', 'structural_material'];
 // 产品管理仅维护基础信息：物料产品价格统一由采购（成本）/销售（售价）模块维护

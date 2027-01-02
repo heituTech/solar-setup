@@ -1170,4 +1170,13 @@ export default {
   '操作失败，请稍后重试': 'Operation failed. Please try again later.',
   零售价: 'Retail Price',
   项目开单价: 'Project Unit Price',
+  // 销售看板节点与角色（d3 SVG 画布 / 手机卡片共用）
+  '订单': 'Order',
+  '店长': 'Store Manager',
+  '结构工程师': 'Structural Engineer',
+  '电气工程师': 'Electrical Engineer',
+  '施工队长': 'Construction Captain',
+  '未分配': 'Unassigned',
+  '待受理': 'Open',
+  '全部门店': 'All Stores',
 };

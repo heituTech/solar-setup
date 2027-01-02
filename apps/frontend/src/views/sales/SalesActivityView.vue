@@ -4,7 +4,7 @@ import {
   select, hierarchy, tree, linkHorizontal, zoom as d3Zoom, zoomIdentity,
 } from 'd3';
 import { get, post, patch, del } from '@/api/client';
-import { t } from '@/i18n';
+import { t, state as i18nState } from '@/i18n';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAuthStore } from '@/stores/auth';
 import {
@@ -203,6 +203,8 @@ watch(isMobile, async (mobile) => {
   await nextTick();
   if (!mobile) render();
 });
+// SVG 是命令式 d3 渲染：t() 结果固化在节点 label 里，语言切换必须触发重画
+watch(() => i18nState.locale, () => render());
 
 function handleViewportResize() {
   isMobile.value = typeof window !== 'undefined' && window.innerWidth <= 768;

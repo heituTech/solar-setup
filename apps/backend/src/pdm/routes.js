@@ -103,11 +103,25 @@ async function setStatus(ctx) {
 
 async function setSaleStatus(ctx) {
   const body = ctx.request.body || {};
-  const result = await service.setSaleStatus(ctx.app.db, ctx.params.id, body.sale_status, ctx.state.user);
-  await notificationEvents.notifyProductSaleStatus(ctx.app, {
-    product: result, saleStatus: result.sale_status, operator: ctx.state.user,
-  });
+  const result = await service.setSaleStatus(
+    ctx.app.db, ctx.params.id, body.sale_status, ctx.state.user,
+    { reason: body.reason, effective_at: body.effective_at }
+  );
+  // 定时模式不立即通知（等计划真正执行时由 runSaleStatusPlanScan 触发）
+  if (!result.scheduled) {
+    await notificationEvents.notifyProductSaleStatus(ctx.app, {
+      product: result, saleStatus: result.sale_status, operator: ctx.state.user,
+    });
+  }
   ctx.body = result;
+}
+
+async function listSaleStatusPlans(ctx) {
+  ctx.body = await service.listSaleStatusPlans(ctx.app.db, ctx.params.id);
+}
+
+async function cancelSaleStatusPlan(ctx) {
+  ctx.body = await service.cancelSaleStatusPlan(ctx.app.db, ctx.params.planId, ctx.state.user);
 }
 
 async function batchSetSaleStatus(ctx) {
@@ -251,6 +265,9 @@ function mount(router, app) {
   router.post('/pv/api/erp/pdm/products/:id/status', app.auth, roles('admin'), setStatus);
   // 在售状态（商品上下架状态）统一由产品管理模块维护
   router.post('/pv/api/erp/pdm/products/:id/sale-status', app.auth, roles('admin'), setSaleStatus);
+  // 上下架计划查询 / 取消（admin）：支持查看定时任务、撤销待执行计划
+  router.get('/pv/api/erp/pdm/products/:id/sale-status-plans', app.auth, roles('admin'), listSaleStatusPlans);
+  router.delete('/pv/api/erp/pdm/sale-status-plans/:planId', app.auth, roles('admin'), cancelSaleStatusPlan);
   // 批量上下架：按供应商或品牌维度批量维护在售状态（产品管理专属）
   router.post('/pv/api/erp/pdm/products/batch-sale-status', app.auth, roles('admin'), batchSetSaleStatus);
   // 批量启用/停用：按供应商或品牌维度批量维护启用状态（产品管理专属）

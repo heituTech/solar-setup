@@ -115,6 +115,7 @@ function mapPricingRow(row) {
     product_type: row.product_type || 'material',
     status: row.status || undefined,
     sale_status: row.sale_status || undefined,
+    off_sale_reason: row.off_sale_reason || null,
     material_tag: row.material_tag || undefined,
     service_description: row.service_description || null,
     service_pricing_mode: row.service_pricing_mode || null,
@@ -761,7 +762,7 @@ async function listPricing(db, query = {}) {
   );
   const [rows] = await db.query(
     `SELECT sp.*, p.code, p.name, p.category, p.brand, p.model, p.unit, p.status,
-            p.sale_status, p.material_tag, s.name AS supplier_name
+            p.sale_status, p.off_sale_reason, p.material_tag, s.name AS supplier_name
      FROM products p
      JOIN sales_product_pricing sp ON sp.product_id = p.id
      LEFT JOIN suppliers s ON s.id = p.supplier_id

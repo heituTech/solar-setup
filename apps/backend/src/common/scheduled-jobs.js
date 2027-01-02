@@ -11,6 +11,7 @@
 const notificationService = require('../notification/service');
 const targetRules = require('../targets/target-rules');
 const orderSimulationLifecycle = require('../order-simulator/lifecycle');
+const pdmService = require('../pdm/service');
 
 const KH_OFFSET_MS = 7 * 60 * 60 * 1000;
 const TICK_MS = 30 * 1000;
@@ -261,6 +262,11 @@ async function tick(app) {
   const minuteKey = `${khDateStr(now)} ${String(now.hour).padStart(2, '0')}:${String(now.minute).padStart(2, '0')}`;
   if (firedKeys.has(minuteKey)) return;
   try {
+    // 每分钟扫描商品上下架定时计划（到期 pending 立即执行）；无到期时直接跳过不写日志
+    const planScan = await pdmService.runSaleStatusPlanScan(app.db);
+    if (planScan.executed > 0 || planScan.failed > 0) {
+      app.logger?.info?.('[scheduler] sale_status_plans executed=%s failed=%s', planScan.executed, planScan.failed);
+    }
     // 每日 00:00 处理订单模拟到期提醒/待删除/恢复窗口
     if (now.hour === 0 && now.minute === 0) {
       firedKeys.add(minuteKey);

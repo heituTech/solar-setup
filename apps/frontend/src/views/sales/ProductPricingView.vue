@@ -1,8 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ElMessage } from 'element-plus';
-import { get, put } from '@/api/client';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { del, get, post, put } from '@/api/client';
 import { money } from '@/utils/format';
 import { MATERIAL_TAGS } from '@/utils/materialCategory';
 import { t } from '@/i18n';
@@ -186,6 +186,75 @@ function openConfig(row) {
     });
   }
   dialog.value = true;
+}
+
+// 上下架操作弹窗（admin 专属）
+const saleDialog = ref(false);
+const saleSaving = ref(false);
+const saleCurrent = ref(null);
+const saleForm = reactive({
+  mode: 'immediate', // immediate / scheduled
+  effective_at: '',
+  reason: '',
+});
+
+function openSaleStatusDialog(row) {
+  saleCurrent.value = row;
+  saleForm.mode = 'immediate';
+  saleForm.effective_at = '';
+  saleForm.reason = '';
+  saleDialog.value = true;
+}
+
+async function submitSaleStatus() {
+  const row = saleCurrent.value;
+  if (!row) return;
+  const targetStatus = row.sale_status === 'on_sale' ? 'off_sale' : 'on_sale';
+  // 下架必须填原因
+  if (targetStatus === 'off_sale' && !saleForm.reason.trim()) {
+    ElMessage.warning(t('请填写下架原因'));
+    return;
+  }
+  // 定时模式校验时间
+  let effectiveAt = null;
+  if (saleForm.mode === 'scheduled') {
+    if (!saleForm.effective_at) {
+      ElMessage.warning(t('请选择生效时间'));
+      return;
+    }
+    effectiveAt = new Date(saleForm.effective_at).toISOString();
+  }
+  // 二次确认
+  const actionText = targetStatus === 'on_sale' ? t('上架') : t('下架');
+  const modeText = saleForm.mode === 'scheduled' ? t('（定时生效）') : t('（立即执行）');
+  try {
+    await ElMessageBox.confirm(
+      t('确认对「{name}」执行{action}{modeText}？', { name: row.name, action: actionText, modeText: modeText }),
+      t('操作确认'),
+      { confirmButtonText: t('确认执行'), cancelButtonText: t('取消'), type: 'warning' },
+    );
+  } catch {
+    return; // 用户取消
+  }
+  saleSaving.value = true;
+  try {
+    const result = await post(`/pdm/products/${row.product_id || row.id}/sale-status`, {
+      sale_status: targetStatus,
+      reason: targetStatus === 'off_sale' ? saleForm.reason.trim() : null,
+      effective_at: effectiveAt,
+    });
+    if (result.scheduled) {
+      ElMessage.success(t('已创建定时任务，将于 {time} 执行', { time: result.effective_at }));
+    } else {
+      ElMessage.success(targetStatus === 'on_sale' ? t('商品已上架') : t('商品已下架'));
+    }
+    saleDialog.value = false;
+    await load();
+  } catch (error) {
+    ElMessage.error(error?.message || t('操作失败，请稍后重试'));
+  } finally {
+    saleSaving.value = false;
+  }
 }
 
 async function save() {
@@ -403,6 +472,14 @@ async function save() {
         <el-table-column prop="sale_price" :label="$t('销售价')" min-width="115" align="right" sortable="custom">
           <template #default="{ row }">{{ money(row.sale_price) }}</template>
         </el-table-column>
+        <el-table-column :label="$t('在售状态')" min-width="130">
+          <template #default="{ row }">
+            <el-tag :type="row.sale_status === 'on_sale' ? 'success' : 'info'" size="small">
+              {{ row.sale_status === 'on_sale' ? $t('上架在售') : $t('已下架') }}
+            </el-tag>
+            <div v-if="row.off_sale_reason" class="off-reason">{{ row.off_sale_reason }}</div>
+          </template>
+        </el-table-column>
       </template>
 
       <template v-else>
@@ -442,14 +519,86 @@ async function save() {
       <el-table-column :label="$t('核算时间')" min-width="160">
         <template #default="{ row }">{{ row.calculated_at || row.updated_at || '-' }}</template>
       </el-table-column>
-      <el-table-column :label="$t('操作')" width="120" fixed="right">
+      <el-table-column :label="$t('操作')" width="200" fixed="right">
         <template #default="{ row }">
           <el-button size="small" text type="primary" @click="openConfig(row)">
             {{ pricingTarget === 'service' ? $t('配置价格') : $t('配置毛利') }}
           </el-button>
+          <el-button
+            v-if="pricingTarget === 'product'"
+            size="small"
+            text
+            :type="row.sale_status === 'on_sale' ? 'warning' : 'success'"
+            @click="openSaleStatusDialog(row)"
+          >
+            {{ row.sale_status === 'on_sale' ? $t('下架') : $t('上架') }}
+          </el-button>
         </template>
       </el-table-column>
     </ScrollTable>
+
+    <!-- 上下架操作弹窗（admin 专属） -->
+    <el-dialog
+      v-model="saleDialog"
+      :title="saleCurrent?.sale_status === 'on_sale' ? $t('商品下架') : $t('商品上架')"
+      :width="isMobile ? 'calc(100vw - 24px)' : '500px'"
+      :label-position="isMobile ? 'top' : 'right'"
+      :label-width="isMobile ? 'auto' : '110px'"
+    >
+      <el-form>
+        <el-form-item :label="$t('商品')">
+          <span>{{ saleCurrent?.code }} {{ saleCurrent?.name }}</span>
+        </el-form-item>
+        <el-form-item :label="$t('执行方式')" required>
+          <el-radio-group v-model="saleForm.mode">
+            <el-radio value="immediate">{{ $t('立即执行') }}</el-radio>
+            <el-radio value="scheduled">{{ $t('定时生效') }}</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="saleForm.mode === 'scheduled'" :label="$t('生效时间')" required>
+          <el-date-picker
+            v-model="saleForm.effective_at"
+            type="datetime"
+            placeholder="YYYY-MM-DD HH:mm"
+            style="width:100%"
+          />
+        </el-form-item>
+        <el-form-item
+          v-if="saleCurrent?.sale_status === 'on_sale'"
+          :label="$t('下架原因')"
+          required
+        >
+          <el-input
+            v-model="saleForm.reason"
+            type="textarea"
+            :rows="3"
+            maxlength="200"
+            show-word-limit
+            :placeholder="$t('请填写下架原因，将记录到操作日志中')"
+          />
+        </el-form-item>
+        <el-alert
+          v-if="saleCurrent?.sale_status === 'on_sale' && saleForm.mode === 'immediate'"
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="$t('立即下架后，前端销售渠道将不再展示该商品，客户无法下单。')"
+        />
+        <el-alert
+          v-if="saleCurrent?.sale_status === 'off_sale' && saleForm.mode === 'immediate'"
+          type="info"
+          :closable="false"
+          show-icon
+          :title="$t('立即上架后，商品将在前端销售渠道正常展示并可下单。')"
+        />
+      </el-form>
+      <template #footer>
+        <el-button @click="saleDialog = false">{{ $t('取消') }}</el-button>
+        <el-button type="primary" :loading="saleSaving" @click="submitSaleStatus">
+          {{ $t('确认执行') }}
+        </el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog
       v-model="dialog"
@@ -586,6 +735,7 @@ async function save() {
   line-height: 1.5;
 }
 .service-price-fixed b { color: #16a34a; }
+.off-reason { margin-top: 2px; font-size: 12px; color: #9ca3af; line-height: 1.3; max-width: 200px; word-break: break-word; }
 /* 弹窗表单：输入框自适应撑满、数字右对齐，单位贴右固定列 */
 .pricing-form :deep(.el-form-item__content) {
   display: flex;

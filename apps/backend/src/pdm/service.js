@@ -1057,21 +1057,187 @@ async function setStatus(db, id, status, user) {
   return { id: Number(id), status: next };
 }
 
-async function setSaleStatus(db, id, saleStatus, user) {
+async function setSaleStatus(db, id, saleStatus, user, options = {}) {
   const before = await rawProduct(db, id);
   if (isPackage(before)) conflict('package_sale_status_managed_by_lifecycle');
   const actor = { id: user && user.id, name: user && user.name };
   const next = str(saleStatus, { max: 20 }) || '';
   if (!SALE_STATUS_ENUM.includes(next)) badRequest('invalid_sale_status');
+  // 下架原因：off_sale 时管理员必填（on_sale 时忽略，清空旧原因）
+  const reason = str(options.reason, { max: 200 }) || null;
+  if (next === 'off_sale' && !reason) badRequest('off_sale_reason_required');
+  // 生效时间：空/过去 = 立即执行；未来时间 = 落库为 pending 计划由定时任务执行
+  const effectiveAtRaw = options.effective_at ? new Date(options.effective_at) : null;
+  const effectiveAt = effectiveAtRaw && !Number.isNaN(effectiveAtRaw.getTime())
+    ? effectiveAtRaw
+    : null;
+  const now = new Date();
+  const isScheduled = effectiveAt && effectiveAt.getTime() > now.getTime() + 60 * 1000;
+
+  if (isScheduled) {
+    // 定时模式：同一产品同一方向的旧 pending 计划先取消，避免并发冲突
+    await withTransaction(db, async (conn) => {
+      await conn.query(
+        `UPDATE product_sale_status_plans
+           SET status='cancelled', updated_at=NOW()
+         WHERE product_id=? AND target_sale_status=? AND status='pending'`,
+        [id, next]
+      );
+      const [result] = await conn.query(
+        `INSERT INTO product_sale_status_plans
+           (product_id, target_sale_status, effective_at, reason, actor_id, actor_name)
+         VALUES (?,?,?,?,?,?)`,
+        [id, next, effectiveAt, reason, actor.id || null, actor.name || null]
+      );
+      await record(conn, {
+        module: 'pdm', entity: 'product', entityId: id,
+        action: next === 'on_sale' ? 'sale_on_scheduled' : 'sale_off_scheduled', actor,
+        before: { sale_status: before.sale_status },
+        after: { sale_status: next, effective_at: effectiveAt, reason: reason },
+        remark: `计划执行于 ${effectiveAt.toISOString()}`,
+      });
+      return { plan_id: result.insertId };
+    });
+    return {
+      id: Number(id), sale_status: before.sale_status, name: before.name, code: before.code,
+      scheduled: true, effective_at: effectiveAt, plan_status: 'pending',
+    };
+  }
+
+  // 立即执行：清掉该产品同方向所有 pending 计划（避免未来反悔后又被旧计划覆盖）
   await withTransaction(db, async (conn) => {
-    await conn.query('UPDATE products SET sale_status = ? WHERE id = ?', [next, id]);
+    await conn.query(
+      `UPDATE product_sale_status_plans
+         SET status='cancelled', updated_at=NOW()
+       WHERE product_id=? AND target_sale_status=? AND status='pending'`,
+      [id, next]
+    );
+    await conn.query(
+      `UPDATE products SET sale_status = ?, off_sale_reason = ? WHERE id = ?`,
+      [next, next === 'off_sale' ? reason : null, id]
+    );
     await record(conn, {
       module: 'pdm', entity: 'product', entityId: id,
       action: next === 'on_sale' ? 'sale_on' : 'sale_off', actor,
-      before: { sale_status: before.sale_status }, after: { sale_status: next },
+      before: { sale_status: before.sale_status, off_sale_reason: before.off_sale_reason || null },
+      after: { sale_status: next, off_sale_reason: next === 'off_sale' ? reason : null },
+      remark: reason || null,
     });
   });
-  return { id: Number(id), sale_status: next, name: before.name, code: before.code };
+  return {
+    id: Number(id), sale_status: next, name: before.name, code: before.code,
+    off_sale_reason: next === 'off_sale' ? reason : null, scheduled: false,
+  };
+}
+
+/**
+ * 定时任务调用：扫描 product_sale_status_plans 中到期的 pending 记录，执行上下架。
+ * 幂等：每条计划仅执行一次，执行后置 done；失败置 failed 并记录 error_message。
+ */
+async function runSaleStatusPlanScan(db) {
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      `SELECT p.id AS plan_id, p.product_id, p.target_sale_status, p.reason, p.actor_id, p.actor_name,
+              prod.name, prod.code, prod.sale_status AS current_status
+         FROM product_sale_status_plans p
+         JOIN products prod ON prod.id = p.product_id
+        WHERE p.status = 'pending' AND p.effective_at <= NOW()
+        ORDER BY p.effective_at ASC
+        LIMIT 50`
+    );
+    let executed = 0;
+    let failed = 0;
+    for (const row of rows) {
+      try {
+        // 若当前状态已等于目标状态（例如管理员已手动操作），直接置 done 不重复执行
+        if (row.current_status === row.target_sale_status) {
+          await conn.query(
+            `UPDATE product_sale_status_plans
+               SET status='done', executed_at=NOW(), error_message=NULL
+             WHERE id=? AND status='pending'`,
+            [row.plan_id]
+          );
+          executed += 1;
+          continue;
+        }
+        await conn.query(
+          `UPDATE products SET sale_status = ?, off_sale_reason = ? WHERE id = ?`,
+          [
+            row.target_sale_status,
+            row.target_sale_status === 'off_sale' ? row.reason : null,
+            row.product_id,
+          ]
+        );
+        await record(conn, {
+          module: 'pdm', entity: 'product', entityId: row.product_id,
+          action: row.target_sale_status === 'on_sale' ? 'sale_on' : 'sale_off',
+          actor: { id: row.actor_id, name: row.actor_name || '系统定时任务' },
+          before: { sale_status: row.current_status },
+          after: { sale_status: row.target_sale_status, off_sale_reason: row.target_sale_status === 'off_sale' ? row.reason : null },
+          remark: `定时计划执行（plan#${row.plan_id}）${row.reason || ''}`,
+        });
+        await conn.query(
+          `UPDATE product_sale_status_plans
+             SET status='done', executed_at=NOW(), error_message=NULL
+           WHERE id=? AND status='pending'`,
+          [row.plan_id]
+        );
+        executed += 1;
+      } catch (error) {
+        failed += 1;
+        await conn.query(
+          `UPDATE product_sale_status_plans
+             SET status='failed', executed_at=NOW(), error_message=?
+           WHERE id=? AND status='pending'`,
+          [String(error.message || error).slice(0, 500), row.plan_id]
+        ).catch(() => {});
+      }
+    }
+    return { scanned: rows.length, executed, failed };
+  });
+}
+
+/** 查询某产品的待执行/历史上下架计划（前端用于展示定时任务入口） */
+async function listSaleStatusPlans(db, productId) {
+  const pid = Number(productId);
+  if (!Number.isInteger(pid) || pid < 1) badRequest('invalid_product_id');
+  const [rows] = await db.query(
+    `SELECT id, product_id, target_sale_status, effective_at, reason, status,
+            actor_id, actor_name, executed_at, error_message, created_at
+       FROM product_sale_status_plans
+      WHERE product_id = ?
+      ORDER BY created_at DESC
+      LIMIT 50`,
+    [pid]
+  );
+  return rows;
+}
+
+/** 取消待执行的定时计划（admin） */
+async function cancelSaleStatusPlan(db, planId, user) {
+  const pid = Number(planId);
+  if (!Number.isInteger(pid) || pid < 1) badRequest('invalid_plan_id');
+  const actor = { id: user && user.id, name: user && user.name };
+  return withTransaction(db, async (conn) => {
+    const [rows] = await conn.query(
+      `SELECT id, product_id, target_sale_status, status FROM product_sale_status_plans WHERE id=?`,
+      [pid]
+    );
+    if (!rows.length) notFound('plan_not_found');
+    const plan = rows[0];
+    if (plan.status !== 'pending') conflict('plan_not_cancellable');
+    await conn.query(
+      `UPDATE product_sale_status_plans SET status='cancelled', updated_at=NOW() WHERE id=?`,
+      [pid]
+    );
+    await record(conn, {
+      module: 'pdm', entity: 'product', entityId: plan.product_id,
+      action: 'sale_plan_cancelled', actor,
+      before: { status: 'pending', target_sale_status: plan.target_sale_status },
+      after: { status: 'cancelled' },
+    });
+    return { id: pid, status: 'cancelled' };
+  });
 }
 
 /**
@@ -2268,6 +2434,7 @@ async function deleteServicePackage(db, id, user) {
 module.exports = {
   listProducts, getProduct, createProduct, updateProduct,
   saveBom, saveCombination, setStatus, setSaleStatus, batchSetSaleStatus, batchSetStatus, deleteProduct,
+  runSaleStatusPlanScan, listSaleStatusPlans, cancelSaleStatusPlan,
   listPackages, listCombinations, expandPackage, packageSnapshot,
   requestPublish, reviewPublishRequest, setPackageStatus,
   listServicePackages, getServicePackage, createServicePackage,

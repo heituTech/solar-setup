@@ -97,8 +97,10 @@ async function searchCustomers(keyword = '') {
 const round2 = (value) => Math.round((Number(value) || 0) * 100) / 100;
 
 // 产品选择器返回的主数据行 -> 订单模拟器商品行格式
+// 注意：历史模拟单恢复时 row 是 order_simulation_items 行，row.id 是 items 表主键而非 products.id，
+// 必须优先取 product_id，仅当无 product_id 时才回退到 id（ProductPicker 场景）。
 function adaptProductRow(row, qty = 1) {
-  const productId = Number(row?.id ?? row?.product_id);
+  const productId = Number(row?.product_id ?? row?.id);
   if (!Number.isInteger(productId) || productId <= 0) return null;
   const meta = productOf(productId);
   const productType = row.product_type || row.item_type || 'material';
